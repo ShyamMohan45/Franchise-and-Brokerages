@@ -33,39 +33,73 @@ console.log('===============================================================\n')
 // -------------------------------------------------------------
 const BACKEND_PORT = 5000;
 const API_PREFIX = '/api/v1';
+const MANUAL_LAN_IP = '172.22.82.210';
 const PRODUCTION_API_URL = 'https://franchisebridge-api-u54k.onrender.com/api/v1';
 
-function testResolveApi(mode: string, platformOs: string, explicitUrl?: string) {
-  if (explicitUrl) return explicitUrl;
+function testResolveApi(
+  mode: 'auto' | 'emulator' | 'lan' | 'production' = 'auto',
+  platformOs: string = 'android',
+  envApiUrl?: string,
+  extraApiUrl?: string
+): string {
+  // 1. Explicit development overrides
   if (mode === 'production') return PRODUCTION_API_URL;
   if (mode === 'emulator') {
     return platformOs === 'android'
       ? `http://10.0.2.2:${BACKEND_PORT}${API_PREFIX}`
       : `http://localhost:${BACKEND_PORT}${API_PREFIX}`;
   }
-  return `http://localhost:${BACKEND_PORT}${API_PREFIX}`;
+  if (mode === 'lan') {
+    return `http://${MANUAL_LAN_IP}:${BACKEND_PORT}${API_PREFIX}`;
+  }
+
+  // 2. Injected environment variable
+  if (envApiUrl) return envApiUrl;
+
+  // 3. Embedded extra config from app.json
+  if (extraApiUrl) return extraApiUrl;
+
+  // 4. Default Production HTTPS Fallback
+  return PRODUCTION_API_URL;
 }
 
 assert(
   'Environment Configuration',
-  'Emulator Base URL resolves to 10.0.2.2 on Android',
+  'Default auto resolution selects production HTTPS URL',
+  testResolveApi('auto', 'android') === 'https://franchisebridge-api-u54k.onrender.com/api/v1',
+  'Default auto mode points to production Render cloud API over public internet'
+);
+
+assert(
+  'Environment Configuration',
+  'Production URL does not use localhost or private LAN IP',
+  !testResolveApi('auto', 'android').includes('localhost') &&
+    !testResolveApi('auto', 'android').includes('127.0.0.1') &&
+    !testResolveApi('auto', 'android').includes('172.22.') &&
+    !testResolveApi('auto', 'android').includes('192.168.'),
+  'Production fallback strictly avoids local loopbacks and unroutable LAN IPs'
+);
+
+assert(
+  'Environment Configuration',
+  'Explicit emulator Base URL resolves to 10.0.2.2 on Android',
   testResolveApi('emulator', 'android') === 'http://10.0.2.2:5000/api/v1',
-  'Android Emulator uses 10.0.2.2 loopback alias to host machine port 5000'
+  'Android Emulator explicitly requested uses 10.0.2.2 loopback alias'
 );
 
 assert(
   'Environment Configuration',
-  'Production Base URL resolves to secure HTTPS endpoint',
-  testResolveApi('production', 'android') === 'https://franchisebridge-api-u54k.onrender.com/api/v1',
-  'Production URL correctly resolves to https://franchisebridge-api-u54k.onrender.com/api/v1'
+  'Explicit LAN mode Base URL resolves to MANUAL_LAN_IP',
+  testResolveApi('lan', 'android') === `http://${MANUAL_LAN_IP}:5000/api/v1`,
+  'Explicit LAN development override points to workstation LAN IP'
 );
 
 assert(
   'Environment Configuration',
-  'Explicit EXPO_PUBLIC_API_URL overrides defaults',
-  testResolveApi('production', 'android', 'https://custom-api.franchisebridge.in/api/v1') ===
+  'Explicit EXPO_PUBLIC_API_URL overrides defaults in auto mode',
+  testResolveApi('auto', 'android', 'https://custom-api.franchisebridge.in/api/v1') ===
     'https://custom-api.franchisebridge.in/api/v1',
-  'Custom cloud API endpoints take highest precedence'
+  'Custom cloud API endpoints take highest precedence in auto mode'
 );
 
 // -------------------------------------------------------------
