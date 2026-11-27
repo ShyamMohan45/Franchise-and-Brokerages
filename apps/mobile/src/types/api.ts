@@ -16,4 +16,8 @@ export interface ApiError {
   message: string;
   statusCode?: number;
   errors?: any;
+  category?: string;
+  code?: string;
+  durationMs?: number;
+  targetUrl?: string;
 }

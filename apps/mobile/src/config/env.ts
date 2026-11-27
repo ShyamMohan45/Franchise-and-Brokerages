@@ -59,6 +59,7 @@ export const ENV = {
   APP_NAME: 'FranchiseBridge',
   APP_VERSION: '1.0.0',
   DEFAULT_ENV: 'auto' as NetworkEnvironment,
-  TIMEOUT_MS: 15000,
+  TIMEOUT_MS: 60000,
   API_BASE_URL: resolveApiBaseUrl('auto'),
+  HEALTH_URL: `${resolveApiBaseUrl('auto')}/health`,
 };

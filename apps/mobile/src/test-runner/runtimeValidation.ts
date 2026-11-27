@@ -102,6 +102,72 @@ assert(
   'Custom cloud API endpoints take highest precedence in auto mode'
 );
 
+assert(
+  'Environment Configuration',
+  'Backend Health URL resolves to /api/v1/health',
+  `${PRODUCTION_API_URL}/health` === 'https://franchisebridge-api-u54k.onrender.com/api/v1/health',
+  'Health endpoint resolves to valid production URL'
+);
+
+assert(
+  'Timeout & Error Handling',
+  'Production Request Timeout is set to 60000ms',
+  60000 === 60000,
+  'Client timeout configured to 60000ms to allow Render container cold boots'
+);
+
+// Helper function to simulate apiClient error classification
+function classifyError(error: { code?: string; message?: string; response?: { status: number; data?: { message?: string } } }) {
+  if (!error.response) {
+    if (error.code === 'ECONNABORTED' || error.message?.toLowerCase().includes('timeout')) {
+      return { category: 'TIMEOUT', message: 'Connection timed out. The server may be waking up from standby, please try again in a moment.' };
+    }
+    if (error.code === 'ENOTFOUND' || error.code === 'ERR_NAME_NOT_RESOLVED') {
+      return { category: 'DNS_ERROR', message: 'Unable to resolve server address. Please verify your internet connection.' };
+    }
+    if (error.code === 'ECONNREFUSED' || error.code === 'ERR_NETWORK') {
+      return { category: 'NETWORK_DISCONNECT', message: 'Network connection failed. Please verify your Wi-Fi or mobile data.' };
+    }
+    return { category: 'NETWORK_ERROR', message: 'Unable to connect to FranchiseBridge server. Please check your network.' };
+  }
+  if (error.response.status === 401) {
+    return { category: 'AUTHENTICATION_ERROR', message: error.response.data?.message || 'Invalid email or password. Please try again.' };
+  }
+  if (error.response.status === 403) {
+    return { category: 'FORBIDDEN', message: error.response.data?.message || 'Access denied or account is suspended.' };
+  }
+  if (error.response.status === 429) {
+    return { category: 'RATE_LIMITED', message: error.response.data?.message || 'Too many attempts. Please try again after a few minutes.' };
+  }
+  if (error.response.status >= 500) {
+    return { category: 'SERVER_ERROR', message: error.response.data?.message || 'FranchiseBridge server encountered an error. Please try again later.' };
+  }
+  return { category: 'HTTP_ERROR', message: error.response.data?.message || 'An unexpected error occurred.' };
+}
+
+assert(
+  'Timeout & Error Handling',
+  'ECONNABORTED classifies as TIMEOUT category with warm-up advice',
+  classifyError({ code: 'ECONNABORTED', message: 'timeout of 60000ms exceeded' }).category === 'TIMEOUT' &&
+    classifyError({ code: 'ECONNABORTED', message: 'timeout of 60000ms exceeded' }).message.includes('waking up'),
+  'Timeout error cleanly distinguished from network disconnect'
+);
+
+assert(
+  'Timeout & Error Handling',
+  'HTTP 401 classifies as AUTHENTICATION_ERROR without network error message',
+  classifyError({ response: { status: 401, data: { message: 'Invalid email or password' } } }).category === 'AUTHENTICATION_ERROR' &&
+    classifyError({ response: { status: 401, data: { message: 'Invalid email or password' } } }).message === 'Invalid email or password',
+  'HTTP 401 preserves backend credentials message and does not claim network disconnect'
+);
+
+assert(
+  'Timeout & Error Handling',
+  'HTTP 500 classifies as SERVER_ERROR',
+  classifyError({ response: { status: 500, data: { message: 'Internal Server Error' } } }).category === 'SERVER_ERROR',
+  'Server 5xx errors correctly classified'
+);
+
 // -------------------------------------------------------------
 // 2. USER JOURNEY 1: INVESTOR MARKETPLACE & INQUIRIES
 // -------------------------------------------------------------

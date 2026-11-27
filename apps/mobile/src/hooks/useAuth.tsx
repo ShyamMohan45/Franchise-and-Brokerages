@@ -26,6 +26,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   useEffect(() => {
+    // Non-blocking background warm-up to wake up Render while user browses or logs in
+    AuthService.warmUpServer();
+
     let isMounted = true;
     (async () => {
       try {

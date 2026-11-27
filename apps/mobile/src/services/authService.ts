@@ -4,6 +4,13 @@ import { User, LoginResponseData } from '../types/auth';
 
 export class AuthService {
   /**
+   * Pre-warm backend gateway in background without blocking caller
+   */
+  public static warmUpServer(): void {
+    apiClient.warmUpBackend();
+  }
+
+  /**
    * Log in user, store tokens in SecureStore, and return User profile
    */
   public static async login(email: string, password: string): Promise<User> {
