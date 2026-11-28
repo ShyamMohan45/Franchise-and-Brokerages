@@ -116,7 +116,20 @@ export default function LoginScreen() {
         {errors.general && (
           <View style={styles.errorBanner}>
             <Ionicons name="alert-circle" size={20} color={colors.error} />
-            <Text style={styles.errorBannerText}>{errors.general}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.errorBannerText}>{errors.general}</Text>
+              {errors.general.toLowerCase().includes('invalid email or password') && (
+                <Pressable
+                  onPress={() => router.push('/(auth)/register')}
+                  style={{ marginTop: 4 }}
+                  hitSlop={6}
+                >
+                  <Text style={{ ...typography.caption, color: colors.primary.DEFAULT, fontWeight: '700' }}>
+                    Don't have an account yet? Tap here to Register &rarr;
+                  </Text>
+                </Pressable>
+              )}
+            </View>
           </View>
         )}
 
@@ -172,45 +185,67 @@ export default function LoginScreen() {
           />
         </Card>
 
-        {/* Quick-Fill Role Testing Helpers (Development Only - Excluded in Production) */}
-        {__DEV__ && (
-          <Card style={styles.quickCard} padding="md">
-            <Text style={styles.quickTitle}>Quick Demo Logins (Dev Testing Only)</Text>
-            <Text style={styles.quickDescription}>
-              Tap to pre-fill test credentials for different role dashboards:
-            </Text>
-            <View style={styles.quickButtonGrid}>
-              <Pressable
-                style={styles.quickButton}
-                onPress={() => handleQuickFill('investor@franchisebridge.com', 'Password123!')}
-              >
-                <Ionicons name="wallet-outline" size={16} color={colors.primary.DEFAULT} />
-                <Text style={styles.quickButtonText}>Investor</Text>
-              </Pressable>
-              <Pressable
-                style={styles.quickButton}
-                onPress={() => handleQuickFill('brand@franchisebridge.com', 'Password123!')}
-              >
-                <Ionicons name="storefront-outline" size={16} color={colors.primary.DEFAULT} />
-                <Text style={styles.quickButtonText}>Brand Owner</Text>
-              </Pressable>
-              <Pressable
-                style={styles.quickButton}
-                onPress={() => handleQuickFill('broker@franchisebridge.com', 'Password123!')}
-              >
-                <Ionicons name="people-outline" size={16} color={colors.primary.DEFAULT} />
-                <Text style={styles.quickButtonText}>Broker</Text>
-              </Pressable>
-              <Pressable
-                style={styles.quickButton}
-                onPress={() => handleQuickFill('admin@franchisebridge.com', 'AdminPass123!')}
-              >
-                <Ionicons name="shield-checkmark-outline" size={16} color={colors.primary.DEFAULT} />
-                <Text style={styles.quickButtonText}>Admin</Text>
-              </Pressable>
-            </View>
-          </Card>
-        )}
+        {/* Role Quick Access & Testing Helper */}
+        <Card style={styles.quickCard} padding="md">
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.xs }}>
+            <Text style={styles.quickTitle}>Account Quick Access & Testing</Text>
+            <Badge label="EAS PREVIEW / QA" variant="teal" size="sm" />
+          </View>
+          <Text style={styles.quickDescription}>
+            Need a test account? Tap below to register instantly on the live production server, or pre-fill demo credentials:
+          </Text>
+
+          <View style={{ flexDirection: 'row', gap: spacing.sm, marginVertical: spacing.xs }}>
+            <Pressable
+              style={[styles.quickButton, { flex: 1, backgroundColor: colors.primary[50], borderColor: colors.primary[200] }]}
+              onPress={() => router.push('/(auth)/register?role=investor' as any)}
+            >
+              <Ionicons name="wallet-outline" size={16} color={colors.primary.DEFAULT} />
+              <Text style={[styles.quickButtonText, { color: colors.primary.DEFAULT, fontWeight: '700' }]}>+ Register Investor</Text>
+            </Pressable>
+            <Pressable
+              style={[styles.quickButton, { flex: 1, backgroundColor: colors.success.soft, borderColor: colors.success.border }]}
+              onPress={() => router.push('/(auth)/register?role=business_owner' as any)}
+            >
+              <Ionicons name="storefront-outline" size={16} color={colors.success.DEFAULT} />
+              <Text style={[styles.quickButtonText, { color: colors.success.DEFAULT, fontWeight: '700' }]}>+ Register Franchisor</Text>
+            </Pressable>
+          </View>
+
+          <Text style={[styles.quickDescription, { marginTop: spacing.xs, fontSize: 11 }]}>
+            Or pre-fill standard credentials:
+          </Text>
+          <View style={styles.quickButtonGrid}>
+            <Pressable
+              style={styles.quickButton}
+              onPress={() => handleQuickFill('investor@franchisebridge.com', 'Password123!')}
+            >
+              <Ionicons name="wallet-outline" size={14} color={colors.primary.DEFAULT} />
+              <Text style={styles.quickButtonText}>Investor Demo</Text>
+            </Pressable>
+            <Pressable
+              style={styles.quickButton}
+              onPress={() => handleQuickFill('business@franchisebridge.com', 'Password123!')}
+            >
+              <Ionicons name="storefront-outline" size={14} color={colors.primary.DEFAULT} />
+              <Text style={styles.quickButtonText}>Franchisor Demo</Text>
+            </Pressable>
+            <Pressable
+              style={styles.quickButton}
+              onPress={() => handleQuickFill('broker@franchisebridge.com', 'Password123!')}
+            >
+              <Ionicons name="people-outline" size={14} color={colors.primary.DEFAULT} />
+              <Text style={styles.quickButtonText}>Broker Demo</Text>
+            </Pressable>
+            <Pressable
+              style={styles.quickButton}
+              onPress={() => handleQuickFill('admin@franchisebridge.com', 'AdminPass123!')}
+            >
+              <Ionicons name="shield-checkmark-outline" size={14} color={colors.primary.DEFAULT} />
+              <Text style={styles.quickButtonText}>Admin Demo</Text>
+            </Pressable>
+          </View>
+        </Card>
 
         {/* Footer Navigation */}
         <View style={styles.footer}>

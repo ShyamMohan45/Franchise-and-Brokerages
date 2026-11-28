@@ -8,7 +8,7 @@ import {
   Platform,
   Pressable,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../src/theme';
 import { Input, Button, Card, Badge } from '../../src/components';
@@ -16,14 +16,35 @@ import { useAuth } from '../../src/hooks/useAuth';
 
 export default function RegisterScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ role?: string }>();
   const { register } = useAuth();
 
-  const [role, setRole] = useState<'investor' | 'business_owner'>('investor');
+  const [role, setRole] = useState<'investor' | 'business_owner'>(
+    params.role === 'business_owner' ? 'business_owner' : 'investor'
+  );
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+
+  const handleQuickFillSample = () => {
+    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+    if (role === 'investor') {
+      setFullName('Amit Sharma');
+      setEmail(`investor.${randomSuffix}@franchisetest.com`);
+      setPhone('+91 98765 43210');
+      setPassword('Investor123!');
+      setConfirmPassword('Investor123!');
+    } else {
+      setFullName('Vikram Malhotra');
+      setEmail(`brand.${randomSuffix}@franchisetest.com`);
+      setPhone('+91 98111 22334');
+      setPassword('Franchisor123!');
+      setConfirmPassword('Franchisor123!');
+    }
+    setErrors({});
+  };
 
   const [errors, setErrors] = useState<{
     fullName?: string;
@@ -180,6 +201,18 @@ export default function RegisterScreen() {
 
         {/* Registration Form Card */}
         <Card style={styles.card} padding="lg">
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm }}>
+            <Text style={{ ...typography.h3, color: colors.navy[900] }}>Profile Credentials</Text>
+            <Pressable
+              onPress={handleQuickFillSample}
+              style={{ paddingVertical: 4, paddingHorizontal: 8, backgroundColor: colors.primary[50], borderRadius: borderRadius.sm }}
+            >
+              <Text style={{ ...typography.caption, color: colors.primary.DEFAULT, fontWeight: '700' }}>
+                ⚡ Auto-Fill Sample Data
+              </Text>
+            </Pressable>
+          </View>
+
           <Input
             label="Full Name"
             placeholder="John Doe"
