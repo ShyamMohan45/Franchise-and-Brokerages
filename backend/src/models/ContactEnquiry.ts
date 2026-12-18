@@ -7,6 +7,8 @@ export interface IContactEnquiry extends Document {
   subject: string;
   message: string;
   interestType: 'expand_business' | 'invest_in_franchise' | 'brokerage_partnership' | 'general' | 'complaint' | 'support_request';
+  senderRole: 'visitor' | 'investor' | 'business_owner' | 'brand_owner' | 'broker' | 'admin' | 'super_admin' | 'guest';
+  submittedBy?: Types.ObjectId;
   status: 'new' | 'reviewed' | 'responded' | 'archived';
   internalNotes?: string;
   handledBy?: Types.ObjectId;
@@ -30,7 +32,8 @@ const contactEnquirySchema = new Schema<IContactEnquiry>(
     },
     phone: {
       type: String,
-      required: true,
+      required: false,
+      default: '',
       trim: true,
     },
     subject: {
@@ -46,6 +49,16 @@ const contactEnquirySchema = new Schema<IContactEnquiry>(
       type: String,
       enum: ['expand_business', 'invest_in_franchise', 'brokerage_partnership', 'general', 'complaint', 'support_request'],
       default: 'general',
+    },
+    senderRole: {
+      type: String,
+      enum: ['visitor', 'investor', 'business_owner', 'brand_owner', 'broker', 'admin', 'super_admin', 'guest'],
+      default: 'visitor',
+      index: true,
+    },
+    submittedBy: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
     },
     status: {
       type: String,

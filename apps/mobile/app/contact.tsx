@@ -36,10 +36,19 @@ export default function ContactUsScreen() {
   };
 
   const handleSubmit = async () => {
-    if (!fullName.trim() || !email.trim() || !phone.trim() || !subject.trim() || !message.trim()) {
-      Alert.alert('Required Fields', 'Please complete all fields before submitting your inquiry.');
+    if (!fullName.trim() || !email.trim() || !subject.trim() || !message.trim()) {
+      Alert.alert('Required Fields', 'Please complete full name, email, subject, and message before submitting your inquiry.');
       return;
     }
+
+    const derivedInterestType =
+      user?.role === 'investor'
+        ? 'invest_in_franchise'
+        : user?.role === 'business_owner' || user?.role === 'brand_owner'
+          ? 'expand_business'
+          : user?.role === 'broker'
+            ? 'brokerage_partnership'
+            : 'general';
 
     setSubmitting(true);
     try {
@@ -49,7 +58,8 @@ export default function ContactUsScreen() {
         phone: phone.trim(),
         subject: subject.trim(),
         message: message.trim(),
-        interestType: 'general',
+        interestType: derivedInterestType,
+        senderRole: user?.role || 'visitor',
       });
       if (res.success) {
         setSent(true);
@@ -114,7 +124,7 @@ export default function ContactUsScreen() {
                   Enquiry Sent Successfully
                 </Text>
                 <Text style={[styles.successText, { color: colors.text.muted }]}>
-                  Thank you for contacting DealBranzo. Your message has been logged.
+                  Thank you for contacting DealBranzo. Your query has been sent to the DealBranzo admin team for review.
                 </Text>
                 <Button
                   title="Send Another Message"
@@ -141,7 +151,7 @@ export default function ContactUsScreen() {
                   onChangeText={setEmail}
                 />
                 <Input
-                  label="Phone Number"
+                  label="Phone Number (Optional)"
                   placeholder="+91 98765 43210"
                   keyboardType="phone-pad"
                   value={phone}

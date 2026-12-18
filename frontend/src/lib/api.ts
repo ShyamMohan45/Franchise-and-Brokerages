@@ -1,11 +1,14 @@
+const cleanEnvUrl = (raw?: string): string =>
+  (raw || "").replace(/[\r\n]/g, "").trim().replace(/\/+$/, "");
+
 export const API_HOST_URL =
-  process.env.NEXT_PUBLIC_API_HOST ||
+  cleanEnvUrl(process.env.NEXT_PUBLIC_API_HOST) ||
   (process.env.NODE_ENV === "production"
     ? "https://franchisebridge-api-u54k.onrender.com"
     : "http://localhost:5000");
 
 export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || `${API_HOST_URL}/api`;
+  cleanEnvUrl(process.env.NEXT_PUBLIC_API_URL) || `${API_HOST_URL}/api`;
 
 export const API_V1_URL = `${API_HOST_URL}/api/v1`;
 

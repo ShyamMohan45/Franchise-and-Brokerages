@@ -21,6 +21,8 @@ import {
   ListOrdered,
   RefreshCw,
   ExternalLink,
+  Mail,
+  MessageSquare,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
 import { api } from "@/lib/api";
@@ -32,7 +34,7 @@ export default function AdminDashboardPage() {
   const router = useRouter();
 
   const [activeTab, setActiveTab] = useState<
-    "metrics" | "revenue" | "pipeline" | "introductions" | "leads" | "businesses" | "users" | "audit" | "settings"
+    "metrics" | "revenue" | "pipeline" | "introductions" | "leads" | "businesses" | "enquiries" | "users" | "audit" | "settings"
   >("metrics");
   const [metrics, setMetrics] = useState<any | null>(null);
   const [revenueMetrics, setRevenueMetrics] = useState<any | null>(null);
@@ -41,6 +43,9 @@ export default function AdminDashboardPage() {
   const [mediationNotes, setMediationNotes] = useState<{ [id: string]: string }>({});
   const [leads, setLeads] = useState<any[]>([]);
   const [businesses, setBusinesses] = useState<any[]>([]);
+  const [contactEnquiries, setContactEnquiries] = useState<any[]>([]);
+  const [enquiryNotes, setEnquiryNotes] = useState<{ [id: string]: string }>({});
+  const [enquiryFilter, setEnquiryFilter] = useState<string>("All");
   const [usersList, setUsersList] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [settings, setSettings] = useState<any | null>(null);
@@ -72,7 +77,7 @@ export default function AdminDashboardPage() {
     async function loadAdminData() {
       try {
         setLoading(true);
-        const [metRes, dealRes, leadRes, bizRes, userRes, auditRes, setRes, introRes, revRes] = await Promise.all([
+        const [metRes, dealRes, leadRes, bizRes, userRes, auditRes, setRes, introRes, revRes, enqRes] = await Promise.all([
           api.get<any>("/admin/dashboard"),
           api.get<any[]>("/admin/deals"),
           api.get<any[]>("/admin/leads"),
@@ -82,6 +87,7 @@ export default function AdminDashboardPage() {
           api.get<any>("/admin/settings"),
           api.get<any[]>("/introductions/admin/all"),
           api.get<any>("/admin/revenue/dashboard"),
+          api.get<any[]>("/admin/enquiries", { limit: 100 }),
         ]);
 
         if (metRes.success && metRes.data) setMetrics(metRes.data);
@@ -93,11 +99,17 @@ export default function AdminDashboardPage() {
         if (setRes.success && setRes.data) setSettings(setRes.data);
         if (introRes.success && introRes.data) setAdminIntroductions(introRes.data);
         if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
+        if (enqRes.success && enqRes.data) setContactEnquiries(enqRes.data);
       } catch (err) {
         console.error("Admin data load error:", err);
       } finally {
         setLoading(false);
       }
+    }
+
+    if (typeof window !== "undefined") {
+      const urlTab = new URLSearchParams(window.location.search).get("tab");
+      if (urlTab === "enquiries") setActiveTab("enquiries");
     }
 
     if (user && (user.role === "admin" || user.role === "super_admin")) {
@@ -212,6 +224,21 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const handleUpdateEnquiry = async (enquiryId: string, status: string) => {
+    try {
+      const res = await api.patch<any>(`/admin/enquiries/${enquiryId}`, {
+        status,
+        internalNotes: enquiryNotes[enquiryId],
+      });
+      if (res.success && res.data) {
+        setContactEnquiries((prev) => prev.map((q) => (q._id === enquiryId ? res.data : q)));
+        setFeedback({ type: "success", text: `Contact query updated to ${status}.` });
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to update contact query." });
+    }
+  };
+
   if (loading) {
     return (
       <div className="max-w-7xl mx-auto px-4 py-16 text-center space-y-3">
@@ -257,6 +284,7 @@ export default function AdminDashboardPage() {
           { id: "pipeline", label: `Deal Pipeline (${deals.length})`, icon: DollarSign },
           { id: "introductions", label: `Introduction Desk (${adminIntroductions.length})`, icon: ShieldCheck },
           { id: "leads", label: `CRM Leads (${leads.length})`, icon: Briefcase },
+          { id: "enquiries", label: `Contact Queries (${contactEnquiries.length})`, icon: MessageSquare },
           { id: "businesses", label: `Brands Review (${businesses.length})`, icon: Building2 },
           { id: "users", label: `Users & Roles (${usersList.length})`, icon: Users },
           { id: "audit", label: `Audit Trail (${auditLogs.length})`, icon: ListOrdered },
@@ -764,6 +792,115 @@ export default function AdminDashboardPage() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* TAB: CONTACT QUERIES */}
+      {activeTab === "enquiries" && (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-lg font-bold text-navy-900">Contact Us &amp; Website Queries Inbox</h3>
+              <p className="text-xs text-slate-500">
+                Direct inquiries submitted by investors, franchisors, brokers, and website visitors
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {["All", "new", "reviewed", "responded", "archived"].map((st) => (
+                <button
+                  key={st}
+                  onClick={() => setEnquiryFilter(st)}
+                  className={`px-3 py-1.5 rounded-lg font-semibold capitalize border transition-colors ${
+                    enquiryFilter === st
+                      ? "bg-blue-600 text-white border-blue-600"
+                      : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {contactEnquiries.filter((q) => enquiryFilter === "All" || q.status === enquiryFilter).length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-xs text-slate-400">
+              No contact queries found for this filter.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4">
+              {contactEnquiries
+                .filter((q) => enquiryFilter === "All" || q.status === enquiryFilter)
+                .map((q) => (
+                  <div
+                    key={q._id}
+                    className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4 text-xs"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 pb-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="font-bold text-navy-900 text-sm">{q.subject}</h4>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-blue-50 text-blue-700 border border-blue-200">
+                            {(q.senderRole || "visitor").replace(/_/g, " ")}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold capitalize bg-slate-100 text-slate-600">
+                            {(q.interestType || "general").replace(/_/g, " ")}
+                          </span>
+                        </div>
+                        <p className="text-slate-500">
+                          From <strong className="text-slate-800">{q.fullName}</strong> •{" "}
+                          <a href={`mailto:${q.email}`} className="text-blue-600 underline">
+                            {q.email}
+                          </a>
+                          {q.phone ? ` • ${q.phone}` : ""} • {formatDate(q.createdAt)}
+                        </p>
+                      </div>
+                      <StatusBadge status={q.status || "new"} />
+                    </div>
+
+                    <p className="text-slate-700 leading-relaxed whitespace-pre-wrap bg-slate-50 p-3.5 rounded-xl border border-slate-100">
+                      {q.message}
+                    </p>
+
+                    <div className="flex flex-col md:flex-row md:items-center gap-3 pt-1">
+                      <input
+                        type="text"
+                        placeholder="Add internal admin note..."
+                        value={enquiryNotes[q._id] ?? q.internalNotes ?? ""}
+                        onChange={(e) => setEnquiryNotes({ ...enquiryNotes, [q._id]: e.target.value })}
+                        className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-xs focus:outline-none focus:border-blue-500"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <a
+                          href={`mailto:${q.email}?subject=${encodeURIComponent(`Re: ${q.subject}`)}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 text-white font-semibold hover:bg-slate-800"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          Reply
+                        </a>
+                        <button
+                          onClick={() => handleUpdateEnquiry(q._id, "reviewed")}
+                          className="px-3 py-2 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 font-semibold hover:bg-amber-100"
+                        >
+                          Mark Reviewed
+                        </button>
+                        <button
+                          onClick={() => handleUpdateEnquiry(q._id, "responded")}
+                          className="px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold hover:bg-emerald-100"
+                        >
+                          Mark Responded
+                        </button>
+                        <button
+                          onClick={() => handleUpdateEnquiry(q._id, "archived")}
+                          className="px-3 py-2 rounded-xl bg-slate-100 text-slate-600 font-semibold hover:bg-slate-200"
+                        >
+                          Archive
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
         </div>
       )}
 
