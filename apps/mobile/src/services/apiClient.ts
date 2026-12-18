@@ -113,7 +113,7 @@ class ApiClient {
         // Case A: No HTTP response received (Timeout, DNS, or Network drop)
         if (!error.response) {
           let category = 'NETWORK_ERROR';
-          let userMessage = 'Unable to connect to FranchiseBridge server. Please check your network.';
+          let userMessage = 'Unable to connect to DealBranzo server. Please check your network.';
 
           if (error.code === 'ECONNABORTED' || error.message?.toLowerCase().includes('timeout')) {
             category = 'TIMEOUT';
@@ -220,7 +220,7 @@ class ApiClient {
           backendMessage = backendMessage || 'Too many attempts. Please try again after a few minutes.';
         } else if (error.response.status >= 500) {
           category = 'SERVER_ERROR';
-          backendMessage = backendMessage || 'FranchiseBridge server encountered an error. Please try again later.';
+          backendMessage = backendMessage || 'DealBranzo server encountered an error. Please try again later.';
         } else {
           backendMessage = backendMessage || error.message || 'An unexpected error occurred.';
         }

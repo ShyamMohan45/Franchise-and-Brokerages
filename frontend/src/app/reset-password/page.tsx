@@ -111,7 +111,7 @@ function ResetPasswordContent() {
             Reset Password
           </h2>
           <p className="text-xs text-[#64748B] dark:text-[#A3A3A3]">
-            Create a secure new password for your FranchiseBridge account
+            Create a secure new password for your DealBranzo account
           </p>
         </div>
 

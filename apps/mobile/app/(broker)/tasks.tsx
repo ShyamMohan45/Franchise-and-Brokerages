@@ -4,14 +4,16 @@ import {
   Text,
   StyleSheet,
   FlatList,
-  SafeAreaView,
   ScrollView,
   Pressable,
   RefreshControl,
   ActivityIndicator,
   Modal,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../src/theme';
@@ -36,6 +38,7 @@ const PRIORITIES: { label: string; value: TaskPriority }[] = [
 
 export default function BrokerTasksScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [activeTabIdx, setActiveTabIdx] = useState(0);
 
   // New task modal state
@@ -215,14 +218,19 @@ export default function BrokerTasksScreen() {
           animationType="fade"
           onRequestClose={() => setIsModalOpen(false)}
         >
-          <View style={styles.modalOverlay}>
-            <View style={styles.modalContent}>
+          <KeyboardAvoidingView
+            style={styles.modalOverlay}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          >
+            <View style={[styles.modalContent, { maxHeight: '85%', paddingBottom: Math.max(insets.bottom + spacing.md, spacing.lg) }]}>
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>New Action Item</Text>
                 <Pressable onPress={() => setIsModalOpen(false)} hitSlop={8}>
                   <Ionicons name="close" size={24} color={colors.text.muted} />
                 </Pressable>
               </View>
+
+              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
 
               <Input
                 label="Task Title *"
@@ -262,6 +270,7 @@ export default function BrokerTasksScreen() {
                   );
                 })}
               </View>
+              </ScrollView>
 
               <View style={styles.modalActions}>
                 <Button
@@ -279,7 +288,7 @@ export default function BrokerTasksScreen() {
                 />
               </View>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
       </SafeAreaView>
     </RoleGuard>

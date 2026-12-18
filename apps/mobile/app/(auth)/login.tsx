@@ -9,6 +9,7 @@ import {
   Pressable,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../src/theme';
 import { Input, Button, Card, Badge } from '../../src/components';
@@ -89,10 +90,11 @@ export default function LoginScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.keyboardContainer}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <SafeAreaView style={styles.keyboardContainer}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
       <ScrollView
         contentContainerStyle={styles.scrollContainer}
         keyboardShouldPersistTaps="handled"
@@ -104,7 +106,7 @@ export default function LoginScreen() {
             <Ionicons name="business" size={32} color={colors.white} />
           </View>
           <Text style={styles.title}>
-            Franchise<Text style={styles.titleAccent}>Bridge</Text>
+            Deal<Text style={styles.titleAccent}>Branzo</Text>
           </Text>
           <Text style={styles.subtitle}>Native Mobile Platform</Text>
           <View style={styles.badgeRow}>
@@ -187,7 +189,7 @@ export default function LoginScreen() {
 
         {/* Role Quick Access & Testing Helper */}
         <Card style={styles.quickCard} padding="md">
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.xs }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs, marginBottom: spacing.xs }}>
             <Text style={styles.quickTitle}>Account Quick Access & Testing</Text>
             <Badge label="EAS PREVIEW / QA" variant="teal" size="sm" />
           </View>
@@ -195,16 +197,16 @@ export default function LoginScreen() {
             Need a test account? Tap below to register instantly on the live production server, or pre-fill demo credentials:
           </Text>
 
-          <View style={{ flexDirection: 'row', gap: spacing.sm, marginVertical: spacing.xs }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginVertical: spacing.xs }}>
             <Pressable
-              style={[styles.quickButton, { flex: 1, backgroundColor: colors.primary[50], borderColor: colors.primary[200] }]}
+              style={[styles.quickButton, { flex: 1, minWidth: 130, backgroundColor: colors.primary[50], borderColor: colors.primary[200] }]}
               onPress={() => router.push('/(auth)/register?role=investor' as any)}
             >
               <Ionicons name="wallet-outline" size={16} color={colors.primary.DEFAULT} />
               <Text style={[styles.quickButtonText, { color: colors.primary.DEFAULT, fontWeight: '700' }]}>+ Register Investor</Text>
             </Pressable>
             <Pressable
-              style={[styles.quickButton, { flex: 1, backgroundColor: colors.success.soft, borderColor: colors.success.border }]}
+              style={[styles.quickButton, { flex: 1, minWidth: 130, backgroundColor: colors.success.soft, borderColor: colors.success.border }]}
               onPress={() => router.push('/(auth)/register?role=business_owner' as any)}
             >
               <Ionicons name="storefront-outline" size={16} color={colors.success.DEFAULT} />
@@ -264,9 +266,14 @@ export default function LoginScreen() {
           <Pressable onPress={() => router.push('/(auth)/reset-password')} hitSlop={6}>
             <Text style={styles.utilLink}>Reset Password</Text>
           </Pressable>
+          <Text style={styles.utilDivider}>•</Text>
+          <Pressable onPress={() => router.push('/contact')} hitSlop={6}>
+            <Text style={styles.utilLink}>Contact Us</Text>
+          </Pressable>
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 

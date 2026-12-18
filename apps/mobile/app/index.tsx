@@ -7,6 +7,7 @@ import {
   Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../src/theme';
 import { useAuth } from '../src/hooks/useAuth';
@@ -49,7 +50,7 @@ export default function RootIndexRouter() {
   // Loading Splash Screen while restoring SecureStore session
   if (isLoading) {
     return (
-      <View style={styles.splashContainer}>
+      <SafeAreaView style={styles.splashContainer}>
         <View style={styles.logoBadge}>
           <Ionicons name="business" size={38} color={colors.white} />
         </View>
@@ -63,14 +64,14 @@ export default function RootIndexRouter() {
           style={styles.spinner}
         />
         <Text style={styles.statusText}>Restoring secure session...</Text>
-      </View>
+      </SafeAreaView>
     );
   }
 
   // Fallback for unexpected role values
   if (isAuthenticated && user && !['investor', 'business_owner', 'brand_owner', 'broker', 'admin', 'super_admin'].includes(user.role)) {
     return (
-      <View style={styles.unknownRoleContainer}>
+      <SafeAreaView style={styles.unknownRoleContainer}>
         <Ionicons name="alert-circle-outline" size={56} color={colors.warning.DEFAULT} />
         <Text style={styles.unknownTitle}>Unrecognized Account Role</Text>
         <Text style={styles.unknownSubtitle}>
@@ -86,14 +87,14 @@ export default function RootIndexRouter() {
           size="md"
           style={{ marginTop: spacing.lg }}
         />
-      </View>
+      </SafeAreaView>
     );
   }
 
   return (
-    <View style={styles.splashContainer}>
+    <SafeAreaView style={styles.splashContainer}>
       <ActivityIndicator size="small" color={colors.primary.DEFAULT} />
-    </View>
+    </SafeAreaView>
   );
 }
 

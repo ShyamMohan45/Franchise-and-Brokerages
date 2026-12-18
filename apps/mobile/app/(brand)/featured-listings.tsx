@@ -4,13 +4,13 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
   RefreshControl,
   ActivityIndicator,
   Pressable,
   Modal,
   Alert,
 } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme, typography, spacing, borderRadius } from '../../src/theme';
@@ -37,6 +37,7 @@ export default function FeaturedListingsScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
   const { user } = useAuth();
+  const insets = useSafeAreaInsets();
 
   const { subscription, refresh: refreshSubscription } = useSubscription();
 
@@ -558,7 +559,7 @@ export default function FeaturedListingsScreen() {
           onRequestClose={() => setPromoteModalVisible(false)}
         >
           <View style={styles.modalBackdrop}>
-            <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+            <View style={[styles.modalContent, { backgroundColor: colors.surface, paddingBottom: Math.max(insets.bottom + spacing.md, spacing.lg) }]}>
               <View style={styles.modalHeader}>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.modalTitle, { color: colors.text.primary }]}>Promote Opportunity</Text>

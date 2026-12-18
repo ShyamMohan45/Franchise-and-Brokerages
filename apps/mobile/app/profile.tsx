@@ -4,11 +4,11 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
   Pressable,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius, useTheme } from '../src/theme';
@@ -360,10 +360,28 @@ export default function ProfileScreen() {
             </View>
           </Card>
 
+          {/* Contact Us & Website Owner */}
+          <Card style={styles.sectionCard} padding="lg">
+            <View style={styles.cardHeaderRow}>
+              <View style={{ flex: 1, marginRight: spacing.sm }}>
+                <Text style={[styles.sectionTitle, { color: colors.text.primary }]}>Contact Us &amp; Owner</Text>
+                <Text style={[styles.sectionDesc, { color: colors.text.muted }]}>
+                  Rockstar • Mumbai • dealbranzo@gmail.com
+                </Text>
+              </View>
+              <Button
+                title="Contact Us"
+                onPress={() => router.push('/contact')}
+                variant="outline"
+                size="sm"
+              />
+            </View>
+          </Card>
+
           {/* Sign Out Card */}
           <View style={styles.logoutContainer}>
             <Button
-              title="Sign Out of FranchiseBridge"
+              title="Sign Out of DealBranzo"
               onPress={handleLogout}
               variant="danger"
               fullWidth

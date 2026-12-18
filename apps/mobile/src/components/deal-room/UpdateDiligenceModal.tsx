@@ -7,7 +7,10 @@ import {
   ScrollView,
   Pressable,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../theme';
 import { Button } from '../Button';
@@ -38,15 +41,16 @@ export const UpdateDiligenceModal: React.FC<UpdateDiligenceModalProps> = ({
   onUpdate,
   isInternalPrivileged = false,
 }) => {
-  if (!item) return null;
-
-  const [status, setStatus] = useState<DueDiligenceItemStatus>(item.status || 'PENDING');
-  const [notes, setNotes] = useState(item.notes || '');
-  const [reviewerNotes, setReviewerNotes] = useState(item.reviewerNotes || '');
+  const insets = useSafeAreaInsets();
+  const [status, setStatus] = useState<DueDiligenceItemStatus>(item?.status || 'PENDING');
+  const [notes, setNotes] = useState(item?.notes || '');
+  const [reviewerNotes, setReviewerNotes] = useState(item?.reviewerNotes || '');
   const [clarificationRequest, setClarificationRequest] = useState(
-    item.clarificationRequest || ''
+    item?.clarificationRequest || ''
   );
   const [isUpdating, setIsUpdating] = useState(false);
+
+  if (!item) return null;
 
   const handleSave = async () => {
     try {
@@ -67,8 +71,11 @@ export const UpdateDiligenceModal: React.FC<UpdateDiligenceModalProps> = ({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <View style={styles.modalContent}>
+      <KeyboardAvoidingView
+        style={styles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <View style={[styles.modalContent, { paddingBottom: Math.max(insets.bottom + spacing.md, spacing.lg) }]}>
           {/* Header */}
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
@@ -82,7 +89,7 @@ export const UpdateDiligenceModal: React.FC<UpdateDiligenceModalProps> = ({
             </Pressable>
           </View>
 
-          <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={false}>
+          <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             {/* Status Selection */}
             <Text style={styles.fieldLabel}>Checklist Status *</Text>
             <View style={styles.statusList}>
@@ -170,7 +177,7 @@ export const UpdateDiligenceModal: React.FC<UpdateDiligenceModalProps> = ({
             />
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };

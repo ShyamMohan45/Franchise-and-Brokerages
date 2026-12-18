@@ -44,7 +44,7 @@ export default function BrokerCommissionsScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container}>
       <Header
         title="Commission Ledger"
         showBack

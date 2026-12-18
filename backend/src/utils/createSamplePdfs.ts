@@ -11,7 +11,7 @@ function createMinimalPdf(title: string, subtitle: string, items: string[]): Buf
 (${subtitle}) Tj
 /F1 10 Tf
 0 -40 Td
-(CONFIDENTIAL DISCLOSURE - FRANCHISEBRIDGE PLATFORM) Tj
+(CONFIDENTIAL DISCLOSURE - DEALBRANZO PLATFORM) Tj
 ${items.map((it, idx) => `0 -25 Td (${idx + 1}. ${it.replace(/[()]/g, '')}) Tj`).join('\n')}
 ET`;
 

@@ -26,7 +26,7 @@ export function Footer() {
               </div>
               <div className="flex flex-col">
                 <span className="text-xl font-bold tracking-tight text-white">
-                  Franchise<span className="text-[#315EFB]">Bridge</span>
+                  Deal<span className="text-[#315EFB]">Branzo</span>
                 </span>
                 <span className="text-[10px] tracking-wider uppercase font-semibold text-slate-400">
                   Expansion Brokerage
@@ -34,7 +34,7 @@ export function Footer() {
               </div>
             </Link>
             <p className="text-sm text-slate-400 leading-relaxed max-w-sm">
-              The intelligent franchise management and brokerage platform connecting ambitious business franchisors with vetted multi-unit investors through standardized SOPs and encrypted data rooms.
+              DealBranzo is the intelligent franchise management and brokerage platform connecting ambitious business franchisors with vetted multi-unit investors through standardized SOPs and encrypted data rooms.
             </p>
             <div className="flex items-center gap-2 text-xs text-slate-400 pt-2">
               <ShieldCheck className="w-4 h-4 text-[#159D8B] flex-shrink-0" />
@@ -153,7 +153,7 @@ export function Footer() {
               </li>
               <li>
                 <Link href="/about" className="hover:text-white transition-colors">
-                  About FranchiseBridge
+                  About DealBranzo
                 </Link>
               </li>
               <li>
@@ -167,17 +167,28 @@ export function Footer() {
                 </Link>
               </li>
               <li>
-                <Link href="/contact" className="hover:text-white transition-colors">
-                  Contact Advisory Team
+                <Link href="/contact" className="text-[#60A5FA] hover:text-white font-semibold transition-colors">
+                  Contact Us
                 </Link>
               </li>
             </ul>
+            <div className="mt-4 pt-3 border-t border-[#1C2A3E] dark:border-[#222222] space-y-1.5 text-xs text-slate-400">
+              <p className="text-slate-200 font-semibold">Owner: Rockstar</p>
+              <p className="flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-[#315EFB]" />
+                <span>Mumbai, India</span>
+              </p>
+              <p className="flex items-center gap-1.5">
+                <Mail className="w-3.5 h-3.5 text-[#315EFB]" />
+                <a href="mailto:dealbranzo@gmail.com" className="hover:text-white truncate">dealbranzo@gmail.com</a>
+              </p>
+            </div>
           </div>
         </div>
 
         {/* Bottom Bar: Legal & Copyright */}
         <div className="pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
-          <p>© {new Date().getFullYear()} FranchiseBridge Technologies Inc. All rights reserved.</p>
+          <p>© {new Date().getFullYear()} DealBranzo. All rights reserved.</p>
           <div className="flex items-center gap-6">
             <Link href="/privacy-policy" className="hover:text-white transition-colors">
               Privacy Policy

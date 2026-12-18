@@ -4,11 +4,11 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
   Pressable,
   ActivityIndicator,
   RefreshControl,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../../src/theme';
@@ -479,7 +479,7 @@ const styles = StyleSheet.create({
     width: '47.5%',
   },
   moduleCard: {
-    height: 160,
+    minHeight: 160,
     justifyContent: 'space-between',
   },
   moduleIconBox: {

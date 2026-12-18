@@ -269,7 +269,7 @@ export const exportDealsCsv = async (req: Request, res: Response): Promise<void>
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="franchisebridge_deals_report_${Date.now()}.csv"`
+      `attachment; filename="dealbranzo_deals_report_${Date.now()}.csv"`
     );
     res.status(200).send(csvContent);
   } catch (error: any) {
@@ -340,7 +340,7 @@ export const exportCommissionsCsv = async (req: Request, res: Response): Promise
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="franchisebridge_commission_ledger_${Date.now()}.csv"`
+      `attachment; filename="dealbranzo_commission_ledger_${Date.now()}.csv"`
     );
     res.status(200).send(csvContent);
   } catch (error: any) {

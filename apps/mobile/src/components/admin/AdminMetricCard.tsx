@@ -62,13 +62,14 @@ const styles = StyleSheet.create({
     marginBottom: spacing.xs,
   },
   card: {
-    height: 105,
+    minHeight: 105,
     justifyContent: 'space-between',
   },
   topRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: spacing.xs,
   },
   iconBox: {
     width: 36,
@@ -81,6 +82,8 @@ const styles = StyleSheet.create({
     ...typography.h3,
     color: colors.text.primary,
     fontWeight: '700',
+    flexShrink: 1,
+    textAlign: 'right',
   },
   titleText: {
     ...typography.captionBold,

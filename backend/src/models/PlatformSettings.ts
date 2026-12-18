@@ -183,7 +183,7 @@ const platformSettingsSchema = new Schema<IPlatformSettings>(
   {
     platformName: {
       type: String,
-      default: 'FranchiseBridge',
+      default: 'DealBranzo',
     },
     supportEmail: {
       type: String,

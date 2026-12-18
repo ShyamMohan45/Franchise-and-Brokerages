@@ -8,9 +8,10 @@ import {
   RefreshControl,
   Modal,
   Alert,
+  ScrollView,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Header } from '../../src/components/Header';
 import { Input } from '../../src/components/Input';
@@ -38,6 +39,7 @@ const AVAILABLE_STATUSES = ['active', 'pending', 'suspended', 'inactive'];
 export default function AdminUsersScreen() {
   const router = useRouter();
   const { user: currentUser } = useAuth();
+  const insets = useSafeAreaInsets();
 
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [selectedRole, setSelectedRole] = useState('');
@@ -115,7 +117,7 @@ export default function AdminUsersScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container}>
       <Header
         title="User Management"
         subtitle={`${users.length} registered accounts`}
@@ -197,7 +199,7 @@ export default function AdminUsersScreen() {
         onRequestClose={() => setSelectedUser(null)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, { paddingBottom: Math.max(insets.bottom + spacing.md, spacing.xl), maxHeight: '85%' }]}>
             <View style={styles.modalHeader}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.modalTitle}>Manage User Account</Text>
@@ -212,7 +214,7 @@ export default function AdminUsersScreen() {
               </TouchableOpacity>
             </View>
 
-            <View style={styles.modalBody}>
+            <ScrollView style={styles.modalBody} showsVerticalScrollIndicator={false}>
               {/* Role Selection */}
               <Text style={styles.fieldLabel}>ASSIGNED ROLE</Text>
               <View style={styles.optionsWrap}>
@@ -266,7 +268,7 @@ export default function AdminUsersScreen() {
                   Notice: Super Administrator privileges are required to modify user roles and statuses.
                 </Text>
               )}
-            </View>
+            </ScrollView>
 
             <View style={styles.modalFooter}>
               <Button

@@ -37,7 +37,7 @@ export default function AdminDashboard() {
 
   return (
     <RoleGuard allowedRoles={['admin', 'super_admin']}>
-      <SafeAreaView style={styles.safeArea} edges={['top']}>
+      <SafeAreaView style={styles.safeArea}>
         {/* Header Bar */}
         <View style={styles.header}>
           <View style={styles.headerLeft}>
@@ -348,14 +348,17 @@ const styles = StyleSheet.create({
   },
   badgeLine: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: spacing.xs,
     marginBottom: spacing.xs,
   },
   roleTitle: {
     ...typography.body1,
     fontWeight: '700',
     color: colors.textPrimary,
+    flexShrink: 1,
   },
   roleEmail: {
     ...typography.caption,

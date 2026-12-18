@@ -6,7 +6,10 @@ import {
   Modal,
   ScrollView,
   Pressable,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../theme';
 import { Button } from '../Button';
@@ -46,6 +49,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
   onApply,
   onReset,
 }) => {
+  const insets = useSafeAreaInsets();
   const [industry, setIndustry] = useState(filters.industry || 'All');
   const [minInvestment, setMinInvestment] = useState(
     filters.minInvestment ? String(filters.minInvestment) : ''
@@ -81,8 +85,11 @@ export const FilterModal: React.FC<FilterModalProps> = ({
       transparent
       onRequestClose={onClose}
     >
-      <View style={styles.modalOverlay}>
-        <View style={styles.modalContent}>
+      <KeyboardAvoidingView
+        style={styles.modalOverlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <View style={[styles.modalContent, { paddingBottom: Math.max(insets.bottom + spacing.md, spacing['2xl']) }]}>
           {/* Header */}
           <View style={styles.header}>
             <View>
@@ -94,7 +101,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
             </Pressable>
           </View>
 
-          <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={false}>
+          <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             {/* Sort Order */}
             <Text style={styles.sectionTitle}>Sort Opportunities</Text>
             <View style={styles.chipsWrap}>
@@ -186,7 +193,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
             />
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };

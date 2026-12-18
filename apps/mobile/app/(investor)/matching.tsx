@@ -4,14 +4,16 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
   RefreshControl,
   ActivityIndicator,
   Pressable,
   TextInput,
   Modal,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme, typography, spacing, borderRadius } from '../../src/theme';
@@ -32,6 +34,7 @@ export default function InvestorMatchingScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
   const { user, investorProfile } = useAuth();
+  const insets = useSafeAreaInsets();
 
   const [matches, setMatches] = useState<InvestorSmartMatch[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -547,8 +550,11 @@ export default function InvestorMatchingScreen() {
           transparent
           onRequestClose={() => setIntroModalVisible(false)}
         >
-          <View style={styles.modalBackdrop}>
-            <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+          <KeyboardAvoidingView
+            style={styles.modalBackdrop}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          >
+            <View style={[styles.modalContent, { backgroundColor: colors.surface, paddingBottom: Math.max(insets.bottom + spacing.md, spacing.lg) }]}>
               <View style={styles.modalHeader}>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.modalTitle, { color: colors.text.primary }]}>Request Introduction</Text>
@@ -561,7 +567,7 @@ export default function InvestorMatchingScreen() {
                 </Pressable>
               </View>
 
-              <ScrollView showsVerticalScrollIndicator={false} style={styles.modalForm}>
+              <ScrollView showsVerticalScrollIndicator={false} style={styles.modalForm} keyboardShouldPersistTaps="handled">
                 <View style={[styles.noticeBox, { backgroundColor: isDark ? colors.slate[800] : colors.slate[100] }]}>
                   <Ionicons name="shield-checkmark-outline" size={20} color={colors.primary.DEFAULT} />
                   <Text style={[styles.noticeText, { color: colors.slate[400] }]}>
@@ -638,7 +644,7 @@ export default function InvestorMatchingScreen() {
                 />
               </ScrollView>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
       </SafeAreaView>
     </RoleGuard>
@@ -673,6 +679,7 @@ const styles = StyleSheet.create({
   },
   pillsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.xs,
   },
   pill: {
@@ -893,7 +900,7 @@ const styles = StyleSheet.create({
     ...typography.body,
   },
   modalTextArea: {
-    height: 90,
+    minHeight: 90,
     textAlignVertical: 'top',
   },
 });

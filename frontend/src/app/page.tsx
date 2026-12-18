@@ -255,7 +255,7 @@ export default function HomePage() {
                     <div className="w-2.5 h-2.5 rounded-full bg-red-400/80" />
                     <div className="w-2.5 h-2.5 rounded-full bg-amber-400/80" />
                     <div className="w-2.5 h-2.5 rounded-full bg-emerald-400/80" />
-                    <span className="text-xs text-slate-400 ml-2 font-mono">franchisebridge.app/workspace</span>
+                    <span className="text-xs text-slate-400 ml-2 font-mono">dealbranzo.app/workspace</span>
                   </div>
                   <div className="flex items-center gap-1">
                     <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-medium">
@@ -1179,7 +1179,7 @@ export default function HomePage() {
             Accelerate Your Franchise Expansion Today
           </h2>
           <p className="text-base sm:text-lg text-slate-300 max-w-2xl mx-auto leading-relaxed">
-            Whether you are a founder ready to package your business for national growth, or an investor seeking vetted opportunities, FranchiseBridge provides the institutional infrastructure.
+            Whether you are a founder ready to package your business for national growth, or an investor seeking vetted opportunities, DealBranzo provides the institutional infrastructure.
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-4">
             <Link

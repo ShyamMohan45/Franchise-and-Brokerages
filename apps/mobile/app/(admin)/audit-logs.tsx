@@ -47,7 +47,7 @@ export default function AdminAuditLogsScreen() {
   }, [fetchLogs]);
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container}>
       <Header
         title="Security Audit Logs"
         subtitle="Platform Access & Mutation Audit Trail"

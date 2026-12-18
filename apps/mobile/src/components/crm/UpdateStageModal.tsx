@@ -6,7 +6,10 @@ import {
   Modal,
   ScrollView,
   Pressable,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../theme';
 import { Button } from '../Button';
@@ -43,6 +46,7 @@ export const UpdateStageModal: React.FC<UpdateStageModalProps> = ({
   onConfirm,
   onUpdateStage,
 }) => {
+  const insets = useSafeAreaInsets();
   const [selectedStage, setSelectedStage] = useState<DealStage>(currentStage);
   const [note, setNote] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);
@@ -63,8 +67,11 @@ export const UpdateStageModal: React.FC<UpdateStageModalProps> = ({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <View style={styles.modalContent}>
+      <KeyboardAvoidingView
+        style={styles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <View style={[styles.modalContent, { paddingBottom: Math.max(insets.bottom + spacing.md, spacing['2xl']) }]}>
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
               <Text style={styles.title}>Update Deal Stage</Text>
@@ -77,7 +84,7 @@ export const UpdateStageModal: React.FC<UpdateStageModalProps> = ({
             </Pressable>
           </View>
 
-          <ScrollView style={styles.scrollArea}>
+          <ScrollView style={styles.scrollArea} keyboardShouldPersistTaps="handled">
             <Text style={styles.sectionLabel}>Select Milestone Pipeline Stage:</Text>
             <View style={styles.stagesList}>
               {STAGES.map((s) => {
@@ -131,7 +138,7 @@ export const UpdateStageModal: React.FC<UpdateStageModalProps> = ({
             />
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };

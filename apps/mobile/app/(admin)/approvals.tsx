@@ -112,7 +112,7 @@ export default function AdminApprovalsScreen() {
   );
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container}>
       <Header
         title="Approvals & Compliance"
         subtitle={`${pendingItems.length} awaiting review`}

@@ -207,7 +207,7 @@ export function evaluateFranchiseReadiness(input: IReadinessInput): IReadinessAn
     actionPlan60Days: [
       'Engage franchise legal counsel to draft 2026 Master & Unit Franchise Agreements',
       'Sign vendor SLA contracts for core proprietary ingredients / equipment',
-      'Launch interactive Franchise Bridge digital deal room and investor teaser',
+      'Launch interactive DealBranzo digital deal room and investor teaser',
     ],
     actionPlan90Days: [
       'Conduct broker demo day with pre-qualified multi-unit investors',
@@ -224,7 +224,7 @@ export function handleChatAssistant(userMessage: string, userRole: string = 'gen
   const query = userMessage.toLowerCase();
 
   if (query.includes('fdd') || query.includes('disclosure')) {
-    return 'The Franchise Disclosure Document (FDD) is the cornerstone legal document containing 23 standardized disclosure items—such as litigation history, upfront franchise fees, initial investment capex, royalty obligations, territory protections, and Item 19 Financial Performance Representations (FPR). On FranchiseBridge, franchisors can upload their certified FDD packet in the Legal Vault, and verified investors can download and review it with legal counsel.';
+    return 'The Franchise Disclosure Document (FDD) is the cornerstone legal document containing 23 standardized disclosure items—such as litigation history, upfront franchise fees, initial investment capex, royalty obligations, territory protections, and Item 19 Financial Performance Representations (FPR). On DealBranzo, franchisors can upload their certified FDD packet in the Legal Vault, and verified investors can download and review it with legal counsel.';
   }
 
   if (query.includes('sop') || query.includes('manual')) {
@@ -232,7 +232,7 @@ export function handleChatAssistant(userMessage: string, userRole: string = 'gen
   }
 
   if (query.includes('cost') || query.includes('calculator') || query.includes('investment') || query.includes('capex')) {
-    return 'Franchise capex typically includes: 1) Upfront Franchise Fee, 2) Real Estate Security Deposit, 3) Architecture & Interior Fitout, 4) Kitchen/IT Equipment & POS, 5) Initial Opening Inventory, and 6) 3-6 months Working Capital Buffer. You can utilize the Franchise Expansion Cost Estimator tool on FranchiseBridge to generate Low, Medium, and High scenarios along with projected break-even months!';
+    return 'Franchise capex typically includes: 1) Upfront Franchise Fee, 2) Real Estate Security Deposit, 3) Architecture & Interior Fitout, 4) Kitchen/IT Equipment & POS, 5) Initial Opening Inventory, and 6) 3-6 months Working Capital Buffer. You can utilize the Franchise Expansion Cost Estimator tool on DealBranzo to generate Low, Medium, and High scenarios along with projected break-even months!';
   }
 
   if (query.includes('deal room') || query.includes('negotiat')) {
@@ -247,5 +247,5 @@ export function handleChatAssistant(userMessage: string, userRole: string = 'gen
     return 'In India, franchising is governed under a blend of commercial statutes: The Indian Contract Act (1872), The Trademarks Act (1999), The Competition Act (2002), The Consumer Protection Act (2019), and FEMA regulations for cross-border royalties. Registering your trademark and creating clear territorial covenants is vital for brand safety.';
   }
 
-  return `Welcome to the FranchiseBridge AI Assistant! I can help you evaluate franchise readiness, understand FDD disclosures and SOP documentation, navigate our interactive cost estimator, explore our multi-city expansion roadmaps, or collaborate inside our secure digital deal rooms. What specific topic would you like to explore?`;
+  return `Welcome to the DealBranzo AI Assistant! I can help you evaluate franchise readiness, understand FDD disclosures and SOP documentation, navigate our interactive cost estimator, explore our multi-city expansion roadmaps, or collaborate inside our secure digital deal rooms. What specific topic would you like to explore?`;
 }

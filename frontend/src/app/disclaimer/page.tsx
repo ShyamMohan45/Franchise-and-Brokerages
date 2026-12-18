@@ -20,7 +20,7 @@ export default function DisclaimerPage() {
         <div className="space-y-2">
           <h2 className="text-lg font-bold text-slate-900">1. No Guaranteed Returns or Financial Advice</h2>
           <p>
-            FranchiseBridge does not provide certified financial planning, tax accounting, or individualized investment advice. Projections and financial calculators available on the platform are educational models based on parameters entered by users and brands. Actual unit-level economics will vary according to geographic catchment, local rent, managerial capability, labor costs, and macroeconomic factors.
+            DealBranzo does not provide certified financial planning, tax accounting, or individualized investment advice. Projections and financial calculators available on the platform are educational models based on parameters entered by users and brands. Actual unit-level economics will vary according to geographic catchment, local rent, managerial capability, labor costs, and macroeconomic factors.
           </p>
         </div>
 
@@ -48,8 +48,8 @@ export default function DisclaimerPage() {
             If you encounter discrepancies in published brand metrics, suspect inaccurate representations, or need verification assistance, please alert our brokerage compliance desk immediately:
           </p>
           <div className="bg-slate-100 p-4 rounded-xl text-xs space-y-1 text-slate-700">
-            <p><strong>Compliance Desk:</strong> FranchiseBridge Risk & Advisory Team</p>
-            <p><strong>Email:</strong> <a href="mailto:compliance@franchisebridge.com" className="text-blue-600 underline">compliance@franchisebridge.com</a></p>
+            <p><strong>Compliance Desk:</strong> DealBranzo Risk & Advisory Team</p>
+            <p><strong>Email:</strong> <a href="mailto:dealbranzo@gmail.com" className="text-blue-600 underline">dealbranzo@gmail.com</a></p>
             <p><strong>Direct Helpline:</strong> +91 (80) 4567-8900 (Mon–Fri, 9:00 AM – 6:00 PM IST)</p>
           </div>
         </div>

@@ -125,7 +125,7 @@ export default function ForInvestorsPage() {
             Investor Infrastructure
           </span>
           <h2 className="text-3xl font-bold text-[#14243A] tracking-tight">
-            How FranchiseBridge Protects Your Capital
+            How DealBranzo Protects Your Capital
           </h2>
           <p className="text-sm text-[#64748B] leading-relaxed">
             Eliminating guesswork with transparent disclosures, side-by-side brand comparisons, and digital deal rooms.

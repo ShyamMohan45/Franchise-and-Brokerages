@@ -7,7 +7,10 @@ import {
   ScrollView,
   Pressable,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../theme';
 import { Button } from '../Button';
@@ -38,6 +41,7 @@ export function RecordPaymentModal({
   onSubmit,
   submitting = false,
 }: RecordPaymentModalProps) {
+  const insets = useSafeAreaInsets();
   const [paymentReference, setPaymentReference] = useState('');
   const [amount, setAmount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('NEFT');
@@ -93,8 +97,11 @@ export function RecordPaymentModal({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <View style={styles.modalContent}>
+      <KeyboardAvoidingView
+        style={styles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <View style={[styles.modalContent, { paddingBottom: Math.max(insets.bottom + spacing.md, spacing.lg) }]}>
           {/* Header */}
           <View style={styles.header}>
             <View>
@@ -106,7 +113,7 @@ export function RecordPaymentModal({
             </Pressable>
           </View>
 
-          <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={false}>
+          <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <Input
               label="Payment / UTR Reference *"
               placeholder="e.g. UTR8273641092837 or CHQ-9281"
@@ -221,7 +228,7 @@ export function RecordPaymentModal({
             />
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }

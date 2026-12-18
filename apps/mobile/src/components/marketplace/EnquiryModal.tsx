@@ -9,6 +9,7 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../theme';
 import { Button } from '../Button';
@@ -38,6 +39,7 @@ export const EnquiryModal: React.FC<EnquiryModalProps> = ({
   onClose,
   onSuccess,
 }) => {
+  const insets = useSafeAreaInsets();
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
   const [units, setUnits] = useState('1');
@@ -118,9 +120,9 @@ export const EnquiryModal: React.FC<EnquiryModalProps> = ({
     >
       <KeyboardAvoidingView
         style={styles.modalOverlay}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        <View style={styles.modalContent}>
+        <View style={[styles.modalContent, { paddingBottom: Math.max(insets.bottom + spacing.md, spacing['2xl']) }]}>
           {/* Header */}
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
@@ -145,7 +147,7 @@ export const EnquiryModal: React.FC<EnquiryModalProps> = ({
             <Card style={styles.infoBox} padding="sm">
               <Ionicons name="information-circle-outline" size={18} color={colors.primary.DEFAULT} />
               <Text style={styles.infoText}>
-                Your verified contact credentials will be securely shared with FranchiseBridge brokerage and brand directors.
+                Your verified contact credentials will be securely shared with DealBranzo brokerage and brand directors.
               </Text>
             </Card>
 
@@ -259,7 +261,7 @@ export const EnquiryModal: React.FC<EnquiryModalProps> = ({
                 color={consent ? colors.primary.DEFAULT : colors.slate[400]}
               />
               <Text style={styles.consentText}>
-                I authorize FranchiseBridge to process this enquiry and share my profile with the franchisor for diligence review.
+                I authorize DealBranzo to process this enquiry and share my profile with the franchisor for diligence review.
               </Text>
             </Pressable>
             {errors.consent && (

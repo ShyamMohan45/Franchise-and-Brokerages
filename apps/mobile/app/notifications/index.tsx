@@ -90,7 +90,7 @@ export default function NotificationsScreen() {
   );
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container}>
       <Header
         title="Notifications"
         subtitle={unreadCount > 0 ? `${unreadCount} unread` : undefined}

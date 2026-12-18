@@ -4,11 +4,11 @@ import {
   Text,
   StyleSheet,
   FlatList,
-  SafeAreaView,
   ActivityIndicator,
   Pressable,
   Alert,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../src/theme';
@@ -142,7 +142,7 @@ export default function BrandListingsScreen() {
             onPress={() => router.push(`/(brand)/edit-listing/${item._id}`)}
             variant="outline"
             size="sm"
-            style={{ flex: 1 }}
+            style={{ flexGrow: 1, minWidth: 96 }}
           />
 
           {s === 'DRAFT' && (
@@ -152,7 +152,7 @@ export default function BrandListingsScreen() {
               loading={isActionLoading}
               variant="primary"
               size="sm"
-              style={{ flex: 1.3 }}
+              style={{ flexGrow: 1.3, minWidth: 120 }}
             />
           )}
 
@@ -163,7 +163,7 @@ export default function BrandListingsScreen() {
               loading={isActionLoading}
               variant="primary"
               size="sm"
-              style={{ flex: 1.3 }}
+              style={{ flexGrow: 1.3, minWidth: 120 }}
             />
           )}
 
@@ -174,14 +174,14 @@ export default function BrandListingsScreen() {
                 onPress={() => router.push('/(brand)/featured-listings' as any)}
                 variant="primary"
                 size="sm"
-                style={{ flex: 1 }}
+                style={{ flexGrow: 1, minWidth: 90 }}
               />
               <Button
                 title="View Card"
                 onPress={() => router.push(`/(investor)/franchise/${item._id}`)}
                 variant="secondary"
                 size="sm"
-                style={{ flex: 1 }}
+                style={{ flexGrow: 1, minWidth: 90 }}
               />
             </>
           )}
@@ -321,6 +321,7 @@ const styles = StyleSheet.create({
   },
   actionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.sm,
     marginTop: spacing.xs,
   },

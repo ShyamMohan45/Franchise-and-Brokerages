@@ -1,5 +1,5 @@
 export const lightColors = {
-  // Brand Primary & Accents (matching FranchiseBridge web branding)
+  // Brand Primary & Accents (matching DealBranzo web branding)
   navy: {
     950: '#0B1320',
     900: '#14243A', // Primary deep enterprise navy
@@ -105,7 +105,7 @@ export const darkColors: typeof lightColors = {
     700: '#101010',
     600: '#171717',
   },
-  // Electric Blue Brand Accents (Preserved FranchiseBridge Identity)
+  // Electric Blue Brand Accents (Preserved DealBranzo Identity)
   primary: {
     DEFAULT: '#3563FF',
     hover: '#4775FF',

@@ -111,7 +111,7 @@ export async function generateDeckPdf(): Promise<string> {
       opacity: 0.1,
     });
 
-    page.drawText('FranchiseBridge (TM) | Confidential Executive Business Deck', {
+    page.drawText('DealBranzo (TM) | Confidential Executive Business Deck', {
       x: 50,
       y: 28,
       size: 8,
@@ -151,7 +151,7 @@ export async function generateDeckPdf(): Promise<string> {
     });
     page.drawText('FB', { x: 60, y: pageHeight - 65, size: 20, font: fontBold, color: textWhite });
 
-    page.drawText('FranchiseBridge (TM)', {
+    page.drawText('DealBranzo (TM)', {
       x: 105,
       y: pageHeight - 65,
       size: 16,
@@ -283,7 +283,7 @@ export async function generateDeckPdf(): Promise<string> {
 
   // ==================== SLIDE 3: THE SOLUTION ====================
   {
-    const page = addBaseSlide(3, 'Our Platform', 'FranchiseBridge: The Complete Digital Ecosystem', 'A vertically integrated, tech-first operating system for the entire franchise lifecycle.');
+    const page = addBaseSlide(3, 'Our Platform', 'DealBranzo: The Complete Digital Ecosystem', 'A vertically integrated, tech-first operating system for the entire franchise lifecycle.');
 
     const pillars = [
       { name: 'SOP Codification Engine', desc: 'Digital operations manuals with step-by-step kitchen prep & opening checklists. Direct PDF export for staff.', color: blueBorder, titleCol: textBlue },
@@ -354,7 +354,7 @@ export async function generateDeckPdf(): Promise<string> {
 
   // ==================== SLIDE 5: VALUE PROPOSITION ====================
   {
-    const page = addBaseSlide(5, 'Competitive Edge', 'Core Value Proposition & Differentiators', 'Why FranchiseBridge transforms an opaque industry into an institutional asset class.');
+    const page = addBaseSlide(5, 'Competitive Edge', 'Core Value Proposition & Differentiators', 'Why DealBranzo transforms an opaque industry into an institutional asset class.');
 
     // 4 Top Metrics
     const metrics = [
@@ -600,7 +600,7 @@ export async function generateDeckPdf(): Promise<string> {
 
   // ==================== SLIDE 11: COMPETITIVE ADVANTAGE ====================
   {
-    const page = addBaseSlide(11, 'Defensibility', 'Competitive Landscape & Defensible Moat', 'How FranchiseBridge creates high switching barriers and institutional trust.');
+    const page = addBaseSlide(11, 'Defensibility', 'Competitive Landscape & Defensible Moat', 'How DealBranzo creates high switching barriers and institutional trust.');
 
     page.drawRectangle({ x: 50, y: 150, width: 692, height: 320, color: cardBg, borderColor: goldBorder, borderWidth: 1 });
 
@@ -608,7 +608,7 @@ export async function generateDeckPdf(): Promise<string> {
     page.drawText('CAPABILITY', { x: 70, y: 440, size: 9, font: fontBold, color: textSlate });
     page.drawText('TRADITIONAL PORTALS', { x: 240, y: 440, size: 9, font: fontBold, color: textSlate });
     page.drawText('OFFLINE LAW/BROKERS', { x: 430, y: 440, size: 9, font: fontBold, color: textSlate });
-    page.drawText('FRANCHISEBRIDGE (TM)', { x: 600, y: 440, size: 9, font: fontBold, color: textGold });
+    page.drawText('DEALBRANZO (TM)', { x: 600, y: 440, size: 9, font: fontBold, color: textGold });
 
     page.drawLine({ start: { x: 70, y: 425 }, end: { x: 720, y: 425 }, thickness: 1, color: lineSeparator, opacity: 0.1 });
 
@@ -630,8 +630,8 @@ export async function generateDeckPdf(): Promise<string> {
     });
 
     page.drawRectangle({ x: 50, y: 70, width: 692, height: 60, color: rgb(37 / 255, 99 / 255, 235 / 255), opacity: 0.15, borderColor: blueBorder, borderWidth: 1 });
-    page.drawText('THE FRANCHISEBRIDGE MOAT: High density of verified multi-unit operators combined with codified operational', { x: 70, y: 105, size: 9, font: fontBold, color: textBlue });
-    page.drawText('SOP manuals makes FranchiseBridge the indispensable operating backbone for scaling consumer brands.', { x: 70, y: 88, size: 9, font: fontRegular, color: textWhite });
+    page.drawText('THE DEALBRANZO MOAT: High density of verified multi-unit operators combined with codified operational', { x: 70, y: 105, size: 9, font: fontBold, color: textBlue });
+    page.drawText('SOP manuals makes DealBranzo the indispensable operating backbone for scaling consumer brands.', { x: 70, y: 88, size: 9, font: fontRegular, color: textWhite });
   }
 
   // ==================== SLIDE 12: EXECUTION ROADMAP ====================
@@ -665,7 +665,7 @@ export async function generateDeckPdf(): Promise<string> {
 
   // Save PDF
   const pdfBytes = await doc.save();
-  const outputPath = path.join(process.cwd(), 'FranchiseBridge_12_Page_Executive_Deck.pdf');
+  const outputPath = path.join(process.cwd(), 'DealBranzo_12_Page_Executive_Deck.pdf');
   fs.writeFileSync(outputPath, pdfBytes);
 
   // Also save a copy to uploads so it can be downloaded directly from backend static server
@@ -673,7 +673,7 @@ export async function generateDeckPdf(): Promise<string> {
   if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
   }
-  const uploadsPath = path.join(uploadsDir, 'FranchiseBridge_12_Page_Executive_Deck.pdf');
+  const uploadsPath = path.join(uploadsDir, 'DealBranzo_12_Page_Executive_Deck.pdf');
   fs.writeFileSync(uploadsPath, pdfBytes);
 
   console.log(`[DeckPdf] 12-page Business Pitch Deck generated successfully!`);

@@ -54,6 +54,7 @@ export function Navbar() {
     { label: "For Franchisors", href: "/for-businesses" },
     { label: "Compare Models", href: "/compare" },
     { label: "Advisory Services", href: "/services" },
+    { label: "Contact Us", href: "/contact" },
   ];
 
   return (
@@ -73,7 +74,7 @@ export function Navbar() {
             </div>
             <div className="flex flex-col">
               <span className="text-xl font-bold tracking-tight text-[#14243A] dark:text-[#FFFFFF]">
-                Franchise<span className="text-[#3563FF]">Bridge</span>
+                Deal<span className="text-[#3563FF]">Branzo</span>
               </span>
               <span className="text-[10px] tracking-wider uppercase font-semibold text-[#64748B] dark:text-[#A3A3A3] -mt-0.5">
                 Expansion Brokerage

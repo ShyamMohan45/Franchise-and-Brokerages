@@ -50,13 +50,13 @@ export default function ContactPage() {
         <div className="text-center max-w-2xl mx-auto space-y-3">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#EFF4FF] border border-[#BFD3FE] text-[#315EFB] text-xs font-semibold">
             <Mail className="w-3.5 h-3.5" />
-            Advisory Desk
+            Contact Us — DealBranzo
           </div>
-          <h1 className="text-4xl font-extrabold text-[#14243A] tracking-tight">
-            Connect with Our Advisory Directors
+          <h1 className="text-4xl font-extrabold text-[#14243A] dark:text-white tracking-tight">
+            Connect Directly With DealBranzo
           </h1>
-          <p className="text-sm text-[#64748B]">
-            Speak with our franchise development consultants or multi-unit brokerage managers.
+          <p className="text-sm text-[#64748B] dark:text-slate-400">
+            Reach the website owner and advisory desk directly for franchise expansion, investor onboarding, or platform support.
           </p>
         </div>
 
@@ -64,23 +64,26 @@ export default function ContactPage() {
           {/* Contact Info Card */}
           <div className="bg-[#14243A] text-white rounded-2xl p-8 space-y-8 border border-[#1C2A3E] shadow-sm flex flex-col justify-between">
             <div className="space-y-4">
-              <h3 className="text-xl font-bold">Advisory & Governance Hub</h3>
+              <div>
+                <span className="inline-block text-[11px] font-bold uppercase tracking-wider text-[#2DD4BF] mb-1">
+                  Website Owner &amp; Founder
+                </span>
+                <h3 className="text-xl font-bold">Rockstar</h3>
+              </div>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Our brokerage operates across major commercial hubs in India, Middle East, and Southeast Asia.
+                Have questions about expanding your brand, evaluating an opportunity, or partnering with DealBranzo? Reach out directly using the details below.
               </p>
 
               <div className="space-y-4 text-xs text-slate-300 pt-4 border-t border-slate-700/60">
                 <div className="flex items-start gap-3">
                   <MapPin className="w-4 h-4 text-[#315EFB] shrink-0 mt-0.5" />
-                  <span>Level 7, Prestige Tech Center, Outer Ring Rd, Bengaluru, KA 560103</span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <Phone className="w-4 h-4 text-[#315EFB] shrink-0" />
-                  <span>+91 (080) 4567-8900</span>
+                  <span>Mumbai, Maharashtra, India</span>
                 </div>
                 <div className="flex items-center gap-3">
                   <Mail className="w-4 h-4 text-[#315EFB] shrink-0" />
-                  <span>advisory@franchisebridge.com</span>
+                  <a href="mailto:dealbranzo@gmail.com" className="hover:text-white font-medium transition-colors break-all">
+                    dealbranzo@gmail.com
+                  </a>
                 </div>
               </div>
             </div>

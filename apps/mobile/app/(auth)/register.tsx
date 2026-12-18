@@ -9,6 +9,7 @@ import {
   Pressable,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../src/theme';
 import { Input, Button, Card, Badge } from '../../src/components';
@@ -115,10 +116,11 @@ export default function RegisterScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.keyboardContainer}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <SafeAreaView style={styles.keyboardContainer}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
       <ScrollView
         contentContainerStyle={styles.scrollContainer}
         keyboardShouldPersistTaps="handled"
@@ -135,7 +137,7 @@ export default function RegisterScreen() {
           </Pressable>
           <View style={styles.headerTitleContainer}>
             <Text style={styles.title}>Create Account</Text>
-            <Text style={styles.subtitle}>Join the FranchiseBridge Network</Text>
+            <Text style={styles.subtitle}>Join the DealBranzo Network</Text>
           </View>
         </View>
 
@@ -201,7 +203,7 @@ export default function RegisterScreen() {
 
         {/* Registration Form Card */}
         <Card style={styles.card} padding="lg">
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs, marginBottom: spacing.sm }}>
             <Text style={{ ...typography.h3, color: colors.navy[900] }}>Profile Credentials</Text>
             <Pressable
               onPress={handleQuickFillSample}
@@ -298,7 +300,8 @@ export default function RegisterScreen() {
           </Pressable>
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 

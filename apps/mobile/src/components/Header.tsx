@@ -56,24 +56,28 @@ export const Header: React.FC<HeaderProps> = ({
 
 const styles = StyleSheet.create({
   container: {
-    height: 56,
+    minHeight: 56,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.xs,
     borderBottomWidth: 1,
   },
   left: {
     flex: 1,
+    flexShrink: 1,
     flexDirection: 'row',
     alignItems: 'center',
   },
   backButton: {
     marginRight: spacing.md,
-    padding: spacing.xxs,
+    padding: spacing.xs,
+    marginLeft: -spacing.xs,
   },
   titleContainer: {
     flex: 1,
+    flexShrink: 1,
   },
   title: {
     fontSize: typography.fontSizes.lg,
@@ -86,6 +90,7 @@ const styles = StyleSheet.create({
   right: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 0,
     marginLeft: spacing.sm,
   },
 });

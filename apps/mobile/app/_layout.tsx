@@ -24,7 +24,10 @@ function AppNavigation() {
         <Stack.Screen name="(brand)" />
         <Stack.Screen name="(broker)" />
         <Stack.Screen name="(admin)" />
+        <Stack.Screen name="(deal-room)" />
+        <Stack.Screen name="notifications" />
         <Stack.Screen name="profile" />
+        <Stack.Screen name="contact" />
       </Stack>
     </>
   );

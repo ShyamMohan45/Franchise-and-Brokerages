@@ -60,7 +60,7 @@ export default function AdminAnalyticsScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container}>
       <Header
         title="Platform Analytics"
         subtitle="Business & Operations Metrics"

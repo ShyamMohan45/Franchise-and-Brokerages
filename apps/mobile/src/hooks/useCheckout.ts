@@ -231,7 +231,7 @@ export function useCheckout(): UseCheckoutReturn {
           key: orderData.keyId,
           amount: orderData.amountPaise,
           currency: orderData.currency || 'INR',
-          name: options?.title || 'FranchiseBridge',
+          name: options?.title || 'DealBranzo',
           description:
             options?.description ||
             `Subscription Checkout (${params.planId || params.purpose})`,

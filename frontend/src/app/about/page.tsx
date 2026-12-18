@@ -28,7 +28,7 @@ export default function AboutPage() {
             Bridging Local Excellence With Institutional Scale
           </h1>
           <p className="text-base sm:text-lg text-[#64748B] leading-relaxed">
-            FranchiseBridge was created to solve the biggest challenge in modern business expansion: brilliant regional brands often fail to expand because packaging standard operating procedures and recruiting multi-unit investors has traditionally been fragmented, opaque, and manual.
+            DealBranzo was created to solve the biggest challenge in modern business expansion: brilliant regional brands often fail to expand because packaging standard operating procedures and recruiting multi-unit investors has traditionally been fragmented, opaque, and manual.
           </p>
         </div>
 
@@ -73,7 +73,7 @@ export default function AboutPage() {
                 Institutional Architecture
               </span>
               <h2 className="text-2xl font-bold text-[#14243A] mt-1">
-                The FranchiseBridge Standard
+                The DealBranzo Standard
               </h2>
             </div>
             <span className="text-xs font-semibold px-3 py-1 rounded-full bg-[#EFF4FF] text-[#315EFB] border border-[#BFD3FE] w-fit">
@@ -95,6 +95,23 @@ export default function AboutPage() {
               </p>
             </div>
           </div>
+        </div>
+
+        {/* Website Owner & Contact Group Card */}
+        <div className="surface-card p-8 bg-[#14243A] text-white rounded-2xl border border-[#1C2A3E] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+          <div className="space-y-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#2DD4BF]">
+              Website Owner &amp; Direct Contact
+            </span>
+            <h3 className="text-xl font-bold text-white">Rockstar</h3>
+            <p className="text-xs text-slate-300">
+              Mumbai, India &nbsp;•&nbsp; dealbranzo@gmail.com
+            </p>
+          </div>
+          <Link href="/contact" className="btn-primary py-2.5 px-6 text-xs font-semibold shrink-0">
+            Contact Us
+            <ArrowRight className="w-4 h-4 ml-1" />
+          </Link>
         </div>
 
         {/* CTA */}

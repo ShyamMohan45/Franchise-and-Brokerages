@@ -4,13 +4,15 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
   Pressable,
   ActivityIndicator,
   Alert,
   Modal,
   Linking,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../../src/theme';
@@ -32,6 +34,7 @@ const LEAD_STATUSES: { label: string; value: LeadStatus }[] = [
 export default function BrokerLeadDetailScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
+  const insets = useSafeAreaInsets();
 
   const [lead, setLead] = useState<Lead | null>(null);
   const [tasks, setTasks] = useState<CrmTask[]>([]);
@@ -310,14 +313,19 @@ export default function BrokerLeadDetailScreen() {
           animationType="fade"
           onRequestClose={() => setIsModalOpen(false)}
         >
-          <View style={styles.modalOverlay}>
-            <View style={styles.modalContent}>
+          <KeyboardAvoidingView
+            style={styles.modalOverlay}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          >
+            <View style={[styles.modalContent, { maxHeight: '85%', paddingBottom: Math.max(insets.bottom + spacing.md, spacing.lg) }]}>
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>Update Lead Status</Text>
                 <Pressable onPress={() => setIsModalOpen(false)} hitSlop={8}>
                   <Ionicons name="close" size={24} color={colors.text.muted} />
                 </Pressable>
               </View>
+
+              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
 
               <Text style={styles.modalLabel}>Select Status:</Text>
               <View style={styles.statusChipsGrid}>
@@ -350,6 +358,7 @@ export default function BrokerLeadDetailScreen() {
                 multiline
                 numberOfLines={3}
               />
+              </ScrollView>
 
               <View style={styles.modalActions}>
                 <Button
@@ -367,7 +376,7 @@ export default function BrokerLeadDetailScreen() {
                 />
               </View>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
       </SafeAreaView>
     </RoleGuard>

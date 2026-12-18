@@ -8,8 +8,10 @@ import {
   ScrollView,
   ActivityIndicator,
   StyleSheet,
-  SafeAreaView,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../theme/ThemeContext';
 import { SubscriptionPlanConfig } from '../../types/subscription';
@@ -73,8 +75,11 @@ export const CheckoutOrderSummaryModal: React.FC<CheckoutOrderSummaryModalProps>
 
   return (
     <Modal visible={visible} animationType="slide" transparent={true} onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <SafeAreaView style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+      <KeyboardAvoidingView
+        style={styles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <SafeAreaView edges={['bottom']} style={[styles.modalContent, { backgroundColor: colors.surface }]}>
           {/* Header */}
           <View style={[styles.header, { borderBottomColor: colors.border }]}>
             <View>
@@ -205,7 +210,7 @@ export const CheckoutOrderSummaryModal: React.FC<CheckoutOrderSummaryModalProps>
             </TouchableOpacity>
           </View>
         </SafeAreaView>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };

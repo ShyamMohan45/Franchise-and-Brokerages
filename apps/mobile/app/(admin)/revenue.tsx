@@ -4,14 +4,16 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
   RefreshControl,
   ActivityIndicator,
   Pressable,
   TextInput,
   Modal,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme, typography, spacing, borderRadius } from '../../src/theme';
@@ -31,6 +33,7 @@ export default function AdminRevenueDeskScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
   const { user } = useAuth();
+  const insets = useSafeAreaInsets();
 
   const [metrics, setMetrics] = useState<AdminRevenueMetrics | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -212,7 +215,7 @@ export default function AdminRevenueDeskScreen() {
                     <Text style={styles.totalValue}>
                       {formatINR(metrics?.netCollectedAmountINR ?? (metrics?.capturedRevenueINR || 0) - (metrics?.refundedRevenueINR || 0))}
                     </Text>
-                    <View style={{ flexDirection: 'row', gap: spacing.md, marginTop: spacing.xs, marginBottom: spacing.xs }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, marginTop: spacing.xs, marginBottom: spacing.xs }}>
                       <Text style={{ fontSize: 13, color: 'rgba(255,255,255,0.85)', fontWeight: '600' }}>
                         Gross Collections: {formatINR(metrics?.grossCapturedCollectionsINR ?? metrics?.capturedRevenueINR)}
                       </Text>
@@ -432,8 +435,11 @@ export default function AdminRevenueDeskScreen() {
           transparent
           onRequestClose={() => setRefundModalVisible(false)}
         >
-          <View style={styles.modalBackdrop}>
-            <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+          <KeyboardAvoidingView
+            style={styles.modalBackdrop}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          >
+            <View style={[styles.modalContent, { backgroundColor: colors.surface, paddingBottom: Math.max(insets.bottom + spacing.md, spacing.lg) }]}>
               <View style={styles.modalHeader}>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.modalTitle, { color: colors.text.primary }]}>Process Refund</Text>
@@ -446,7 +452,7 @@ export default function AdminRevenueDeskScreen() {
                 </Pressable>
               </View>
 
-              <ScrollView showsVerticalScrollIndicator={false} style={styles.modalForm}>
+              <ScrollView showsVerticalScrollIndicator={false} style={styles.modalForm} keyboardShouldPersistTaps="handled">
                 <View style={[styles.alertNotice, { backgroundColor: 'rgba(239, 68, 68, 0.08)' }]}>
                   <Ionicons name="warning-outline" size={20} color={colors.danger.DEFAULT} />
                   <Text style={[styles.alertText, { color: colors.danger.DEFAULT }]}>
@@ -486,7 +492,7 @@ export default function AdminRevenueDeskScreen() {
                 />
               </ScrollView>
             </View>
-          </View>
+          </KeyboardAvoidingView>
         </Modal>
       </SafeAreaView>
     </RoleGuard>
@@ -695,7 +701,7 @@ const styles = StyleSheet.create({
     ...typography.body,
   },
   modalTextArea: {
-    height: 80,
+    minHeight: 80,
     textAlignVertical: 'top',
   },
 });

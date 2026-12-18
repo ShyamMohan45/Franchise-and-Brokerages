@@ -4,12 +4,12 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
   RefreshControl,
   ActivityIndicator,
   Pressable,
   Alert,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme, typography, spacing, borderRadius } from '../../src/theme';
@@ -149,7 +149,7 @@ export default function FranchisorSubscriptionScreen() {
           billingInterval,
         },
         {
-          title: `FranchiseBridge ${selectedPlanForCheckout.name}`,
+          title: `DealBranzo ${selectedPlanForCheckout.name}`,
           description: `${selectedPlanForCheckout.name} Plan (${billingInterval === 'yearly' ? 'Annual' : 'Monthly'} Subscription)`,
           billingDetails,
         }

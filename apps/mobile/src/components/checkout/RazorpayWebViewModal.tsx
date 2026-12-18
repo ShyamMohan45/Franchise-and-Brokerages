@@ -6,9 +6,9 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   StyleSheet,
-  SafeAreaView,
   StatusBar,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -87,8 +87,8 @@ export const RazorpayWebViewModal: React.FC<RazorpayWebViewModalProps> = ({
               key: ${JSON.stringify(options.key)},
               amount: ${JSON.stringify(options.amount)},
               currency: ${JSON.stringify(options.currency || 'INR')},
-              name: ${JSON.stringify(options.name || 'FranchiseBridge')},
-              description: ${JSON.stringify(options.description || 'FranchiseBridge Transaction')},
+              name: ${JSON.stringify(options.name || 'DealBranzo')},
+              description: ${JSON.stringify(options.description || 'DealBranzo Transaction')},
               order_id: ${JSON.stringify(options.order_id)},
               prefill: ${JSON.stringify(options.prefill || {})},
               theme: { color: '#14243A' },

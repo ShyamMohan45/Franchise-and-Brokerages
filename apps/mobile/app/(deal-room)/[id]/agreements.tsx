@@ -4,11 +4,11 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
   ActivityIndicator,
   RefreshControl,
   Alert,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../../src/theme';
@@ -178,7 +178,7 @@ export default function DealRoomAgreementsScreen() {
           <View style={styles.disclaimerContainer}>
             <Ionicons name="shield-outline" size={20} color={colors.accent.goldDark} />
             <Text style={styles.disclaimerText}>
-              Important Notice: FranchiseBridge agreement workflows capture cryptographic
+              Important Notice: DealBranzo agreement workflows capture cryptographic
               signatures, IP addresses, and participant timestamps. E-signatures serve as
               commercial intent confirmation. Full legal execution should follow standard statutory
               stamp duty and notarization guidelines where mandated by local jurisdictions.

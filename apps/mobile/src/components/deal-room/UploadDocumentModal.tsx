@@ -8,7 +8,10 @@ import {
   Pressable,
   Alert,
   Switch,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as DocumentPicker from 'expo-document-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../theme';
@@ -41,6 +44,7 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
   onUpload,
   isInternalPrivileged = false,
 }) => {
+  const insets = useSafeAreaInsets();
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<DealDocumentCategory>('FRANCHISE_DISCLOSURE');
   const [notes, setNotes] = useState('');
@@ -130,8 +134,11 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <View style={styles.modalContent}>
+      <KeyboardAvoidingView
+        style={styles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <View style={[styles.modalContent, { paddingBottom: Math.max(insets.bottom + spacing.md, spacing.lg) }]}>
           {/* Header */}
           <View style={styles.header}>
             <View>
@@ -143,7 +150,7 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
             </Pressable>
           </View>
 
-          <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={false}>
+          <ScrollView style={styles.scrollArea} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             {/* File Selection Box */}
             <Text style={styles.fieldLabel}>Select File *</Text>
             {selectedFile ? (
@@ -246,7 +253,7 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
             />
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 };

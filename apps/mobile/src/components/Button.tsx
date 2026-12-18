@@ -121,6 +121,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 1,
   },
   iconContainer: {
     marginRight: spacing.sm,
@@ -151,6 +152,8 @@ const styles = StyleSheet.create({
   // Text styles
   textBase: {
     fontWeight: typography.fontWeights.semiBold,
+    textAlign: 'center',
+    flexShrink: 1,
   },
   textSize_sm: {
     fontSize: typography.fontSizes.sm,

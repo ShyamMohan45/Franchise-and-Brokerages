@@ -65,7 +65,7 @@ export default function NotificationPreferencesScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container}>
       <Header
         title="Notification Settings"
         showBack

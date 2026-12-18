@@ -153,7 +153,7 @@ export default function CommissionDetailsScreen() {
     agreement.deal?.dealTitle || agreement.franchiseListing?.brandName || 'Commission Agreement';
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container}>
       <Header
         title={agreement.agreementNumber || 'Commission Statement'}
         showBack
