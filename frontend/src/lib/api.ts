@@ -94,9 +94,51 @@ class ApiClient {
       credentials: "include", // Include cookies for session
     };
 
+    const executeFetch = async (): Promise<Response> => {
+      try {
+        return await fetch(url, config);
+      } catch (networkErr: any) {
+        const isTransientFetchError =
+          networkErr?.name === "TypeError" ||
+          /failed to fetch|network|load failed/i.test(String(networkErr?.message || ""));
+        if (isTransientFetchError) {
+          // Wait briefly and retry once in case the backend container is waking from sleep
+          await new Promise((r) => setTimeout(r, 1500));
+          return await fetch(url, config);
+        }
+        throw networkErr;
+      }
+    };
+
     try {
-      const response = await fetch(url, config);
-      const data: ApiResponse<T> = await response.json();
+      let response: Response;
+      try {
+        response = await executeFetch();
+      } catch (fetchErr: any) {
+        const isNetwork =
+          fetchErr?.name === "TypeError" ||
+          /failed to fetch|network|load failed/i.test(String(fetchErr?.message || ""));
+        if (isNetwork) {
+          throw new Error(
+            "Unable to reach the FranchiseBridge server. The backend may be waking up or temporarily unavailable—please wait 30 seconds and try again."
+          );
+        }
+        throw fetchErr;
+      }
+
+      const rawText = await response.text();
+      let data: ApiResponse<T>;
+      try {
+        data = rawText ? (JSON.parse(rawText) as ApiResponse<T>) : { success: response.ok };
+      } catch {
+        data = {
+          success: false,
+          message:
+            response.status >= 500
+              ? `Backend service is temporarily unavailable (HTTP ${response.status}). Please try again shortly.`
+              : `Unexpected response from server (HTTP ${response.status}).`,
+        };
+      }
 
       if (!response.ok) {
         if (response.status === 401 && typeof window !== "undefined") {

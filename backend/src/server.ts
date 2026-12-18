@@ -4,7 +4,7 @@ import { connectDB } from './config/db';
 
 async function startServer() {
   try {
-    await connectDB();
+    // Bind HTTP port immediately so cloud routers (e.g. Render) never time out waiting on DB handshake
     const server = app.listen(env.PORT, () => {
       console.log(`===============================================`);
       console.log(` FranchiseBridge Backend API Server Running    `);
@@ -14,6 +14,19 @@ async function startServer() {
       console.log(` API Base    : http://localhost:${env.PORT}/api`);
       console.log(`===============================================`);
     });
+
+    const connectWithRetry = async (attempt = 1): Promise<void> => {
+      const conn = await connectDB({ exitOnFailure: false });
+      if (!conn && attempt < 5) {
+        const delayMs = attempt * 5000;
+        console.warn(`[Database] Retrying MongoDB connection in ${delayMs / 1000}s (attempt ${attempt + 1}/5)...`);
+        setTimeout(() => {
+          void connectWithRetry(attempt + 1);
+        }, delayMs);
+      }
+    };
+
+    void connectWithRetry();
 
     const shutdown = async (signal: string) => {
       console.log(`\n[Server] Received ${signal}. Shutting down gracefully...`);

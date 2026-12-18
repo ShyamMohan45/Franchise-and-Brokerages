@@ -31,14 +31,15 @@ export function setupDatabaseEventListeners(): void {
   });
 }
 
-export async function connectDB(): Promise<typeof mongoose> {
+export async function connectDB(options?: { exitOnFailure?: boolean }): Promise<typeof mongoose | null> {
+  const exitOnFailure = options?.exitOnFailure ?? env.isProduction;
   setupDatabaseEventListeners();
   try {
     mongoose.set('strictQuery', true);
     const conn = await mongoose.connect(env.MONGODB_URI, {
       maxPoolSize: env.DB_MAX_POOL_SIZE,
       minPoolSize: env.DB_MIN_POOL_SIZE,
-      serverSelectionTimeoutMS: 5000,
+      serverSelectionTimeoutMS: 8000,
       socketTimeoutMS: 45000,
       autoIndex: !env.isProduction, // Disable automatic indexing in high-load production
     });
@@ -46,10 +47,10 @@ export async function connectDB(): Promise<typeof mongoose> {
     return conn;
   } catch (error) {
     console.error('[Database] MongoDB initial connection error:', error);
-    if (env.isProduction) {
+    if (exitOnFailure) {
       process.exit(1);
     }
-    throw error;
+    return null;
   }
 }
 
