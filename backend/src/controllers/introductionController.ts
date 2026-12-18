@@ -295,7 +295,7 @@ export async function createIntroductionRequest(req: AuthRequest, res: Response)
       if (franchisorUserDoc.email) {
         EmailService.sendEmail({
           to: franchisorUserDoc.email,
-          subject: `DealBranzo - Introduction Request for ${targetFranchise.brandName}`,
+          subject: `FranchiseBridge - Introduction Request for ${targetFranchise.brandName}`,
           html: `<p>Hello ${franchisorUserDoc.fullName || 'Franchisor'},</p>
                  <p>A qualified investor has expressed interest and requested an introduction for <strong>${targetFranchise.brandName}</strong> in <strong>${resolvedCity}</strong>.</p>
                  <p>Reference: <strong>${referenceNumber}</strong></p>
@@ -314,7 +314,7 @@ export async function createIntroductionRequest(req: AuthRequest, res: Response)
       if (investorUserDoc.email) {
         EmailService.sendEmail({
           to: investorUserDoc.email,
-          subject: `DealBranzo - Expansion Introduction from ${targetFranchise.brandName}`,
+          subject: `FranchiseBridge - Expansion Introduction from ${targetFranchise.brandName}`,
           html: `<p>Hello ${investorUserDoc.fullName || 'Investor'},</p>
                  <p><strong>${targetFranchise.brandName}</strong> is actively expanding in <strong>${resolvedCity}</strong> and has invited you for an authorized introduction.</p>
                  <p>Reference: <strong>${referenceNumber}</strong></p>
@@ -327,7 +327,7 @@ export async function createIntroductionRequest(req: AuthRequest, res: Response)
         await NotificationService.createNotification({
           recipient: targetInvestorUserId,
           title: 'Curated Franchise Match Recommendation',
-          message: `DealBranzo advisory has curated an expansion match for you with ${targetFranchise.brandName}.`,
+          message: `FranchiseBridge advisory has curated an expansion match for you with ${targetFranchise.brandName}.`,
           type: 'introduction_request',
           actionUrl: '/dashboard/investor',
         });
@@ -336,7 +336,7 @@ export async function createIntroductionRequest(req: AuthRequest, res: Response)
         await NotificationService.createNotification({
           recipient: targetBusinessOwnerId,
           title: 'Curated Investor Match Recommendation',
-          message: `DealBranzo advisory has recommended a candidate investor for ${targetFranchise.brandName}.`,
+          message: `FranchiseBridge advisory has recommended a candidate investor for ${targetFranchise.brandName}.`,
           type: 'introduction_request',
           actionUrl: '/dashboard/business',
         });
@@ -479,15 +479,15 @@ export async function respondToIntroduction(req: AuthRequest, res: Response): Pr
         if (investorEmail) {
           EmailService.sendEmail({
             to: investorEmail,
-            subject: `DealBranzo - Introduction Confirmed with ${intro.brandName}`,
+            subject: `FranchiseBridge - Introduction Confirmed with ${intro.brandName}`,
             html: `<p>Great news! Both you and <strong>${intro.brandName}</strong> have confirmed your introduction.</p>
-                   <p>Direct contact details are now unlocked in your DealBranzo dashboard. Our advisory team will assist with scheduling your introductory session.</p>`,
+                   <p>Direct contact details are now unlocked in your FranchiseBridge dashboard. Our advisory team will assist with scheduling your introductory session.</p>`,
           }).catch((e) => Logger.error('[respondToIntroduction] Email error', e));
         }
         if (franchisorEmail) {
           EmailService.sendEmail({
             to: franchisorEmail,
-            subject: `DealBranzo - Mutual Introduction Confirmed (${intro.brandName})`,
+            subject: `FranchiseBridge - Mutual Introduction Confirmed (${intro.brandName})`,
             html: `<p>Mutual consent established! You are now connected with the prospective partner for <strong>${intro.brandName}</strong>.</p>
                    <p>Review the partner profile and initialize a Deal Room to exchange disclosure documents.</p>`,
           }).catch((e) => Logger.error('[respondToIntroduction] Email error', e));

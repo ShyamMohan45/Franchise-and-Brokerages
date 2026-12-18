@@ -30,7 +30,7 @@ export default function ContactUsScreen() {
   const [sent, setSent] = useState(false);
 
   const handleEmailOwner = () => {
-    Linking.openURL('mailto:dealbranzo@gmail.com?subject=DealBranzo%20Inquiry').catch(() =>
+    Linking.openURL('mailto:dealbranzo@gmail.com?subject=FranchiseBridge%20Inquiry').catch(() =>
       Alert.alert('Mail Unavailable', 'Please email dealbranzo@gmail.com directly.')
     );
   };
@@ -77,7 +77,7 @@ export default function ContactUsScreen() {
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]}>
-      <Header title="Contact Us" subtitle="DealBranzo Owner & Support" showBack />
+      <Header title="Contact Us" subtitle="FranchiseBridge Owner & Support" showBack />
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -92,7 +92,7 @@ export default function ContactUsScreen() {
             <Badge label="WEBSITE & APP OWNER" variant="info" size="sm" />
             <Text style={styles.ownerName}>Rockstar</Text>
             <Text style={styles.ownerBio}>
-              Reach out directly to the DealBranzo owner for brand onboarding, investor advisory, or technical support.
+              Reach out directly to the FranchiseBridge owner for brand onboarding, investor advisory, or technical support.
             </Text>
 
             <View style={styles.contactList}>
@@ -114,7 +114,7 @@ export default function ContactUsScreen() {
           <Card style={styles.formCard} padding="lg">
             <Text style={[styles.formTitle, { color: colors.text.primary }]}>Send a Message</Text>
             <Text style={[styles.formSubtitle, { color: colors.text.muted }]}>
-              Submit your inquiry and the DealBranzo team will respond shortly.
+              Submit your inquiry and the FranchiseBridge team will respond shortly.
             </Text>
 
             {sent ? (
@@ -124,7 +124,7 @@ export default function ContactUsScreen() {
                   Enquiry Sent Successfully
                 </Text>
                 <Text style={[styles.successText, { color: colors.text.muted }]}>
-                  Thank you for contacting DealBranzo. Your query has been sent to the DealBranzo admin team for review.
+                  Thank you for contacting FranchiseBridge. Your query has been sent to the FranchiseBridge admin team for review.
                 </Text>
                 <Button
                   title="Send Another Message"

@@ -106,7 +106,7 @@ export default function LoginScreen() {
             <Ionicons name="business" size={32} color={colors.white} />
           </View>
           <Text style={styles.title}>
-            Deal<Text style={styles.titleAccent}>Branzo</Text>
+            Franchise<Text style={styles.titleAccent}>Bridge</Text>
           </Text>
           <Text style={styles.subtitle}>Native Mobile Platform</Text>
           <View style={styles.badgeRow}>

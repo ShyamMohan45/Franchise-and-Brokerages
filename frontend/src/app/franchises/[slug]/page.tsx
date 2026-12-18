@@ -434,7 +434,7 @@ export default function FranchiseDetailPage() {
               </div>
 
               <p className="text-xs text-[#64748B] leading-relaxed">
-                Structured in compliance with international franchise disclosure standards and the Indian Contract Act 1872. All 23 statutory items are audited by DealBranzo legal counsel.
+                Structured in compliance with international franchise disclosure standards and the Indian Contract Act 1872. All 23 statutory items are audited by FranchiseBridge legal counsel.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">

@@ -381,7 +381,7 @@ export default function ProfileScreen() {
           {/* Sign Out Card */}
           <View style={styles.logoutContainer}>
             <Button
-              title="Sign Out of DealBranzo"
+              title="Sign Out of FranchiseBridge"
               onPress={handleLogout}
               variant="danger"
               fullWidth

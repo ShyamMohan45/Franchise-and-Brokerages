@@ -114,7 +114,7 @@ export default function ForgotPasswordScreen() {
         ) : (
           <Card style={styles.card} padding="lg">
             <Text style={styles.instructions}>
-              Enter the registered email associated with your DealBranzo account. We'll send instructions and a reset token to regain access.
+              Enter the registered email associated with your FranchiseBridge account. We'll send instructions and a reset token to regain access.
             </Text>
 
             <Input

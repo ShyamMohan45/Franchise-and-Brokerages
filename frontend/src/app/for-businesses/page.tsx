@@ -129,7 +129,7 @@ export default function ForBusinessesPage() {
             End-To-End Growth Architecture
           </span>
           <h2 className="text-3xl font-bold text-[#14243A] tracking-tight">
-            How DealBranzo Accelerates Your Brand
+            How FranchiseBridge Accelerates Your Brand
           </h2>
           <p className="text-sm text-[#64748B] leading-relaxed">
             From uncodified founder knowledge to institutional legal agreements and vetted franchisee deal closing.

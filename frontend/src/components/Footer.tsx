@@ -26,7 +26,7 @@ export function Footer() {
               </div>
               <div className="flex flex-col">
                 <span className="text-xl font-bold tracking-tight text-white">
-                  Deal<span className="text-[#315EFB]">Branzo</span>
+                  Franchise<span className="text-[#315EFB]">Bridge</span>
                 </span>
                 <span className="text-[10px] tracking-wider uppercase font-semibold text-slate-400">
                   Expansion Brokerage
@@ -34,7 +34,7 @@ export function Footer() {
               </div>
             </Link>
             <p className="text-sm text-slate-400 leading-relaxed max-w-sm">
-              DealBranzo is the intelligent franchise management and brokerage platform connecting ambitious business franchisors with vetted multi-unit investors through standardized SOPs and encrypted data rooms.
+              FranchiseBridge is the intelligent franchise management and brokerage platform connecting ambitious business franchisors with vetted multi-unit investors through standardized SOPs and encrypted data rooms.
             </p>
             <div className="flex items-center gap-2 text-xs text-slate-400 pt-2">
               <ShieldCheck className="w-4 h-4 text-[#159D8B] flex-shrink-0" />
@@ -153,7 +153,7 @@ export function Footer() {
               </li>
               <li>
                 <Link href="/about" className="hover:text-white transition-colors">
-                  About DealBranzo
+                  About FranchiseBridge
                 </Link>
               </li>
               <li>
@@ -188,7 +188,7 @@ export function Footer() {
 
         {/* Bottom Bar: Legal & Copyright */}
         <div className="pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
-          <p>© {new Date().getFullYear()} DealBranzo. All rights reserved.</p>
+          <p>© {new Date().getFullYear()} FranchiseBridge. All rights reserved.</p>
           <div className="flex items-center gap-6">
             <Link href="/privacy-policy" className="hover:text-white transition-colors">
               Privacy Policy

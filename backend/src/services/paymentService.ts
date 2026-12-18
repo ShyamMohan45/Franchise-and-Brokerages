@@ -147,7 +147,7 @@ export class PaymentService {
       return {
         amountINR,
         amountPaise,
-        description: `DealBranzo ${plan.name} (${interval === 'yearly' ? 'Annual' : 'Monthly'} Subscription)`,
+        description: `FranchiseBridge ${plan.name} (${interval === 'yearly' ? 'Annual' : 'Monthly'} Subscription)`,
         planName: plan.name,
       };
     }
@@ -188,7 +188,7 @@ export class PaymentService {
     return {
       amountINR: params.customAmountINR,
       amountPaise: Math.round(params.customAmountINR * 100),
-      description: `DealBranzo Service Payout (${params.purpose})`,
+      description: `FranchiseBridge Service Payout (${params.purpose})`,
     };
   }
 
@@ -557,7 +557,7 @@ export class PaymentService {
       billingDetails: billing,
       items: [
         {
-          description: (transaction.metadata?.description as string) || `DealBranzo Service (${transaction.purpose})`,
+          description: (transaction.metadata?.description as string) || `FranchiseBridge Service (${transaction.purpose})`,
           quantity: 1,
           unitPrice: baseAmount,
           unitPricePaise: baseAmountPaise,

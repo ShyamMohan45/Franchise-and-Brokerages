@@ -151,7 +151,7 @@ export const healthHandler = (req: express.Request, res: express.Response) => {
     uptimeSeconds: Math.floor(process.uptime()),
     environment: env.NODE_ENV,
     version: '1.0.0',
-    service: 'DealBranzo Enterprise API Gateway',
+    service: 'FranchiseBridge Enterprise API Gateway',
     database: dbStatus,
     memory: {
       rssMb: Math.round(process.memoryUsage().rss / 1024 / 1024),

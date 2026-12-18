@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 
 export type NetworkEnvironment = 'auto' | 'emulator' | 'lan' | 'production';
 
-// Default port for DealBranzo Express API
+// Default port for FranchiseBridge Express API
 const BACKEND_PORT = 5000;
 const API_PREFIX = '/api/v1';
 
@@ -56,7 +56,7 @@ export function resolveApiBaseUrl(mode: NetworkEnvironment = 'auto'): string {
 }
 
 export const ENV = {
-  APP_NAME: 'DealBranzo',
+  APP_NAME: 'FranchiseBridge',
   APP_VERSION: '1.0.0',
   DEFAULT_ENV: 'auto' as NetworkEnvironment,
   TIMEOUT_MS: 60000,

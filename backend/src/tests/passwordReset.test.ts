@@ -168,7 +168,7 @@ describe('FranchiseBridge Password Recovery Security Test Suite', () => {
         expect(mockSend).toHaveBeenCalledTimes(1);
         const callArgs = mockSend.mock.calls[0][0];
         expect(callArgs.to).toBe('franchisee.lead@franchisebridge.com');
-        expect(callArgs.subject).toBe('DealBranzo - Password Reset Request');
+        expect(callArgs.subject).toBe('FranchiseBridge - Password Reset Request');
         expect(callArgs.html).toContain('Reset My Password');
       } finally {
         (env as any).RESEND_API_KEY = origKey;

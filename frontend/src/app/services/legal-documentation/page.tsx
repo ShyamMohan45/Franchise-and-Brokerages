@@ -37,7 +37,7 @@ export default function LegalDocumentationServicePage() {
         </div>
 
         <div className="bg-amber-50/70 border border-amber-200 p-5 rounded-xl text-xs text-amber-900">
-          <strong>Important Regulatory Disclosure:</strong> DealBranzo provides operational structuring and
+          <strong>Important Regulatory Disclosure:</strong> FranchiseBridge provides operational structuring and
           coordination. All final legal agreements and disclosures are reviewed and executed in conjunction with
           certified franchise attorneys.
         </div>

@@ -15,7 +15,7 @@ export default function PrivacyPolicyPage() {
       <div className="bg-slate-50 p-6 rounded-2xl border border-slate-200 text-slate-800 space-y-2">
         <h2 className="text-sm font-bold text-slate-900">Data Fiduciary Commitment</h2>
         <p className="text-xs leading-relaxed text-slate-600">
-          DealBranzo (&quot;DealBranzo&quot;, &quot;we&quot;, &quot;us&quot;, or &quot;our&quot;) operates as a Data Fiduciary under the provisions of the Indian Digital Personal Data Protection Act, 2023 (DPDP Act) and international data governance frameworks. This policy governs how we collect, store, process, and protect information submitted by investors, brand franchisors, and commercial brokers.
+          FranchiseBridge Advisory Technologies Pvt. Ltd. (&quot;FranchiseBridge&quot;, &quot;we&quot;, &quot;us&quot;, or &quot;our&quot;) operates as a Data Fiduciary under the provisions of the Indian Digital Personal Data Protection Act, 2023 (DPDP Act) and international data governance frameworks. This policy governs how we collect, store, process, and protect information submitted by investors, brand franchisors, and commercial brokers.
         </p>
       </div>
 
@@ -23,7 +23,7 @@ export default function PrivacyPolicyPage() {
         <div className="space-y-2">
           <h2 className="text-lg font-bold text-slate-900">1. Information Governance & Investor Privacy</h2>
           <p>
-            At DealBranzo, we respect the utmost sensitivity of private wealth credentials, financial liquidity declarations, and brand proprietary disclosures. Direct contact details of prospective franchise investors (including personal phone numbers, tax IDs, and direct email addresses) are strictly confidential and are never published publicly, sold to third-party telemarketers, or exposed on public directory listings.
+            At FranchiseBridge, we respect the utmost sensitivity of private wealth credentials, financial liquidity declarations, and brand proprietary disclosures. Direct contact details of prospective franchise investors (including personal phone numbers, tax IDs, and direct email addresses) are strictly confidential and are never published publicly, sold to third-party telemarketers, or exposed on public directory listings.
           </p>
         </div>
 
@@ -61,9 +61,9 @@ export default function PrivacyPolicyPage() {
           </p>
           <div className="bg-slate-100 p-4 rounded-xl text-xs space-y-1 text-slate-700">
             <p><strong>Grievance Officer:</strong> Legal & Compliance Desk</p>
-            <p><strong>Entity:</strong> DealBranzo</p>
-            <p><strong>Direct Email:</strong> <a href="mailto:dealbranzo@gmail.com" className="text-blue-600 underline">dealbranzo@gmail.com</a></p>
-            <p><strong>Support Desk:</strong> <a href="mailto:dealbranzo@gmail.com" className="text-blue-600 underline">dealbranzo@gmail.com</a></p>
+            <p><strong>Entity:</strong> FranchiseBridge Advisory Technologies Pvt. Ltd.</p>
+            <p><strong>Direct Email:</strong> <a href="mailto:grievance@franchisebridge.com" className="text-blue-600 underline">grievance@franchisebridge.com</a></p>
+            <p><strong>Support Desk:</strong> <a href="mailto:support@franchisebridge.com" className="text-blue-600 underline">support@franchisebridge.com</a></p>
             <p><strong>Response SLA:</strong> Acknowledged within 24 hours, resolved within 15 working days.</p>
           </div>
         </div>

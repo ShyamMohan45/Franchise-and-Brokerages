@@ -1,5 +1,5 @@
 /**
- * DealBranzo Mobile Application - Runtime & Logic Validation Test Suite
+ * FranchiseBridge Mobile Application - Runtime & Logic Validation Test Suite
  * Validates all 6 user journeys, service serialization, security guards,
  * financial ledgers, and token lifecycle.
  */
@@ -25,7 +25,7 @@ function assert(suite: string, test: string, condition: boolean, details: string
 }
 
 console.log('===============================================================');
-console.log(' DealBranzo Mobile App - Runtime Validation Test Suite');
+console.log(' FranchiseBridge Mobile App - Runtime Validation Test Suite');
 console.log('===============================================================\n');
 
 // -------------------------------------------------------------
@@ -128,7 +128,7 @@ function classifyError(error: { code?: string; message?: string; response?: { st
     if (error.code === 'ECONNREFUSED' || error.code === 'ERR_NETWORK') {
       return { category: 'NETWORK_DISCONNECT', message: 'Network connection failed. Please verify your Wi-Fi or mobile data.' };
     }
-    return { category: 'NETWORK_ERROR', message: 'Unable to connect to DealBranzo server. Please check your network.' };
+    return { category: 'NETWORK_ERROR', message: 'Unable to connect to FranchiseBridge server. Please check your network.' };
   }
   if (error.response.status === 401) {
     return { category: 'AUTHENTICATION_ERROR', message: error.response.data?.message || 'Invalid email or password. Please try again.' };
@@ -140,7 +140,7 @@ function classifyError(error: { code?: string; message?: string; response?: { st
     return { category: 'RATE_LIMITED', message: error.response.data?.message || 'Too many attempts. Please try again after a few minutes.' };
   }
   if (error.response.status >= 500) {
-    return { category: 'SERVER_ERROR', message: error.response.data?.message || 'DealBranzo server encountered an error. Please try again later.' };
+    return { category: 'SERVER_ERROR', message: error.response.data?.message || 'FranchiseBridge server encountered an error. Please try again later.' };
   }
   return { category: 'HTTP_ERROR', message: error.response.data?.message || 'An unexpected error occurred.' };
 }

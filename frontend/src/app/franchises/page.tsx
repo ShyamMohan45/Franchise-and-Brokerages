@@ -302,7 +302,7 @@ export default function FranchisesMarketplacePage() {
     } catch (err: any) {
       console.error("API connection error:", err);
       // Distinctly handle network / server exceptions
-      setApiError(err.message || "Unable to reach the DealBranzo listing server. Please check connection.");
+      setApiError(err.message || "Unable to reach the FranchiseBridge listing server. Please check connection.");
       setIsUsingShowcase(false);
       setListings([]);
       setTotalCount(0);

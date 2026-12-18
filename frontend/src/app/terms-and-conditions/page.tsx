@@ -13,14 +13,14 @@ export default function TermsPage() {
         <div className="space-y-2">
           <h2 className="text-lg font-bold text-slate-900">1. Acceptance & Eligibility</h2>
           <p>
-            By creating an account, accessing marketplace listings, or utilizing the Deal Room workspaces provided by DealBranzo (&quot;the Platform&quot;), you acknowledge that you are at least 18 years of age, legally capable of entering into binding contracts, and agree to these Terms. If you are acting on behalf of a corporation, you represent that you possess the requisite authority to bind that entity.
+            By creating an account, accessing marketplace listings, or utilizing the Deal Room workspaces provided by FranchiseBridge (&quot;the Platform&quot;), you acknowledge that you are at least 18 years of age, legally capable of entering into binding contracts, and agree to these Terms. If you are acting on behalf of a corporation, you represent that you possess the requisite authority to bind that entity.
           </p>
         </div>
 
         <div className="space-y-2">
           <h2 className="text-lg font-bold text-slate-900">2. Scope of Brokerage & Advisory Services</h2>
           <p>
-            DealBranzo operates as an intermediary marketplace, CRM, and transactional brokerage management platform. DealBranzo facilitates introductions, coordinates due diligence deal rooms, and tracks success milestones. 
+            FranchiseBridge operates as an intermediary marketplace, CRM, and transactional brokerage management platform. FranchiseBridge facilitates introductions, coordinates due diligence deal rooms, and tracks success milestones. 
           </p>
           <div className="bg-amber-50 border border-amber-200 p-4 rounded-xl text-xs text-amber-900">
             <strong>Notice Regarding Legal Status:</strong> Uploading, previewing, or reviewing franchise contracts, disclosure circulars, or letters of intent (LOI) within the platform does not constitute statutory legal execution or governmental certification. Final binding franchise relationships require independent bilateral execution, applicable stamp duty compliance, and statutory registration under local law.
@@ -30,7 +30,7 @@ export default function TermsPage() {
         <div className="space-y-2">
           <h2 className="text-lg font-bold text-slate-900">3. Commission Agreements & Fee Calculations</h2>
           <p>
-            All commercial brokerage fees, success retainers, and milestone payouts are governed by bilateral Commission Agreements established between DealBranzo and participating brand franchisors or institutional investors. 
+            All commercial brokerage fees, success retainers, and milestone payouts are governed by bilateral Commission Agreements established between FranchiseBridge and participating brand franchisors or institutional investors. 
           </p>
           <ul className="list-disc pl-5 space-y-1.5 text-slate-600">
             <li>Commission fees are strictly denominated in Indian Rupees (INR) and tracked in integer paise to eliminate rounding discrepancies.</li>
@@ -52,14 +52,14 @@ export default function TermsPage() {
         <div className="space-y-2">
           <h2 className="text-lg font-bold text-slate-900">5. Limitation of Liability & Dispute Resolution</h2>
           <p>
-            To the maximum extent permitted by applicable law, DealBranzo shall not be liable for any indirect, incidental, or consequential damages resulting from business decisions or commercial franchise outcomes. Any dispute arising out of or related to these Terms shall be resolved through binding arbitration in accordance with the Indian Arbitration and Conciliation Act, 1996, with the seat of arbitration in Bengaluru, India.
+            To the maximum extent permitted by applicable law, FranchiseBridge shall not be liable for any indirect, incidental, or consequential damages resulting from business decisions or commercial franchise outcomes. Any dispute arising out of or related to these Terms shall be resolved through binding arbitration in accordance with the Indian Arbitration and Conciliation Act, 1996, with the seat of arbitration in Bengaluru, India.
           </p>
         </div>
 
         <div className="space-y-2">
           <h2 className="text-lg font-bold text-slate-900">6. Support & Inquiries</h2>
           <p>
-            For legal inquiries, dispute resolution notices, or general support, contact our operations desk at <a href="mailto:dealbranzo@gmail.com" className="text-blue-600 underline">dealbranzo@gmail.com</a>.
+            For legal inquiries, dispute resolution notices, or general support, contact our operations desk at <a href="mailto:support@franchisebridge.com" className="text-blue-600 underline">support@franchisebridge.com</a>.
           </p>
         </div>
       </section>

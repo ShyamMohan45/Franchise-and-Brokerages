@@ -7,7 +7,7 @@ async function startServer() {
     await connectDB();
     const server = app.listen(env.PORT, () => {
       console.log(`===============================================`);
-      console.log(` DealBranzo Backend API Server Running    `);
+      console.log(` FranchiseBridge Backend API Server Running    `);
       console.log(` Environment : ${env.NODE_ENV}`);
       console.log(` Port        : ${env.PORT}`);
       console.log(` Health URL  : http://localhost:${env.PORT}/health`);

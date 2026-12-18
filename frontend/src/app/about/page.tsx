@@ -28,7 +28,7 @@ export default function AboutPage() {
             Bridging Local Excellence With Institutional Scale
           </h1>
           <p className="text-base sm:text-lg text-[#64748B] leading-relaxed">
-            DealBranzo was created to solve the biggest challenge in modern business expansion: brilliant regional brands often fail to expand because packaging standard operating procedures and recruiting multi-unit investors has traditionally been fragmented, opaque, and manual.
+            FranchiseBridge was created to solve the biggest challenge in modern business expansion: brilliant regional brands often fail to expand because packaging standard operating procedures and recruiting multi-unit investors has traditionally been fragmented, opaque, and manual.
           </p>
         </div>
 
@@ -73,7 +73,7 @@ export default function AboutPage() {
                 Institutional Architecture
               </span>
               <h2 className="text-2xl font-bold text-[#14243A] mt-1">
-                The DealBranzo Standard
+                The FranchiseBridge Standard
               </h2>
             </div>
             <span className="text-xs font-semibold px-3 py-1 rounded-full bg-[#EFF4FF] text-[#315EFB] border border-[#BFD3FE] w-fit">

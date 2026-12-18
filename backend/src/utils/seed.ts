@@ -976,7 +976,7 @@ export async function runSeed() {
 
   // 15. Create Platform Settings
   await PlatformSettings.create({
-    platformName: 'DealBranzo',
+    platformName: 'FranchiseBridge',
     supportEmail: 'advisory@franchisebridge.com',
     defaultCommissionRate: 0.05,
     defaultJurisdiction: 'GLOBAL',

@@ -34,7 +34,7 @@ export class EmailService {
 
   public static async sendEmail(options: EmailOptions): Promise<boolean> {
     const rawFrom = env.FROM_EMAIL || 'onboarding@resend.dev';
-    const fromAddress = rawFrom.includes('<') ? rawFrom : `DealBranzo <${rawFrom}>`;
+    const fromAddress = rawFrom.includes('<') ? rawFrom : `FranchiseBridge <${rawFrom}>`;
 
     if (env.RESEND_API_KEY) {
       try {
@@ -107,15 +107,15 @@ export class EmailService {
   public static async sendPasswordResetEmail(to: string, resetUrl: string): Promise<boolean> {
     return this.sendEmail({
       to,
-      subject: 'DealBranzo - Password Reset Request',
-      text: `DealBranzo Password Recovery Request\n\nWe received a request to reset the password for your DealBranzo account. Use the link below within 1 hour to create a new password:\n\n${resetUrl}\n\nThis link is single-use and expires in 1 hour. If you did not request this, please ignore this email. Your account remains secure.`,
+      subject: 'FranchiseBridge - Password Reset Request',
+      text: `FranchiseBridge Password Recovery Request\n\nWe received a request to reset the password for your FranchiseBridge account. Use the link below within 1 hour to create a new password:\n\n${resetUrl}\n\nThis link is single-use and expires in 1 hour. If you did not request this, please ignore this email. Your account remains secure.`,
       html: `
         <!DOCTYPE html>
         <html>
         <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
-          <title>Reset Your Password - DealBranzo</title>
+          <title>Reset Your Password - FranchiseBridge</title>
         </head>
         <body style="margin: 0; padding: 0; background-color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
           <div style="max-width: 600px; margin: 40px auto; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
@@ -132,7 +132,7 @@ export class EmailService {
                 Password Recovery Request
               </h1>
               <p style="color: #475569; font-size: 14px; line-height: 24px; margin: 0 0 20px 0;">
-                We received a request to reset the password for your DealBranzo account. Click the button below to establish a new password:
+                We received a request to reset the password for your FranchiseBridge account. Click the button below to establish a new password:
               </p>
               <div style="margin: 28px 0; text-align: center;">
                 <a href="${resetUrl}" style="background-color: #3563FF; color: #FFFFFF; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block; box-shadow: 0 2px 4px rgba(53, 99, 255, 0.2);">
@@ -156,7 +156,7 @@ export class EmailService {
             </div>
             <div style="background-color: #F8FAFC; padding: 16px 32px; border-top: 1px solid #E2E8F0; text-align: center;">
               <p style="color: #94A3B8; font-size: 11px; margin: 0;">
-                &copy; DealBranzo Enterprise Platform. Confidential &amp; Proprietary.
+                &copy; FranchiseBridge Enterprise Platform. Confidential &amp; Proprietary.
               </p>
             </div>
           </div>
@@ -169,15 +169,15 @@ export class EmailService {
   public static async sendVerificationEmail(to: string, verifyUrl: string): Promise<boolean> {
     return this.sendEmail({
       to,
-      subject: 'DealBranzo - Verify Your Account',
-      text: `Please verify your DealBranzo account by visiting: ${verifyUrl}`,
+      subject: 'FranchiseBridge - Verify Your Account',
+      text: `Please verify your FranchiseBridge account by visiting: ${verifyUrl}`,
       html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: auto; padding: 32px 24px; border: 1px solid #E2E8F0; border-radius: 12px; background-color: #FFFFFF;">
           <div style="margin-bottom: 24px;">
             <span style="font-size: 20px; font-weight: bold; color: #1E293B;">Franchise<span style="color: #2563EB;">Bridge</span></span>
           </div>
           <h2 style="color: #0F172A; font-size: 22px; margin-bottom: 16px;">Verify Your Email Address</h2>
-          <p style="color: #475569; font-size: 15px; line-height: 24px;">Welcome to DealBranzo. To activate your full brokerage and deal room capabilities, please verify your email address.</p>
+          <p style="color: #475569; font-size: 15px; line-height: 24px;">Welcome to FranchiseBridge. To activate your full brokerage and deal room capabilities, please verify your email address.</p>
           <div style="margin: 28px 0;">
             <a href="${verifyUrl}" style="background-color: #2563EB; color: #FFFFFF; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px; display: inline-block;">Verify Email</a>
           </div>
@@ -206,7 +206,7 @@ export class EmailService {
             <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Target City:</strong> ${city}</p>
             <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Investment Budget:</strong> ${budget}</p>
           </div>
-          <p style="color: #64748B; font-size: 13px;">Manage this candidate via your assigned DealBranzo CRM deal pipeline.</p>
+          <p style="color: #64748B; font-size: 13px;">Manage this candidate via your assigned FranchiseBridge CRM deal pipeline.</p>
         </div>
       `,
     });

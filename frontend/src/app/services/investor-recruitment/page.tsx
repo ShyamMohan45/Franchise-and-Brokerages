@@ -12,7 +12,7 @@ export default function InvestorRecruitmentPage() {
         <span className="text-blue-600 font-semibold text-xs uppercase tracking-wider block">Brokerage & Capital</span>
         <h1 className="text-4xl font-extrabold text-navy-900 tracking-tight">Multi-Unit Franchisee Investor Recruitment</h1>
         <p className="text-base text-slate-600 leading-relaxed max-w-3xl">
-          Recruiting single-unit franchise owners is slow and operationally taxing. DealBranzo focuses on
+          Recruiting single-unit franchise owners is slow and operationally taxing. FranchiseBridge focuses on
           connecting proven brands with qualified multi-unit operators and syndicates capable of opening 3 to 10
           units in target metropolitan clusters.
         </p>

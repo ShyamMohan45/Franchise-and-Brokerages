@@ -71,10 +71,10 @@ export default function ContactPage() {
         <div className="text-center max-w-2xl mx-auto space-y-3">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#EFF4FF] dark:bg-[#171717] border border-[#BFD3FE] dark:border-[#262626] text-[#315EFB] text-xs font-semibold">
             <Mail className="w-3.5 h-3.5" />
-            Contact Us — DealBranzo
+            Contact Us — FranchiseBridge
           </div>
           <h1 className="text-4xl font-extrabold text-[#14243A] dark:text-white tracking-tight">
-            Connect Directly With DealBranzo
+            Connect Directly With FranchiseBridge
           </h1>
           <p className="text-sm text-[#64748B] dark:text-slate-400">
             Reach the website owner and admin desk directly for franchise expansion, investor onboarding, or platform support.
@@ -92,7 +92,7 @@ export default function ContactPage() {
                 <h3 className="text-xl font-bold !text-white">Rockstar</h3>
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Have questions about expanding your brand, evaluating an opportunity, or partnering with DealBranzo? Reach out directly or submit the inquiry form to notify our admin team immediately.
+                Have questions about expanding your brand, evaluating an opportunity, or partnering with FranchiseBridge? Reach out directly or submit the inquiry form to notify our admin team immediately.
               </p>
 
               <div className="space-y-4 text-xs text-slate-300 pt-4 border-t border-slate-700/60">
@@ -115,7 +115,7 @@ export default function ContactPage() {
                 <span>Direct Admin Routing</span>
               </div>
               <p className="text-[11px] text-slate-400">
-                Every inquiry from investors, franchisors, or visitors goes straight to the DealBranzo Admin Inbox for review within 24 business hours.
+                Every inquiry from investors, franchisors, or visitors goes straight to the FranchiseBridge Admin Inbox for review within 24 business hours.
               </p>
             </div>
           </div>
@@ -136,7 +136,7 @@ export default function ContactPage() {
                 <CheckCircle2 className="w-16 h-16 text-[#159D8B] mx-auto" />
                 <h3 className="text-xl font-bold text-[#14243A] dark:text-white">Query Sent to Admin</h3>
                 <p className="text-xs text-[#64748B] dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
-                  Thank you! Your inquiry has been saved and delivered directly to the DealBranzo admin team for review.
+                  Thank you! Your inquiry has been saved and delivered directly to the FranchiseBridge admin team for review.
                 </p>
                 <button
                   onClick={() => setIsSuccess(false)}

@@ -120,11 +120,11 @@ export async function submitContactEnquiry(req: Request, res: Response): Promise
         value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       EmailService.sendEmail({
         to: ownerAlertEmail,
-        subject: `DealBranzo Contact Query [${roleLabel}]: ${subject}`,
-        text: `New query on DealBranzo Contact Us\n\nFrom: ${fullName} (${roleLabel})\nEmail: ${email}\nPhone: ${phone || 'Not provided'}\nInterest: ${interestType}\nSubject: ${subject}\n\nMessage:\n${message}`,
+        subject: `FranchiseBridge Contact Query [${roleLabel}]: ${subject}`,
+        text: `New query on FranchiseBridge Contact Us\n\nFrom: ${fullName} (${roleLabel})\nEmail: ${email}\nPhone: ${phone || 'Not provided'}\nInterest: ${interestType}\nSubject: ${subject}\n\nMessage:\n${message}`,
         html: `
           <div style="font-family: Arial, sans-serif; color: #0F172A; line-height: 1.6;">
-            <h2 style="color: #14243A;">New DealBranzo Contact Query</h2>
+            <h2 style="color: #14243A;">New FranchiseBridge Contact Query</h2>
             <p><strong>Submitted By:</strong> ${escapeHtml(fullName)} (${escapeHtml(roleLabel)})</p>
             <p><strong>Email:</strong> ${escapeHtml(email)}</p>
             <p><strong>Phone:</strong> ${escapeHtml(phone || 'Not provided')}</p>

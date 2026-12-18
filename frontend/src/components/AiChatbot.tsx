@@ -38,7 +38,7 @@ export default function AiChatbot() {
     {
       id: 'welcome-1',
       sender: 'ai',
-      text: 'Hello! I am your DealBranzo AI Advisor. Ask me anything about franchise readiness benchmarking, FDD legal disclosures, SOP manuals, capex estimation, or deal room workflows.',
+      text: 'Hello! I am your FranchiseBridge AI Advisor. Ask me anything about franchise readiness benchmarking, FDD legal disclosures, SOP manuals, capex estimation, or deal room workflows.',
       time: 'Just now',
     },
   ]);
@@ -97,7 +97,7 @@ export default function AiChatbot() {
         {
           id: `ai-${Date.now()}`,
           sender: 'ai',
-          text: 'The DealBranzo AI engine is processing high volume. Franchise capex typically spans Franchise Fees, Security Deposits, Architectural Fitout, Equipment, Initial Inventory, and Working Capital Buffer. Use our Cost Estimator for specific projections.',
+          text: 'The FranchiseBridge AI engine is processing high volume. Franchise capex typically spans Franchise Fees, Security Deposits, Architectural Fitout, Equipment, Initial Inventory, and Working Capital Buffer. Use our Cost Estimator for specific projections.',
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
@@ -131,7 +131,7 @@ export default function AiChatbot() {
                 <Sparkles className="w-4 h-4 text-white" />
               </div>
               <div>
-                <h4 className="text-xs font-bold text-white">DealBranzo AI Advisor</h4>
+                <h4 className="text-xs font-bold text-white">FranchiseBridge AI Advisor</h4>
                 <div className="flex items-center gap-1.5 text-[10px] text-slate-300">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                   <span>Verified Franchise Intelligence</span>

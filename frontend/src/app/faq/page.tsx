@@ -12,7 +12,7 @@ export default function FaqPage() {
       a: "Our proprietary diagnostic benchmark evaluates: 1) Brand Strength, 2) Unit Economics, 3) SOP Codification, 4) Legal FDD & IP Readiness, 5) Supply Chain Traceability, 6) Training Academy Systems, 7) Multi-Unit Repeatability, and 8) Expansion Support Capacity.",
     },
     {
-      q: "Does DealBranzo draft legally binding FDD documents?",
+      q: "Does FranchiseBridge draft legally binding FDD documents?",
       a: "We structure the comprehensive disclosure checklists, Item 1-23 documentation frameworks, and operational exhibits. All final legal certifications and filings are prepared or reviewed by qualified franchise legal counsel in your relevant jurisdiction.",
     },
     {

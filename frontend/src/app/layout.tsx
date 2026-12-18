@@ -8,7 +8,7 @@ import { Footer } from "@/components/Footer";
 import AiChatbot from "@/components/AiChatbot";
 
 export const metadata: Metadata = {
-  title: "DealBranzo | Franchise Development & Expansion Brokerage Platform",
+  title: "FranchiseBridge | Franchise Development & Expansion Brokerage Platform",
   description:
     "Assisting proven local brands in packaging SOPs, legal Franchise Disclosure Documents (FDDs), and recruiting multi-unit franchisee investors.",
 };

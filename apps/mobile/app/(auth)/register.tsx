@@ -137,7 +137,7 @@ export default function RegisterScreen() {
           </Pressable>
           <View style={styles.headerTitleContainer}>
             <Text style={styles.title}>Create Account</Text>
-            <Text style={styles.subtitle}>Join the DealBranzo Network</Text>
+            <Text style={styles.subtitle}>Join the FranchiseBridge Network</Text>
           </View>
         </View>
 

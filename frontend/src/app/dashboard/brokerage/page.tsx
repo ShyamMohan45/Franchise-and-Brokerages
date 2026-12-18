@@ -1027,7 +1027,7 @@ export default function BrokerageDashboardPage() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
-                    onClick={() => handleDownloadCsv("/reports/deals/csv", `dealbranzo_deals_${Date.now()}.csv`)}
+                    onClick={() => handleDownloadCsv("/reports/deals/csv", `franchisebridge_deals_${Date.now()}.csv`)}
                     disabled={isExporting}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-all disabled:opacity-50"
                   >
@@ -1035,7 +1035,7 @@ export default function BrokerageDashboardPage() {
                     <span>{isExporting ? "Exporting..." : "Export Deals CSV"}</span>
                   </button>
                   <button
-                    onClick={() => handleDownloadCsv("/reports/commissions/csv", `dealbranzo_commissions_${Date.now()}.csv`)}
+                    onClick={() => handleDownloadCsv("/reports/commissions/csv", `franchisebridge_commissions_${Date.now()}.csv`)}
                     disabled={isExporting}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl transition-all disabled:opacity-50"
                   >

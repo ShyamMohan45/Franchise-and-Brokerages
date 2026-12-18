@@ -147,7 +147,7 @@ export const EnquiryModal: React.FC<EnquiryModalProps> = ({
             <Card style={styles.infoBox} padding="sm">
               <Ionicons name="information-circle-outline" size={18} color={colors.primary.DEFAULT} />
               <Text style={styles.infoText}>
-                Your verified contact credentials will be securely shared with DealBranzo brokerage and brand directors.
+                Your verified contact credentials will be securely shared with FranchiseBridge brokerage and brand directors.
               </Text>
             </Card>
 
@@ -261,7 +261,7 @@ export const EnquiryModal: React.FC<EnquiryModalProps> = ({
                 color={consent ? colors.primary.DEFAULT : colors.slate[400]}
               />
               <Text style={styles.consentText}>
-                I authorize DealBranzo to process this enquiry and share my profile with the franchisor for diligence review.
+                I authorize FranchiseBridge to process this enquiry and share my profile with the franchisor for diligence review.
               </Text>
             </Pressable>
             {errors.consent && (
