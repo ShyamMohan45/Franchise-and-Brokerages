@@ -46,7 +46,10 @@ export default function ContactPage() {
     setError(null);
 
     try {
-      const res = await api.post("/public/contact", formData);
+      const res = await api.post("/public/contact", {
+        ...formData,
+        phone: formData.phone.trim() || "Not provided",
+      });
       if (res.success) {
         setIsSuccess(true);
         setFormData((prev) => ({

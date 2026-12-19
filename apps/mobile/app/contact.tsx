@@ -55,7 +55,7 @@ export default function ContactUsScreen() {
       const res = await apiClient.post('/public/contact', {
         fullName: fullName.trim(),
         email: email.trim(),
-        phone: phone.trim(),
+        phone: phone.trim() || 'Not provided',
         subject: subject.trim(),
         message: message.trim(),
         interestType: derivedInterestType,
