@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   ArrowRight,
   LogOut,
+  CreditCard,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
 import { ThemeToggle } from "./ThemeToggle";
@@ -177,6 +178,23 @@ export function Navbar() {
                       </div>
                     </div>
                   </Link>
+
+                  <Link
+                    href="/payments"
+                    className="flex items-center gap-3 p-2.5 rounded-lg hover:bg-[#F8FAFC] dark:hover:bg-[#202020] transition-colors group"
+                  >
+                    <div className="p-2 rounded-lg bg-amber-50 dark:bg-[#171717] text-amber-600 dark:text-amber-400">
+                      <CreditCard className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-semibold text-[#14243A] dark:text-[#FFFFFF] group-hover:text-[#3563FF]">
+                        Pricing &amp; Payment Gateway
+                      </div>
+                      <div className="text-[11px] text-[#64748B] dark:text-[#A3A3A3]">
+                        Razorpay plans, featured boosts &amp; billing
+                      </div>
+                    </div>
+                  </Link>
                 </div>
               )}
             </div>
@@ -282,6 +300,13 @@ export function Navbar() {
               className="block px-3 py-2 text-sm text-[#14243A] dark:text-[#FFFFFF] hover:bg-[#F8FAFC] dark:hover:bg-[#171717] rounded-lg"
             >
               Digital Deal Rooms
+            </Link>
+            <Link
+              href="/payments"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block px-3 py-2 text-sm text-[#14243A] dark:text-[#FFFFFF] hover:bg-[#F8FAFC] dark:hover:bg-[#171717] rounded-lg"
+            >
+              Pricing &amp; Payment Gateway
             </Link>
           </div>
 

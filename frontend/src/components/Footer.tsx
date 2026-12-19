@@ -103,6 +103,11 @@ export function Footer() {
                   Compare Franchises
                 </Link>
               </li>
+              <li>
+                <Link href="/payments" className="hover:text-white transition-colors">
+                  Pricing &amp; Razorpay Gateway
+                </Link>
+              </li>
             </ul>
           </div>
 
