@@ -1,79 +1,86 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import request from 'supertest';
 import { app } from '../app';
 import { env } from '../config/env';
 
+const APPROVED_PRODUCTION_ORIGINS = [
+  'https://franchisebridge.cv',
+  'https://www.franchisebridge.cv',
+  'https://franchise-and-brokerages-sw65.vercel.app',
+];
+
 describe('FranchiseBridge Production CORS & Preflight Security Suite', () => {
-  const originalClientUrl = env.CLIENT_URL;
-
-  beforeEach(() => {
-    (env as any).CLIENT_URL = originalClientUrl;
-  });
-
-  afterEach(() => {
-    (env as any).CLIENT_URL = originalClientUrl;
-  });
-
-  it('normalizes trailing slashes and newlines in getAllowedOrigins()', () => {
+  it('includes all approved production domains (apex, www, vercel) without newlines or trailing slashes', () => {
     const origins = env.getAllowedOrigins();
-    expect(origins).toContain('https://franchise-and-brokerages-sw65.vercel.app');
+    for (const expected of APPROVED_PRODUCTION_ORIGINS) {
+      expect(origins).toContain(expected);
+    }
     for (const origin of origins) {
       expect(origin).not.toMatch(/[\r\n]/);
       expect(origin).not.toMatch(/\/$/);
     }
   });
 
-  it('returns explicit Access-Control-Allow-Origin and credentials=true on OPTIONS /api/auth/register for approved origin', async () => {
-    const res = await request(app)
-      .options('/api/auth/register')
-      .set('Origin', 'https://franchise-and-brokerages-sw65.vercel.app')
-      .set('Access-Control-Request-Method', 'POST')
-      .set('Access-Control-Request-Headers', 'content-type,authorization');
-
-    expect(res.status).toBe(204);
-    expect(res.headers['access-control-allow-origin']).toBe(
-      'https://franchise-and-brokerages-sw65.vercel.app'
-    );
-    expect(res.headers['access-control-allow-origin']).not.toBe('*');
-    expect(res.headers['access-control-allow-credentials']).toBe('true');
-    expect(res.headers['access-control-allow-headers']).toContain('Authorization');
-    expect(res.headers['access-control-allow-headers']).toContain('Content-Type');
+  it('supports both www and non-www custom domain variants cleanly', () => {
+    const origins = env.getAllowedOrigins();
+    expect(origins).toContain('https://franchisebridge.cv');
+    expect(origins).toContain('https://www.franchisebridge.cv');
   });
 
-  it('returns CORS headers even on 401 GET /api/auth/me and 401 GET /api/v1/auth/me', async () => {
-    const resLegacy = await request(app)
-      .get('/api/auth/me')
-      .set('Origin', 'https://franchise-and-brokerages-sw65.vercel.app');
+  it.each(APPROVED_PRODUCTION_ORIGINS)(
+    'allows OPTIONS preflight for %s with exact Access-Control-Allow-Origin and credentials=true',
+    async (origin) => {
+      const res = await request(app)
+        .options('/api/auth/register')
+        .set('Origin', origin)
+        .set('Access-Control-Request-Method', 'POST')
+        .set('Access-Control-Request-Headers', 'content-type,authorization');
 
-    expect(resLegacy.status).toBe(401);
-    expect(resLegacy.headers['access-control-allow-origin']).toBe(
-      'https://franchise-and-brokerages-sw65.vercel.app'
-    );
-    expect(resLegacy.headers['access-control-allow-credentials']).toBe('true');
+      expect(res.status).toBe(204);
+      expect(res.headers['access-control-allow-origin']).toBe(origin);
+      expect(res.headers['access-control-allow-origin']).not.toBe('*');
+      expect(res.headers['access-control-allow-credentials']).toBe('true');
+      expect(res.headers['access-control-allow-headers']).toContain('Authorization');
+      expect(res.headers['access-control-allow-headers']).toContain('Content-Type');
+    }
+  );
 
-    const resV1 = await request(app)
-      .get('/api/v1/auth/me')
-      .set('Origin', 'https://franchise-and-brokerages-sw65.vercel.app');
+  it.each(APPROVED_PRODUCTION_ORIGINS)(
+    'preserves CORS headers for %s on 401 GET /api/auth/me and /api/v1/auth/me',
+    async (origin) => {
+      const resLegacy = await request(app).get('/api/auth/me').set('Origin', origin);
+      expect(resLegacy.status).toBe(401);
+      expect(resLegacy.headers['access-control-allow-origin']).toBe(origin);
+      expect(resLegacy.headers['access-control-allow-credentials']).toBe('true');
 
-    expect(resV1.status).toBe(401);
-    expect(resV1.headers['access-control-allow-origin']).toBe(
-      'https://franchise-and-brokerages-sw65.vercel.app'
-    );
-    expect(resV1.headers['access-control-allow-credentials']).toBe('true');
-  });
+      const resV1 = await request(app).get('/api/v1/auth/me').set('Origin', origin);
+      expect(resV1.status).toBe(401);
+      expect(resV1.headers['access-control-allow-origin']).toBe(origin);
+      expect(resV1.headers['access-control-allow-credentials']).toBe('true');
+    }
+  );
 
-  it('omits Access-Control-Allow-Origin for unapproved origins without triggering 500 errors', async () => {
+  it('rejects unapproved origins in production with HTTP 403 (never 500) and omits CORS headers', async () => {
     const origNodeEnv = env.isProduction;
     (env as any).isProduction = true;
     try {
-      const res = await request(app)
+      const optionsRes = await request(app)
         .options('/api/auth/register')
         .set('Origin', 'https://untrusted.example.com')
         .set('Access-Control-Request-Method', 'POST');
 
-      expect([200, 204, 403]).toContain(res.status);
-      expect(res.headers['access-control-allow-origin']).toBeUndefined();
-      expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+      expect(optionsRes.status).toBe(403);
+      expect(optionsRes.body.success).toBe(false);
+      expect(optionsRes.headers['access-control-allow-origin']).toBeUndefined();
+      expect(optionsRes.headers['access-control-allow-credentials']).toBeUndefined();
+
+      const getRes = await request(app)
+        .get('/api/auth/me')
+        .set('Origin', 'https://untrusted.example.com');
+
+      expect(getRes.status).toBe(403);
+      expect(getRes.body.success).toBe(false);
+      expect(getRes.headers['access-control-allow-origin']).toBeUndefined();
     } finally {
       (env as any).isProduction = origNodeEnv;
     }

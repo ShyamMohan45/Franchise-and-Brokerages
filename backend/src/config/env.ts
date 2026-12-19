@@ -117,13 +117,33 @@ export const env = {
     const normalizeOrigin = (raw: string): string =>
       raw.replace(/[\r\n]/g, '').trim().replace(/\/+$/, '');
 
-    const list: string[] = [
+    const expandCustomWww = (origin: string): string[] => {
+      try {
+        const parsedUrl = new URL(origin);
+        const host = parsedUrl.hostname.toLowerCase();
+        const isManagedPlatform =
+          host === 'localhost' ||
+          host === '127.0.0.1' ||
+          host.endsWith('.vercel.app') ||
+          host.endsWith('.onrender.com');
+        if (isManagedPlatform) return [origin];
+
+        const altHost = host.startsWith('www.') ? host.slice(4) : `www.${host}`;
+        return [origin, `${parsedUrl.protocol}//${altHost}${parsedUrl.port ? `:${parsedUrl.port}` : ''}`];
+      } catch {
+        return [origin];
+      }
+    };
+
+    const seeds: string[] = [
       normalizeOrigin(parsed.data.CLIENT_URL),
+      'https://franchisebridge.cv',
+      'https://www.franchisebridge.cv',
       'https://franchise-and-brokerages-sw65.vercel.app',
     ];
 
     if (parsed.data.NODE_ENV !== 'production') {
-      list.push(
+      seeds.push(
         'http://localhost:3000',
         'http://localhost:3002',
         'http://localhost:3004',
@@ -135,9 +155,10 @@ export const env = {
       const additional = parsed.data.ALLOWED_ORIGINS.split(',')
         .map(normalizeOrigin)
         .filter(Boolean);
-      list.push(...additional);
+      seeds.push(...additional);
     }
 
-    return Array.from(new Set(list.filter(Boolean)));
+    const expanded = seeds.filter(Boolean).flatMap(expandCustomWww);
+    return Array.from(new Set(expanded));
   },
 };

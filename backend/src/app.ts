@@ -82,7 +82,9 @@ const corsOptions: cors.CorsOptions = {
     }
 
     Logger.warn(`Blocked CORS request from unauthorized origin: ${normalizedOrigin}`);
-    return callback(null, false);
+    const corsError: any = new Error('Blocked by CORS policy: Origin not allowed');
+    corsError.statusCode = 403;
+    return callback(corsError, false);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
