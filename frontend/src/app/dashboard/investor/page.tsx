@@ -31,9 +31,11 @@ import {
   CheckCircle,
   Plus,
   ShieldCheck,
+  CreditCard,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
 import { api, resolveAssetUrl } from "@/lib/api";
+import { executeRazorpayCheckout } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
 
@@ -42,7 +44,7 @@ export default function InvestorDashboardPage() {
   const router = useRouter();
 
   const [activeTab, setActiveTab] = useState<
-    "recommendations" | "matching" | "due_diligence" | "applications" | "fdd_facility" | "saved" | "profile" | "meetings"
+    "recommendations" | "matching" | "due_diligence" | "applications" | "fdd_facility" | "saved" | "profile" | "meetings" | "membership"
   >("recommendations");
   const [profile, setProfile] = useState<any | null>(null);
   const [recommendations, setRecommendations] = useState<any[]>([]);
@@ -54,6 +56,9 @@ export default function InvestorDashboardPage() {
   const [selectedJurisdiction, setSelectedJurisdiction] = useState<string>("ALL");
   const [savedFranchises, setSavedFranchises] = useState<any[]>([]);
   const [meetings, setMeetings] = useState<any[]>([]);
+  const [subscription, setSubscription] = useState<any | null>(null);
+  const [paymentHistory, setPaymentHistory] = useState<any[]>([]);
+  const [isCheckoutLoading, setIsCheckoutLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -94,7 +99,7 @@ export default function InvestorDashboardPage() {
     async function loadData() {
       try {
         setLoading(true);
-        const [profRes, recRes, appRes, fddRes, savedRes, meetRes, matchRes, introRes] = await Promise.all([
+        const [profRes, recRes, appRes, fddRes, savedRes, meetRes, matchRes, introRes, subRes, histRes] = await Promise.all([
           api.get<any>("/investors/profile"),
           api.get<any[]>("/investors/recommendations"),
           api.get<any[]>("/applications/my"),
@@ -103,6 +108,8 @@ export default function InvestorDashboardPage() {
           api.get<any[]>("/meetings/my"),
           api.get<any[]>("/matching/investor"),
           api.get<any[]>("/introductions/my"),
+          api.get<any>("/subscriptions/current").catch(() => ({ success: false, data: null })),
+          api.get<any[]>("/payments/history").catch(() => ({ success: false, data: [] })),
         ]);
 
         if (profRes.success && profRes.data) {
@@ -136,6 +143,8 @@ export default function InvestorDashboardPage() {
         if (meetRes.success && meetRes.data) setMeetings(meetRes.data);
         if (matchRes.success && matchRes.data) setSmartMatches(matchRes.data);
         if (introRes.success && introRes.data) setIntroductions(introRes.data);
+        if (subRes?.success && subRes.data) setSubscription(subRes.data);
+        if (histRes?.success && Array.isArray(histRes.data)) setPaymentHistory(histRes.data);
       } catch (err) {
         console.error("Investor dashboard fetch error:", err);
       } finally {
@@ -243,6 +252,43 @@ export default function InvestorDashboardPage() {
       }
     } catch (err: any) {
       showFeedback("error", err.message || "Failed to remove saved opportunity");
+    }
+  };
+
+  const handleUpgradeInvestorPro = async (billingInterval: "monthly" | "yearly" = "monthly") => {
+    try {
+      setIsCheckoutLoading(true);
+      const result = await executeRazorpayCheckout({
+        purpose: "investor_premium",
+        planId: "investor_premium",
+        billingInterval,
+        title: "FranchiseBridge Investor Pro",
+        description: `Investor Pro & Intelligence (${billingInterval === "yearly" ? "Annual" : "Monthly"})`,
+        prefill: {
+          name: profile?.fullName || user?.fullName || "",
+          email: profile?.email || user?.email || "",
+          contact: profile?.phone || user?.phone || "",
+        },
+      });
+
+      if (result.success) {
+        showFeedback(
+          "success",
+          `Investor Pro membership activated${result.isSandbox ? " (Sandbox Mode)" : " via Razorpay"}!`
+        );
+        const [subRes, histRes] = await Promise.all([
+          api.get<any>("/subscriptions/current").catch(() => ({ success: false, data: null })),
+          api.get<any[]>("/payments/history").catch(() => ({ success: false, data: [] })),
+        ]);
+        if (subRes?.success && subRes.data) setSubscription(subRes.data);
+        if (histRes?.success && Array.isArray(histRes.data)) setPaymentHistory(histRes.data);
+      }
+    } catch (err: any) {
+      if (!err?.isCancelled) {
+        showFeedback("error", err.message || "Razorpay checkout failed");
+      }
+    } finally {
+      setIsCheckoutLoading(false);
     }
   };
 
@@ -360,6 +406,7 @@ export default function InvestorDashboardPage() {
           { id: "saved", label: `Saved Portfolio (${savedFranchises.length})`, icon: Bookmark },
           { id: "profile", label: "Investment Criteria", icon: UserCheck },
           { id: "meetings", label: `Meetings (${meetings.length})`, icon: Calendar },
+          { id: "membership", label: "Pro Membership & Billing", icon: CreditCard },
         ].map((tab) => {
           const Icon = tab.icon;
           return (
@@ -1563,6 +1610,104 @@ export default function InvestorDashboardPage() {
                   )}
                 </div>
               ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: PRO MEMBERSHIP & RAZORPAY BILLING */}
+      {activeTab === "membership" && (
+        <div className="space-y-6">
+          <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-lg font-bold text-navy-900">
+                  Investor Pro &amp; Intelligence (Razorpay Gateway)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Unlock deep FDD analytics, proprietary ROI filters, and priority brand matchmaking.
+                </p>
+              </div>
+              <span className="text-xs font-bold px-3 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 w-fit">
+                Current Tier: {subscription?.planName || (subscription?.planId === "investor_premium" ? "Investor Pro & Intelligence" : "Standard Investor")}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="p-6 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-4">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600">
+                    Monthly Plan
+                  </span>
+                  <h4 className="text-xl font-extrabold text-slate-900 mt-1">₹4,999 / month</h4>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Instant Razorpay checkout via UPI, Cards, NetBanking, or Wallets.
+                  </p>
+                </div>
+                <button
+                  onClick={() => handleUpgradeInvestorPro("monthly")}
+                  disabled={isCheckoutLoading || subscription?.planId === "investor_premium"}
+                  className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-all disabled:opacity-50"
+                >
+                  {subscription?.planId === "investor_premium"
+                    ? "Active Membership"
+                    : isCheckoutLoading
+                    ? "Opening Razorpay Checkout..."
+                    : "Pay ₹4,999/mo with Razorpay"}
+                </button>
+              </div>
+
+              <div className="p-6 rounded-2xl border-2 border-amber-400 bg-amber-50/40 space-y-4">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                    Annual Plan (Save 2 Months)
+                  </span>
+                  <h4 className="text-xl font-extrabold text-slate-900 mt-1">₹49,990 / year</h4>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Full annual institutional access with GST invoice generation.
+                  </p>
+                </div>
+                <button
+                  onClick={() => handleUpgradeInvestorPro("yearly")}
+                  disabled={isCheckoutLoading || subscription?.planId === "investor_premium"}
+                  className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition-all disabled:opacity-50"
+                >
+                  {subscription?.planId === "investor_premium"
+                    ? "Active Membership"
+                    : isCheckoutLoading
+                    ? "Opening Razorpay Checkout..."
+                    : "Pay ₹49,990/yr with Razorpay"}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-4">
+            <h4 className="text-base font-bold text-navy-900">Payment History</h4>
+            {paymentHistory.length === 0 ? (
+              <p className="text-xs text-slate-500">No Razorpay transactions recorded yet.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {paymentHistory.map((tx) => (
+                  <div
+                    key={tx._id || tx.transactionReference}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-4 rounded-xl border border-slate-100 bg-slate-50/60 text-xs"
+                  >
+                    <div>
+                      <p className="font-bold text-slate-900">
+                        {tx.metadata?.description || tx.purpose}
+                      </p>
+                      <p className="text-slate-500">
+                        Ref: {tx.transactionReference} • {formatDate(tx.createdAt)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="font-bold text-slate-900">{formatCurrency(tx.amount)}</span>
+                      <StatusBadge status={tx.status} />
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>

@@ -43,6 +43,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
 import { api, resolveAssetUrl } from "@/lib/api";
+import { executeRazorpayCheckout } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
 
@@ -273,34 +274,72 @@ export default function BusinessDashboardPage() {
   const handleUpgradeSubscription = async (planId: string, billingInterval: "monthly" | "yearly" = "monthly") => {
     try {
       setIsCheckoutLoading(true);
-      const orderRes = await api.post<any>("/payments/order", {
+      const result = await executeRazorpayCheckout({
         purpose: "subscription",
         planId,
         billingInterval,
+        title: `FranchiseBridge ${planId.toUpperCase()} Plan`,
+        description: `FranchiseBridge ${planId.toUpperCase()} (${billingInterval}) Subscription`,
+        prefill: {
+          name: user?.fullName || businessData?.brandName || "",
+          email: user?.email || "",
+          contact: user?.phone || "",
+        },
       });
 
-      if (!orderRes.success || !orderRes.data) {
-        alert(orderRes.message || "Failed to create subscription order");
-        return;
-      }
-
-      const { transaction, orderId } = orderRes.data;
-
-      // Sandbox or Razorpay Verification Flow
-      const verifyRes = await api.post<any>("/payments/verify", {
-        transactionReference: transaction.transactionReference,
-        gatewayOrderId: orderId,
-        gatewayPaymentId: `pay_${Date.now()}_sim`,
-        gatewaySignature: "sig_test_sandbox_verified_signature_64chars_long_valid_hash_001",
-      });
-
-      if (verifyRes.success) {
-        setFeedbackMessage({ type: "success", text: `Successfully upgraded to ${planId.toUpperCase()} plan!` });
+      if (result.success) {
+        setFeedbackMessage({
+          type: "success",
+          text: `Successfully upgraded to ${planId.toUpperCase()} plan${result.isSandbox ? " (Sandbox Mode)" : " via Razorpay"}!`,
+        });
         const subRes = await api.get<any>("/subscriptions/current");
         if (subRes.success && subRes.data) setSubscription(subRes.data);
       }
     } catch (err: any) {
-      setFeedbackMessage({ type: "error", text: err.message || "Checkout failed" });
+      if (!err?.isCancelled) {
+        setFeedbackMessage({ type: "error", text: err.message || "Checkout failed" });
+      }
+    } finally {
+      setIsCheckoutLoading(false);
+    }
+  };
+
+  const handleBuyFeaturedPackage = async (listingId: string, packageId: string) => {
+    try {
+      setIsCheckoutLoading(true);
+      const pkg = featuredPackages.find((p) => p.id === packageId);
+      const result = await executeRazorpayCheckout({
+        purpose: "featured_listing",
+        entityType: "FranchiseListing",
+        entityId: listingId,
+        packageId,
+        title: "FranchiseBridge Featured Boost",
+        description: pkg
+          ? `${pkg.name} (${pkg.durationDays} Days Priority Showcase)`
+          : "Featured Franchise Placement",
+        prefill: {
+          name: user?.fullName || businessData?.brandName || "",
+          email: user?.email || "",
+          contact: user?.phone || "",
+        },
+      });
+
+      if (result.success) {
+        setFeedbackMessage({
+          type: "success",
+          text: `Featured listing boost activated${result.isSandbox ? " (Sandbox Mode)" : " via Razorpay"}!`,
+        });
+        const [subRes, oppRes] = await Promise.all([
+          api.get<any>("/subscriptions/current"),
+          api.get<any[]>("/franchises/my"),
+        ]);
+        if (subRes.success && subRes.data) setSubscription(subRes.data);
+        if (oppRes.success && oppRes.data) setOpportunities(oppRes.data);
+      }
+    } catch (err: any) {
+      if (!err?.isCancelled) {
+        setFeedbackMessage({ type: "error", text: err.message || "Featured checkout failed" });
+      }
     } finally {
       setIsCheckoutLoading(false);
     }
@@ -2296,18 +2335,39 @@ export default function BusinessDashboardPage() {
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
                       {opp.isFeatured ? (
                         <span className="text-xs font-bold text-amber-600 bg-amber-50 px-3 py-1 rounded-full border border-amber-200 flex items-center gap-1">
                           ★ Featured Active
                         </span>
                       ) : (
-                        <button
-                          onClick={() => handleApplyFeaturedSlot(opp._id)}
-                          className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-xl text-xs shadow-sm transition-all flex items-center gap-1.5"
-                        >
-                          Apply Featured Slot
-                        </button>
+                        <>
+                          <button
+                            onClick={() => handleApplyFeaturedSlot(opp._id)}
+                            disabled={isCheckoutLoading}
+                            className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-xl text-xs shadow-sm transition-all flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            Apply Included Slot
+                          </button>
+                          {(featuredPackages.length > 0
+                            ? featuredPackages
+                            : [
+                                { id: "14_days", name: "14 Days", priceINR: 4999 },
+                                { id: "30_days", name: "30 Days", priceINR: 8999 },
+                              ]
+                          )
+                            .slice(0, 2)
+                            .map((pkg: any) => (
+                              <button
+                                key={pkg.id}
+                                onClick={() => handleBuyFeaturedPackage(opp._id, pkg.id)}
+                                disabled={isCheckoutLoading}
+                                className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs shadow-sm transition-all disabled:opacity-50"
+                              >
+                                Boost ({pkg.name} • {formatCurrency(pkg.priceINR)})
+                              </button>
+                            ))}
+                        </>
                       )}
                     </div>
                   </div>
