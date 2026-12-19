@@ -15,6 +15,9 @@ import { Logger } from './utils/logger';
 
 export const app = express();
 
+// Trust upstream reverse proxies (Render / Cloudflare) for accurate IPs and rate limiting
+app.set('trust proxy', 1);
+
 // Ensure uploads folder exists and serve statically
 const uploadsDir = path.join(process.cwd(), 'uploads');
 if (!fs.existsSync(uploadsDir)) {
@@ -53,37 +56,42 @@ app.use(
   })
 );
 
-// CORS configuration for cookies and auth headers
+// CORS configuration for cookies and auth headers (must run before rate limiters, auth, and API routes)
 const allowedOrigins = env.getAllowedOrigins();
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow requests with no origin (like mobile apps, curl, server-to-server)
-      if (!origin) return callback(null, true);
-      
-      if (!env.isProduction) {
-        // In dev/test, allow localhost and any configured client origin
-        if (origin.includes('localhost') || origin.includes('127.0.0.1') || allowedOrigins.includes(origin)) {
-          return callback(null, true);
-        }
-        return callback(null, true);
-      }
+const corsOptions: cors.CorsOptions = {
+  origin: (origin, callback) => {
+    // Allow requests with no origin (like mobile apps, curl, server-to-server)
+    if (!origin) return callback(null, true);
 
-      // In production, strictly match configured origins or official Vercel deployments
-      const isOfficialVercelOrigin =
-        /^https:\/\/(franchise-and-brokerages|franchisebridge)[a-z0-9-]*\.vercel\.app$/.test(origin);
-      if (allowedOrigins.includes(origin) || isOfficialVercelOrigin) {
+    const normalizedOrigin = origin.replace(/[\r\n]/g, '').trim().replace(/\/+$/, '');
+
+    if (!env.isProduction) {
+      if (
+        normalizedOrigin.includes('localhost') ||
+        normalizedOrigin.includes('127.0.0.1') ||
+        allowedOrigins.includes(normalizedOrigin)
+      ) {
         return callback(null, true);
-      } else {
-        Logger.warn(`Blocked CORS request from unauthorized origin: ${origin}`);
-        return callback(new Error('Blocked by CORS policy: Origin not allowed'), false);
       }
-    },
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Request-Id'],
-  })
-);
+      return callback(null, true);
+    }
+
+    // In production, strictly enforce the explicit environment allowlist
+    if (allowedOrigins.includes(normalizedOrigin)) {
+      return callback(null, true);
+    }
+
+    Logger.warn(`Blocked CORS request from unauthorized origin: ${normalizedOrigin}`);
+    return callback(null, false);
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Request-Id'],
+  optionsSuccessStatus: 204,
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 // Body parsers & cookies (preserving rawBody for cryptographic webhook verification)
 app.use(

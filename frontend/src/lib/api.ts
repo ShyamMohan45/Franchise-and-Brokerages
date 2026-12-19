@@ -103,7 +103,16 @@ class ApiClient {
     const isWakeStatus = (status: number) =>
       status === 502 || status === 503 || status === 504;
 
-    const executeFetchWithRetry = async (): Promise<Response> => {
+    const method = (options.method || "GET").toUpperCase();
+    const isIdempotentMethod =
+      method === "GET" || method === "HEAD" || method === "OPTIONS";
+
+    const executeFetch = async (): Promise<Response> => {
+      // Never automatically retry non-idempotent requests (POST/PUT/PATCH/DELETE)
+      if (!isIdempotentMethod) {
+        return await fetch(url, config);
+      }
+
       const retryDelays = [2000, 4000, 6000];
       let lastErr: any;
 
@@ -131,7 +140,7 @@ class ApiClient {
     try {
       let response: Response;
       try {
-        response = await executeFetchWithRetry();
+        response = await executeFetch();
       } catch (fetchErr: any) {
         if (isNetworkError(fetchErr)) {
           throw new Error(

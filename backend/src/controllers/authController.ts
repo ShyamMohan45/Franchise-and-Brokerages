@@ -1,4 +1,4 @@
-import { Request, Response } from 'express';
+import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { User } from '../models/User';
 import { BusinessProfile } from '../models/BusinessProfile';
@@ -11,8 +11,9 @@ import { env } from '../config/env';
 import { EmailService } from '../services/emailService';
 import { Logger } from '../utils/logger';
 
-export async function register(req: Request, res: Response): Promise<any> {
-  const { email, password, fullName, phone, role } = req.body;
+export async function register(req: Request, res: Response, next: NextFunction): Promise<any> {
+  try {
+    const { email, password, fullName, phone, role } = req.body;
 
   const existing = await User.findOne({ email });
   if (existing) {
@@ -83,13 +84,17 @@ export async function register(req: Request, res: Response): Promise<any> {
       token,
       refreshToken,
     },
-    'Registration successful. Please verify your email.',
-    201
-  );
+      'Registration successful. Please verify your email.',
+      201
+    );
+  } catch (err) {
+    return next(err);
+  }
 }
 
-export async function login(req: Request, res: Response): Promise<any> {
-  const { email, password } = req.body;
+export async function login(req: Request, res: Response, next: NextFunction): Promise<any> {
+  try {
+    const { email, password } = req.body;
 
   const user = await User.findOne({ email }).select('+passwordHash');
   if (!user) {
@@ -151,8 +156,11 @@ export async function login(req: Request, res: Response): Promise<any> {
       token,
       refreshToken,
     },
-    'Login successful'
-  );
+      'Login successful'
+    );
+  } catch (err) {
+    return next(err);
+  }
 }
 
 export async function logout(req: Request, res: Response): Promise<any> {
@@ -164,10 +172,11 @@ export async function logout(req: Request, res: Response): Promise<any> {
   return sendSuccess(res, null, 'Logged out successfully');
 }
 
-export async function getMe(req: Request, res: Response): Promise<any> {
-  if (!req.user) {
-    return sendError(res, 'Not authenticated', 401);
-  }
+export async function getMe(req: Request, res: Response, next: NextFunction): Promise<any> {
+  try {
+    if (!req.user) {
+      return sendError(res, 'Not authenticated', 401);
+    }
 
   let businessProfile = null;
   let investorProfile = null;
@@ -189,21 +198,24 @@ export async function getMe(req: Request, res: Response): Promise<any> {
     investorProfile = await InvestorProfile.findOne({ user: req.user._id });
   }
 
-  return sendSuccess(res, {
-    user: {
-      id: req.user._id,
-      email: req.user.email,
-      fullName: req.user.fullName,
-      phone: req.user.phone,
-      role: req.user.role,
-      status: req.user.status,
-      emailVerified: req.user.emailVerified,
-      avatarUrl: req.user.avatarUrl,
-      createdAt: req.user.createdAt,
-    },
-    businessProfile,
-    investorProfile,
-  });
+    return sendSuccess(res, {
+      user: {
+        id: req.user._id,
+        email: req.user.email,
+        fullName: req.user.fullName,
+        phone: req.user.phone,
+        role: req.user.role,
+        status: req.user.status,
+        emailVerified: req.user.emailVerified,
+        avatarUrl: req.user.avatarUrl,
+        createdAt: req.user.createdAt,
+      },
+      businessProfile,
+      investorProfile,
+    });
+  } catch (err) {
+    return next(err);
+  }
 }
 
 export async function refreshSession(req: Request, res: Response): Promise<any> {
@@ -238,8 +250,9 @@ export async function refreshSession(req: Request, res: Response): Promise<any> 
   }
 }
 
-export async function forgotPassword(req: Request, res: Response): Promise<any> {
-  const email = (req.body.email || '').trim().toLowerCase();
+export async function forgotPassword(req: Request, res: Response, next: NextFunction): Promise<any> {
+  try {
+    const email = (req.body.email || '').trim().toLowerCase();
   if (!email) {
     return sendError(res, 'Email address is required', 400);
   }
@@ -273,11 +286,15 @@ export async function forgotPassword(req: Request, res: Response): Promise<any> 
     ipAddress: req.ip,
   });
 
-  return sendSuccess(res, null, 'If that email is registered, a password reset link has been sent.');
+    return sendSuccess(res, null, 'If that email is registered, a password reset link has been sent.');
+  } catch (err) {
+    return next(err);
+  }
 }
 
-export async function resetPassword(req: Request, res: Response): Promise<any> {
-  const { token, newPassword } = req.body;
+export async function resetPassword(req: Request, res: Response, next: NextFunction): Promise<any> {
+  try {
+    const { token, newPassword } = req.body;
   if (!token || !newPassword) {
     return sendError(res, 'Token and new password are required', 400);
   }
@@ -312,11 +329,15 @@ export async function resetPassword(req: Request, res: Response): Promise<any> {
     ipAddress: req.ip,
   });
 
-  return sendSuccess(res, null, 'Password has been reset successfully. You may now log in.');
+    return sendSuccess(res, null, 'Password has been reset successfully. You may now log in.');
+  } catch (err) {
+    return next(err);
+  }
 }
 
-export async function verifyEmail(req: Request, res: Response): Promise<any> {
-  const token = req.params.token || (req.query.token as string);
+export async function verifyEmail(req: Request, res: Response, next: NextFunction): Promise<any> {
+  try {
+    const token = req.params.token || (req.query.token as string);
   if (!token) {
     return sendError(res, 'Verification token is required', 400);
   }
@@ -345,13 +366,17 @@ export async function verifyEmail(req: Request, res: Response): Promise<any> {
     ipAddress: req.ip,
   });
 
-  return sendSuccess(res, null, 'Email verified successfully.');
+    return sendSuccess(res, null, 'Email verified successfully.');
+  } catch (err) {
+    return next(err);
+  }
 }
 
-export async function changePassword(req: Request, res: Response): Promise<any> {
-  if (!req.user) {
-    return sendError(res, 'Authentication required', 401);
-  }
+export async function changePassword(req: Request, res: Response, next: NextFunction): Promise<any> {
+  try {
+    if (!req.user) {
+      return sendError(res, 'Authentication required', 401);
+    }
 
   const { currentPassword, newPassword } = req.body;
   if (!currentPassword || !newPassword) {
@@ -381,5 +406,8 @@ export async function changePassword(req: Request, res: Response): Promise<any> 
     ipAddress: req.ip,
   });
 
-  return sendSuccess(res, null, 'Password changed successfully');
+    return sendSuccess(res, null, 'Password changed successfully');
+  } catch (err) {
+    return next(err);
+  }
 }

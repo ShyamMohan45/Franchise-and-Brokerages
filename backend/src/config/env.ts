@@ -114,11 +114,30 @@ export const env = {
   isDevelopment: parsed.data.NODE_ENV === 'development',
   isTest: parsed.data.NODE_ENV === 'test',
   getAllowedOrigins(): string[] {
-    const list: string[] = [parsed.data.CLIENT_URL, 'http://localhost:3000', 'http://localhost:3002', 'http://localhost:3004', 'http://localhost:3005'];
+    const normalizeOrigin = (raw: string): string =>
+      raw.replace(/[\r\n]/g, '').trim().replace(/\/+$/, '');
+
+    const list: string[] = [
+      normalizeOrigin(parsed.data.CLIENT_URL),
+      'https://franchise-and-brokerages-sw65.vercel.app',
+    ];
+
+    if (parsed.data.NODE_ENV !== 'production') {
+      list.push(
+        'http://localhost:3000',
+        'http://localhost:3002',
+        'http://localhost:3004',
+        'http://localhost:3005'
+      );
+    }
+
     if (parsed.data.ALLOWED_ORIGINS) {
-      const additional = parsed.data.ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean);
+      const additional = parsed.data.ALLOWED_ORIGINS.split(',')
+        .map(normalizeOrigin)
+        .filter(Boolean);
       list.push(...additional);
     }
-    return Array.from(new Set(list));
+
+    return Array.from(new Set(list.filter(Boolean)));
   },
 };
