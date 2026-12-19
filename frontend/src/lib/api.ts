@@ -8,9 +8,12 @@ export const API_HOST_URL =
     : "http://localhost:5000");
 
 export const API_BASE_URL =
-  cleanEnvUrl(process.env.NEXT_PUBLIC_API_URL) || `${API_HOST_URL}/api`;
+  typeof window !== "undefined"
+    ? "/api"
+    : cleanEnvUrl(process.env.NEXT_PUBLIC_API_URL) || `${API_HOST_URL}/api`;
 
-export const API_V1_URL = `${API_HOST_URL}/api/v1`;
+export const API_V1_URL =
+  typeof window !== "undefined" ? "/api/v1" : `${API_HOST_URL}/api/v1`;
 
 /**
  * Resolves document, SOP, and uploaded asset URLs safely.
@@ -94,31 +97,43 @@ class ApiClient {
       credentials: "include", // Include cookies for session
     };
 
-    const executeFetch = async (): Promise<Response> => {
-      try {
-        return await fetch(url, config);
-      } catch (networkErr: any) {
-        const isTransientFetchError =
-          networkErr?.name === "TypeError" ||
-          /failed to fetch|network|load failed/i.test(String(networkErr?.message || ""));
-        if (isTransientFetchError) {
-          // Wait briefly and retry once in case the backend container is waking from sleep
-          await new Promise((r) => setTimeout(r, 1500));
-          return await fetch(url, config);
+    const isNetworkError = (err: any) =>
+      err?.name === "TypeError" ||
+      /failed to fetch|network|load failed/i.test(String(err?.message || ""));
+    const isWakeStatus = (status: number) =>
+      status === 502 || status === 503 || status === 504;
+
+    const executeFetchWithRetry = async (): Promise<Response> => {
+      const retryDelays = [2000, 4000, 6000];
+      let lastErr: any;
+
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+        try {
+          const res = await fetch(url, config);
+          if (!isWakeStatus(res.status) || attempt === retryDelays.length) {
+            return res;
+          }
+        } catch (err: any) {
+          lastErr = err;
+          if (!isNetworkError(err) || attempt === retryDelays.length) {
+            throw err;
+          }
         }
-        throw networkErr;
+
+        // Warm backend health endpoint in parallel while waiting for Render container wake-up
+        fetch("/api/v1/health", { method: "GET", cache: "no-store" }).catch(() => {});
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
       }
+
+      throw lastErr || new Error("Network request failed");
     };
 
     try {
       let response: Response;
       try {
-        response = await executeFetch();
+        response = await executeFetchWithRetry();
       } catch (fetchErr: any) {
-        const isNetwork =
-          fetchErr?.name === "TypeError" ||
-          /failed to fetch|network|load failed/i.test(String(fetchErr?.message || ""));
-        if (isNetwork) {
+        if (isNetworkError(fetchErr)) {
           throw new Error(
             "Unable to reach the FranchiseBridge server. The backend may be waking up or temporarily unavailable—please wait 30 seconds and try again."
           );

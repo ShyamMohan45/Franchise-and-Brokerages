@@ -69,8 +69,10 @@ app.use(
         return callback(null, true);
       }
 
-      // In production, strictly match configured origins
-      if (allowedOrigins.includes(origin)) {
+      // In production, strictly match configured origins or official Vercel deployments
+      const isOfficialVercelOrigin =
+        /^https:\/\/(franchise-and-brokerages|franchisebridge)[a-z0-9-]*\.vercel\.app$/.test(origin);
+      if (allowedOrigins.includes(origin) || isOfficialVercelOrigin) {
         return callback(null, true);
       } else {
         Logger.warn(`Blocked CORS request from unauthorized origin: ${origin}`);

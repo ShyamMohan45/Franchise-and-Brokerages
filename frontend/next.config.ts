@@ -19,6 +19,21 @@ const nextConfig: NextConfig = {
     // we want strict type checking
     ignoreBuildErrors: false,
   },
+  async rewrites() {
+    const rawHost =
+      process.env.NEXT_PUBLIC_API_HOST ||
+      (process.env.NODE_ENV === "production"
+        ? "https://franchisebridge-api-u54k.onrender.com"
+        : "http://localhost:5000");
+    const apiHost = rawHost.replace(/[\r\n]/g, "").trim().replace(/\/+$/, "");
+
+    return [
+      {
+        source: "/api/:path*",
+        destination: `${apiHost}/api/:path*`,
+      },
+    ];
+  },
 };
 
 export default nextConfig;
