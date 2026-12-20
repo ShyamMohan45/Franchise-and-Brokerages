@@ -1,19 +1,77 @@
 const cleanEnvUrl = (raw?: string): string =>
   (raw || "").replace(/[\r\n]/g, "").trim().replace(/\/+$/, "");
 
-export const API_HOST_URL =
-  cleanEnvUrl(process.env.NEXT_PUBLIC_API_HOST) ||
-  (process.env.NODE_ENV === "production"
-    ? "https://franchisebridge-api-u54k.onrender.com"
-    : "http://localhost:5000");
+const PRODUCTION_API_HOSTS = new Set([
+  "https://franchisebridge-api-u54k.onrender.com",
+  "https://franchisebridge-api-u54n.onrender.com",
+]);
+
+function isStagingOrPreviewDeployment(): boolean {
+  return (
+    process.env.NEXT_PUBLIC_APP_ENV === "staging" ||
+    process.env.VERCEL_ENV === "preview" ||
+    process.env.NEXT_PUBLIC_VERCEL_ENV === "preview" ||
+    process.env.NEXT_PUBLIC_STAGING_GUARD_ENV === "preview" ||
+    process.env.VERCEL_GIT_COMMIT_REF === "staging" ||
+    process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_REF === "staging" ||
+    process.env.NEXT_PUBLIC_STAGING_GUARD_REF === "staging"
+  );
+}
+
+function resolveApiHostSafely(): { host: string; configError: string | null } {
+  if (isStagingOrPreviewDeployment()) {
+    const stagingCandidate = cleanEnvUrl(
+      process.env.NEXT_PUBLIC_STAGING_API_HOST || process.env.NEXT_PUBLIC_API_HOST
+    );
+    if (!stagingCandidate || PRODUCTION_API_HOSTS.has(stagingCandidate)) {
+      return {
+        host: "",
+        configError:
+          "Staging Safeguard: Staging/Preview frontend is missing an isolated staging backend URL (NEXT_PUBLIC_STAGING_API_HOST / NEXT_PUBLIC_API_HOST) and cannot connect to the production backend.",
+      };
+    }
+    return { host: stagingCandidate, configError: null };
+  }
+
+  const host =
+    cleanEnvUrl(process.env.NEXT_PUBLIC_API_HOST) ||
+    (process.env.NODE_ENV === "production"
+      ? "https://franchisebridge-api-u54k.onrender.com"
+      : "http://localhost:5000");
+
+  return { host, configError: null };
+}
+
+const resolvedHostState = resolveApiHostSafely();
+
+export const STAGING_API_CONFIG_ERROR: string | null = resolvedHostState.configError;
+
+export const API_HOST_URL = resolvedHostState.host;
 
 export const API_BASE_URL =
   typeof window !== "undefined"
     ? "/api"
-    : cleanEnvUrl(process.env.NEXT_PUBLIC_API_URL) || `${API_HOST_URL}/api`;
+    : STAGING_API_CONFIG_ERROR
+    ? ""
+    : (() => {
+        if (isStagingOrPreviewDeployment()) {
+          const explicitApiUrl = cleanEnvUrl(
+            process.env.NEXT_PUBLIC_STAGING_API_URL || process.env.NEXT_PUBLIC_API_URL
+          );
+          if (explicitApiUrl && Array.from(PRODUCTION_API_HOSTS).some((p) => explicitApiUrl.startsWith(p))) {
+            return `${API_HOST_URL}/api`;
+          }
+          return explicitApiUrl || `${API_HOST_URL}/api`;
+        }
+        return cleanEnvUrl(process.env.NEXT_PUBLIC_API_URL) || `${API_HOST_URL}/api`;
+      })();
 
 export const API_V1_URL =
-  typeof window !== "undefined" ? "/api/v1" : `${API_HOST_URL}/api/v1`;
+  typeof window !== "undefined"
+    ? "/api/v1"
+    : STAGING_API_CONFIG_ERROR
+    ? ""
+    : `${API_HOST_URL}/api/v1`;
 
 /**
  * Resolves document, SOP, and uploaded asset URLs safely.
@@ -79,6 +137,9 @@ class ApiClient {
   }
 
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<ApiResponse<T>> {
+    if (STAGING_API_CONFIG_ERROR) {
+      throw new Error(STAGING_API_CONFIG_ERROR);
+    }
     const url = `${this.baseUrl}${endpoint}`;
     const token = this.getToken();
 
