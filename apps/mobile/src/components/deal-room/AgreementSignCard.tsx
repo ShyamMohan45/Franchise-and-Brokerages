@@ -21,12 +21,15 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
   isSigning = false,
 }) => {
   const isCompleted = signatureRequest.status === 'completed';
+  const currentVersion = signatureRequest.agreementVersion || 1;
   const participants = signatureRequest.participants || [];
 
   const currentUserParticipant = participants.find(
     (p) => p.userId?.toString() === currentUserId
   );
-  const hasUserSigned = currentUserParticipant?.status === 'signed';
+  const hasUserSigned =
+    currentUserParticipant?.status === 'signed' &&
+    (currentUserParticipant.signedVersion || 1) === currentVersion;
 
   return (
     <Card style={styles.card} padding="lg">
@@ -38,7 +41,9 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
             <Text style={styles.title}>
               {signatureRequest.documentTitle || 'Franchise Master Agreement'}
             </Text>
-            <Text style={styles.subtitle}>E-Signature Execution Workflow</Text>
+            <Text style={styles.subtitle}>
+              Commercial Acknowledgment (v{currentVersion}) • Internal Platform Trail
+            </Text>
           </View>
         </View>
         <Badge

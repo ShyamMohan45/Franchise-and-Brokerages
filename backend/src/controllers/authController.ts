@@ -11,9 +11,29 @@ import { env } from '../config/env';
 import { EmailService } from '../services/emailService';
 import { Logger } from '../utils/logger';
 
+const ALLOWED_PUBLIC_REGISTRATION_ROLES = new Set(['business_owner', 'investor']);
+
 export async function register(req: Request, res: Response, next: NextFunction): Promise<any> {
   try {
     const { email, password, fullName, phone, role } = req.body;
+    const requestedRole = typeof role === 'string' && role.trim() ? role.trim() : 'business_owner';
+
+    if (!ALLOWED_PUBLIC_REGISTRATION_ROLES.has(requestedRole)) {
+      await AuditLog.create({
+        actorRole: 'anonymous',
+        actorEmail: typeof email === 'string' ? email.trim().toLowerCase() : 'unknown',
+        action: 'PUBLIC_PRIVILEGED_REGISTRATION_BLOCKED',
+        entityType: 'User',
+        entityId: 'public_register',
+        ipAddress: req.ip,
+        details: { attemptedRole: requestedRole },
+      });
+      return sendError(
+        res,
+        'Public registration only supports Investor and Business Owner accounts. Privileged roles must be provisioned through internal Super Admin workflows.',
+        403
+      );
+    }
 
   const existing = await User.findOne({ email });
   if (existing) {
@@ -29,7 +49,7 @@ export async function register(req: Request, res: Response, next: NextFunction):
     passwordHash,
     fullName,
     phone,
-    role: role || 'business_owner',
+    role: requestedRole as 'business_owner' | 'investor',
     status: 'active',
     emailVerified: false,
     emailVerificationToken,

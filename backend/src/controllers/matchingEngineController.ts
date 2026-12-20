@@ -326,19 +326,37 @@ export function calculateFranchisorInvestorMatch(
   };
 }
 
+export const PUBLISHED_LISTING_STATUSES = ['PUBLISHED', 'published'] as const;
+
 /**
  * GET /api/v1/matching/investor
- * Existing investor matching engine (preserved untouched for backwards compatibility)
+ * Existing investor matching engine with canonical PUBLISHED listing filter and
+ * complete location field parity.
  */
 export const getSmartMatchesForInvestor = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const investor = await InvestorProfile.findOne({ user: req.user?.id || (req.user as any)?._id });
-    const listings = await FranchiseListing.find({ status: 'published' });
+    const listings = await FranchiseListing.find({
+      status: { $in: [...PUBLISHED_LISTING_STATUSES] },
+    }).select('-ownerUser');
 
     const investorBudgetMin = investor?.investmentBudgetMin || 1500000;
     const investorBudgetMax = investor?.investmentBudgetMax || 5000000;
-    const preferredLocations = investor?.preferredLocations || ['Bangalore', 'Mumbai', 'Delhi NCR', 'Pan India'];
-    const preferredIndustries = investor?.preferredIndustries || ['Food & Beverage', 'Health & Fitness', 'Education'];
+    const resolvedInvestorLocations = [
+      investor?.city || '',
+      investor?.state || '',
+      ...(Array.isArray(investor?.preferredCities) ? investor.preferredCities : []),
+      ...(Array.isArray(investor?.preferredLocations) ? investor.preferredLocations : []),
+      ...(Array.isArray(investor?.preferredStates) ? investor.preferredStates : []),
+    ].filter((loc) => Boolean(loc && loc.trim()));
+    const preferredLocations =
+      resolvedInvestorLocations.length > 0
+        ? resolvedInvestorLocations
+        : ['Bangalore', 'Mumbai', 'Delhi NCR', 'Pan India'];
+    const preferredIndustries =
+      Array.isArray(investor?.preferredIndustries) && investor.preferredIndustries.length > 0
+        ? investor.preferredIndustries
+        : ['Food & Beverage', 'Health & Fitness', 'Education'];
 
     const matches = listings.map((listing) => {
       let budgetScore = 0;
@@ -366,9 +384,16 @@ export const getSmartMatchesForInvestor = async (req: AuthRequest, res: Response
       }
 
       // 2. Location (20 points)
-      const expansionCities: string[] = listing.expansionLocations || [];
+      const expansionCities: string[] = [
+        ...(Array.isArray(listing.expansionLocations) ? listing.expansionLocations : []),
+        ...(Array.isArray(listing.targetLocations) ? listing.targetLocations : []),
+        ...(Array.isArray(listing.availableTerritories) ? listing.availableTerritories : []),
+      ];
+      const hasPanIndia = preferredLocations.some(
+        (pl) => pl.toLowerCase().includes('pan india') || pl.toLowerCase().includes('pan-india')
+      );
       const hasLocationMatch =
-        preferredLocations.includes('Pan India') ||
+        hasPanIndia ||
         expansionCities.some((c: string) =>
           preferredLocations.some((pl) => pl.toLowerCase().includes(c.toLowerCase()) || c.toLowerCase().includes(pl.toLowerCase()))
         );
@@ -376,6 +401,9 @@ export const getSmartMatchesForInvestor = async (req: AuthRequest, res: Response
       if (hasLocationMatch) {
         locationScore = 20;
         matchedCriteria.push('Target expansion territory matches preferred investment geography');
+      } else if (expansionCities.length === 0) {
+        locationScore = 15;
+        matchedCriteria.push('Brand open to nationwide territory expansion');
       } else {
         locationScore = 10;
         unmatchedCriteria.push('Territory targets outside primary location preference');

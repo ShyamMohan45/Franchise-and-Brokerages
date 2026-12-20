@@ -9,9 +9,11 @@ export type PaymentPurpose =
 
 export type PaymentStatus =
   | 'created'
+  | 'authorized'
   | 'pending'
   | 'captured'
   | 'failed'
+  | 'cancelled'
   | 'refunded'
   | 'partially_refunded';
 
@@ -51,6 +53,13 @@ export interface IPaymentTransaction extends Document {
   metadata?: Record<string, any>;
   isSandbox: boolean;
   invoiceId?: Types.ObjectId;
+  receiptNumber?: string;
+  receiptStorageKey?: string;
+  cancelledAt?: Date;
+  cancellationReason?: string;
+  retriedFromTransactionId?: Types.ObjectId;
+  webhookEvents?: string[];
+  paymentMethodDetails?: Record<string, any>;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -112,7 +121,7 @@ const paymentTransactionSchema = new Schema<IPaymentTransaction>(
     },
     status: {
       type: String,
-      enum: ['created', 'pending', 'captured', 'failed', 'refunded', 'partially_refunded'],
+      enum: ['created', 'authorized', 'pending', 'captured', 'failed', 'cancelled', 'refunded', 'partially_refunded'],
       default: 'created',
       index: true,
     },
@@ -173,6 +182,31 @@ const paymentTransactionSchema = new Schema<IPaymentTransaction>(
     invoiceId: {
       type: Schema.Types.ObjectId,
       ref: 'Invoice',
+    },
+    receiptNumber: {
+      type: String,
+      trim: true,
+    },
+    receiptStorageKey: {
+      type: String,
+      trim: true,
+    },
+    cancelledAt: {
+      type: Date,
+    },
+    cancellationReason: {
+      type: String,
+    },
+    retriedFromTransactionId: {
+      type: Schema.Types.ObjectId,
+      ref: 'PaymentTransaction',
+    },
+    webhookEvents: {
+      type: [String],
+      default: [],
+    },
+    paymentMethodDetails: {
+      type: Schema.Types.Mixed,
     },
   },
   {

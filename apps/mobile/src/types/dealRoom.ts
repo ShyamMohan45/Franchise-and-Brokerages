@@ -178,6 +178,8 @@ export interface SignatureParticipant {
   email: string;
   status: 'pending' | 'signed' | 'declined';
   signedAt?: string;
+  signedVersion?: number;
+  confirmationMethod?: string;
   ipAddress?: string;
 }
 
@@ -185,6 +187,9 @@ export interface SignatureRequest {
   status: 'draft' | 'out_for_signature' | 'completed' | 'cancelled';
   documentTitle: string;
   documentUrl: string;
+  agreementVersion?: number;
+  requireBrokerApproval?: boolean;
+  acknowledgmentType?: string;
   participants: SignatureParticipant[];
   completedAt?: string;
 }

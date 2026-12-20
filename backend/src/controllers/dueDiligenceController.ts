@@ -113,17 +113,33 @@ const DEFAULT_13_CATEGORIES: IDueDiligenceCategoryItem[] = [
 export const getDueDiligenceChecklist = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { franchiseId } = req.params;
-    const userId = req.user?.id;
+    const userId = req.user?.id || (req.user as any)?._id?.toString();
+    const role = req.user?.role;
+
+    const listing = await FranchiseListing.findById(franchiseId).select('ownerUser');
 
     let checklist = await DueDiligenceChecklist.findOne({
       franchiseListing: franchiseId,
-      investor: userId,
-    }).populate('franchiseListing', 'brandName industry investmentRange slug logoUrl');
+      ...(role === 'investor' ? { investor: userId } : {}),
+    }).populate('franchiseListing', 'brandName industry investmentRange slug logoUrl ownerUser');
+
+    if (checklist) {
+      const isPrivileged = role === 'admin' || role === 'super_admin' || role === 'broker';
+      const isOwner =
+        checklist.investor?.toString() === userId ||
+        checklist.businessOwner?.toString() === userId ||
+        listing?.ownerUser?.toString() === userId;
+      if (!isPrivileged && !isOwner) {
+        res.status(403).json({ success: false, message: 'Unauthorized to view this due diligence checklist.' });
+        return;
+      }
+    }
 
     if (!checklist) {
       checklist = await DueDiligenceChecklist.create({
         franchiseListing: franchiseId,
         investor: userId,
+        businessOwner: listing?.ownerUser,
         items: DEFAULT_13_CATEGORIES,
         completionPercentage: 46,
         riskSummary: 'Initial legal review in progress. 6 of 13 categories verified with clean records.',
@@ -140,11 +156,22 @@ export const getDueDiligenceChecklist = async (req: AuthRequest, res: Response):
 export const updateDueDiligenceItem = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { checklistId, itemId } = req.params;
-    const { status, notes } = req.body;
+    const { status, notes, documentRef } = req.body;
+    const userId = req.user?.id || (req.user as any)?._id?.toString();
+    const role = req.user?.role;
 
     const checklist = await DueDiligenceChecklist.findById(checklistId);
     if (!checklist) {
       res.status(404).json({ success: false, message: 'Checklist not found' });
+      return;
+    }
+
+    const isPrivileged = role === 'admin' || role === 'super_admin' || role === 'broker';
+    const isParticipant =
+      checklist.investor?.toString() === userId || checklist.businessOwner?.toString() === userId;
+
+    if (!isPrivileged && !isParticipant) {
+      res.status(403).json({ success: false, message: 'Unauthorized to modify this due diligence checklist.' });
       return;
     }
 
@@ -154,19 +181,53 @@ export const updateDueDiligenceItem = async (req: AuthRequest, res: Response): P
       return;
     }
 
-    if (status) item.status = status;
-    if (notes !== undefined) item.notes = notes;
-    if (status === 'verified') {
-      item.verifiedAt = new Date();
-      item.verifiedBy = req.user?.id as any;
+    const privilegedStatuses = new Set([
+      'APPROVED',
+      'REJECTED',
+      'NEEDS_CLARIFICATION',
+      'UNDER_REVIEW',
+      'verified',
+      'flagged',
+      'in_review',
+      'not_applicable',
+    ]);
+    if (status && !isPrivileged && privilegedStatuses.has(status)) {
+      res.status(403).json({
+        success: false,
+        message: 'Only authorized brokers or admins can approve, reject, or flag diligence items.',
+      });
+      return;
     }
 
-    const verifiedCount = checklist.items.filter((i) => i.status === 'verified').length;
+    const nextDocRef = documentRef !== undefined ? String(documentRef).trim() : String(item.documentRef || '').trim();
+    const hasEvidence =
+      (Array.isArray(item.evidenceDocuments) && item.evidenceDocuments.length > 0) ||
+      nextDocRef.length > 0;
+
+    if ((status === 'verified' || status === 'APPROVED') && !hasEvidence) {
+      res.status(400).json({
+        success: false,
+        message: `Supporting evidence reference is required before approving "${item.title}".`,
+      });
+      return;
+    }
+
+    if (status) item.status = status;
+    if (notes !== undefined) item.notes = notes;
+    if (documentRef !== undefined) item.documentRef = nextDocRef;
+    if (status === 'verified' || status === 'APPROVED') {
+      item.verifiedAt = new Date();
+      item.verifiedBy = userId as any;
+    }
+
+    const verifiedCount = checklist.items.filter(
+      (i) => i.status === 'verified' || i.status === 'APPROVED'
+    ).length;
     checklist.completionPercentage = Math.round((verifiedCount / checklist.items.length) * 100);
 
     if (checklist.completionPercentage === 100) {
       checklist.overallStatus = 'completed';
-    } else if (checklist.items.some((i) => i.status === 'flagged')) {
+    } else if (checklist.items.some((i) => i.status === 'flagged' || i.status === 'REJECTED')) {
       checklist.overallStatus = 'flagged_issues';
     } else {
       checklist.overallStatus = 'in_progress';

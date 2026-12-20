@@ -4,14 +4,15 @@ import { connectDB } from './config/db';
 
 async function startServer() {
   try {
-    // Bind HTTP port immediately so cloud routers (e.g. Render) never time out waiting on DB handshake
-    const server = app.listen(env.PORT, () => {
+    // Bind HTTP port immediately on 0.0.0.0 so cloud routers (e.g. Render) never time out waiting on DB handshake
+    const server = app.listen(env.PORT, '0.0.0.0', () => {
       console.log(`===============================================`);
       console.log(` FranchiseBridge Backend API Server Running    `);
       console.log(` Environment : ${env.NODE_ENV}`);
+      console.log(` Bind Host   : 0.0.0.0`);
       console.log(` Port        : ${env.PORT}`);
-      console.log(` Health URL  : http://localhost:${env.PORT}/health`);
-      console.log(` API Base    : http://localhost:${env.PORT}/api`);
+      console.log(` Health URL  : http://0.0.0.0:${env.PORT}/health`);
+      console.log(` API Base    : http://0.0.0.0:${env.PORT}/api`);
       console.log(`===============================================`);
     });
 

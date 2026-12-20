@@ -49,6 +49,7 @@ export interface IBrokerageDeal extends Document {
   investor: Types.ObjectId;
   applicationRef?: Types.ObjectId;
   relatedLead?: Types.ObjectId;
+  introductionRef?: Types.ObjectId;
   stage: DealStage;
   dealValue: number; // total expected capital investment in INR
   dealValuePaise?: number;
@@ -103,6 +104,10 @@ const brokerageDealSchema = new Schema<IBrokerageDeal>(
     relatedLead: {
       type: Schema.Types.ObjectId,
       ref: 'Lead',
+    },
+    introductionRef: {
+      type: Schema.Types.ObjectId,
+      ref: 'IntroductionRequest',
     },
     stage: {
       type: String,
@@ -245,5 +250,13 @@ brokerageDealSchema.pre('save', function (next) {
 });
 
 brokerageDealSchema.index({ assignedBroker: 1, stage: 1 });
+brokerageDealSchema.index(
+  { introductionRef: 1 },
+  {
+    name: 'uniq_brokerage_deal_introduction',
+    unique: true,
+    partialFilterExpression: { introductionRef: { $type: 'objectId' } },
+  }
+);
 
 export const BrokerageDeal = model<IBrokerageDeal>('BrokerageDeal', brokerageDealSchema);

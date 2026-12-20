@@ -66,9 +66,15 @@ export default function DealRoomAgreementsScreen() {
             if (!id) return;
             try {
               setIsSigning(true);
-              const updated = await DealRoomService.signAgreement(id);
+              const updated = await DealRoomService.signAgreement(
+                id,
+                room?.signatureRequest?.agreementVersion
+              );
               setRoom(updated);
-              Alert.alert('Agreement Signed', 'Your signature has been recorded in the deal room audit log.');
+              Alert.alert(
+                'Confirmation Recorded',
+                'Your internal agreement confirmation has been logged (does not replace certified third-party e-signature).'
+              );
             } catch (err: any) {
               Alert.alert('Signing Failed', err?.message || 'Could not sign agreement');
             } finally {

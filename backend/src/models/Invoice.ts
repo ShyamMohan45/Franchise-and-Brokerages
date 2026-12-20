@@ -1,5 +1,19 @@
 import { Schema, model, Document, Types } from 'mongoose';
 
+export type InvoiceStatus =
+  | 'draft'
+  | 'issued'
+  | 'partially_paid'
+  | 'paid'
+  | 'overdue'
+  | 'cancelled'
+  | 'void'
+  | 'refunded'
+  | 'partially_refunded'
+  | 'credit_note';
+
+export type InvoiceType = 'tax_invoice' | 'receipt' | 'credit_note';
+
 export interface IInvoiceItem {
   description: string;
   quantity: number;
@@ -21,25 +35,52 @@ export interface IBillingDetails {
   gstin?: string;
 }
 
+export interface ISellerDetails {
+  legalName: string;
+  billingAddress: string;
+  state?: string;
+  gstin?: string;
+  taxLabel?: string;
+  complianceNote?: string;
+}
+
 export interface IInvoice extends Document {
-  invoiceNumber: string; // e.g. INV-202611-0001
+  invoiceNumber: string;
+  invoiceType: InvoiceType;
   user: Types.ObjectId;
-  transaction: Types.ObjectId;
+  transaction?: Types.ObjectId;
   subscription?: Types.ObjectId;
   commissionAgreement?: Types.ObjectId;
+  deal?: Types.ObjectId;
   billingDetails: IBillingDetails;
+  sellerDetails?: ISellerDetails;
   items: IInvoiceItem[];
   subtotal: number;
   subtotalPaise: number;
-  gstRate: number; // e.g. 0.18
+  gstRate: number;
   gstAmount: number;
   gstAmountPaise: number;
   totalAmount: number;
   totalAmountPaise: number;
+  amountReceived: number;
+  amountReceivedPaise: number;
+  outstandingBalance: number;
+  outstandingBalancePaise: number;
+  paymentReference?: string;
+  billingMilestoneTitle?: string;
+  storageKey?: string;
+  receiptNumber?: string;
+  receiptStorageKey?: string;
+  parentInvoiceId?: Types.ObjectId;
   currency: string;
-  status: 'draft' | 'issued' | 'paid' | 'void' | 'refunded' | 'partially_refunded';
+  status: InvoiceStatus;
   issuedDate: Date;
+  dueDate?: Date;
   paidDate?: Date;
+  cancelledAt?: Date;
+  cancelReason?: string;
+  dueReminderSentAt?: Date;
+  overdueReminderSentAt?: Date;
   notes?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -72,6 +113,18 @@ const billingDetailsSchema = new Schema<IBillingDetails>(
   { _id: false }
 );
 
+const sellerDetailsSchema = new Schema<ISellerDetails>(
+  {
+    legalName: { type: String, default: 'FranchiseBridge Advisory Desk' },
+    billingAddress: { type: String, default: 'Mumbai, Maharashtra, India' },
+    state: { type: String },
+    gstin: { type: String },
+    taxLabel: { type: String, default: 'GST' },
+    complianceNote: { type: String },
+  },
+  { _id: false }
+);
+
 const invoiceSchema = new Schema<IInvoice>(
   {
     invoiceNumber: {
@@ -79,6 +132,12 @@ const invoiceSchema = new Schema<IInvoice>(
       required: true,
       unique: true,
       trim: true,
+      index: true,
+    },
+    invoiceType: {
+      type: String,
+      enum: ['tax_invoice', 'receipt', 'credit_note'],
+      default: 'tax_invoice',
       index: true,
     },
     user: {
@@ -90,7 +149,7 @@ const invoiceSchema = new Schema<IInvoice>(
     transaction: {
       type: Schema.Types.ObjectId,
       ref: 'PaymentTransaction',
-      required: true,
+      required: false,
       index: true,
     },
     subscription: {
@@ -100,10 +159,19 @@ const invoiceSchema = new Schema<IInvoice>(
     commissionAgreement: {
       type: Schema.Types.ObjectId,
       ref: 'CommissionAgreement',
+      index: true,
+    },
+    deal: {
+      type: Schema.Types.ObjectId,
+      ref: 'BrokerageDeal',
+      index: true,
     },
     billingDetails: {
       type: billingDetailsSchema,
       required: true,
+    },
+    sellerDetails: {
+      type: sellerDetailsSchema,
     },
     items: {
       type: [invoiceItemSchema],
@@ -137,27 +205,93 @@ const invoiceSchema = new Schema<IInvoice>(
       type: Number,
       required: true,
     },
+    amountReceived: {
+      type: Number,
+      default: 0,
+    },
+    amountReceivedPaise: {
+      type: Number,
+      default: 0,
+    },
+    outstandingBalance: {
+      type: Number,
+      default: 0,
+    },
+    outstandingBalancePaise: {
+      type: Number,
+      default: 0,
+    },
+    paymentReference: {
+      type: String,
+      trim: true,
+    },
+    billingMilestoneTitle: {
+      type: String,
+      trim: true,
+    },
+    storageKey: {
+      type: String,
+      trim: true,
+    },
+    receiptNumber: {
+      type: String,
+      trim: true,
+    },
+    receiptStorageKey: {
+      type: String,
+      trim: true,
+    },
+    parentInvoiceId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Invoice',
+    },
     currency: {
       type: String,
       default: 'INR',
     },
     status: {
       type: String,
-      enum: ['draft', 'issued', 'paid', 'void', 'refunded', 'partially_refunded'],
-      default: 'paid',
+      enum: [
+        'draft',
+        'issued',
+        'partially_paid',
+        'paid',
+        'overdue',
+        'cancelled',
+        'void',
+        'refunded',
+        'partially_refunded',
+        'credit_note',
+      ],
+      default: 'issued',
       index: true,
     },
     issuedDate: {
       type: Date,
       default: Date.now,
     },
+    dueDate: {
+      type: Date,
+      index: true,
+    },
     paidDate: {
       type: Date,
-      default: Date.now,
+    },
+    cancelledAt: {
+      type: Date,
+    },
+    cancelReason: {
+      type: String,
+    },
+    dueReminderSentAt: {
+      type: Date,
+    },
+    overdueReminderSentAt: {
+      type: Date,
     },
     notes: {
       type: String,
-      default: 'Computer-generated tax invoice. No signature required under Indian GST IT Act.',
+      default: 'System-generated commercial invoice. Subject to configured tax review before statutory filing.',
     },
   },
   {

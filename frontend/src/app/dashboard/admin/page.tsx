@@ -25,7 +25,8 @@ import {
   MessageSquare,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
-import { api } from "@/lib/api";
+import { api, API_V1_URL } from "@/lib/api";
+import { downloadAuthorizedPdf } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
 
@@ -224,6 +225,76 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const handleRunOverdueCheck = async () => {
+    try {
+      const res = await api.post<any>("/payments/admin/invoices/check-overdue", {});
+      if (res.success) {
+        setFeedback({
+          type: "success",
+          text: `Invoice lifecycle audit complete: ${res.data?.overdueFlagged || 0} flagged overdue, ${res.data?.dueRemindersSent || 0} due reminders dispatched.`,
+        });
+        const revRes = await api.get<any>("/admin/revenue/dashboard");
+        if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to check overdue invoices." });
+    }
+  };
+
+  const handleAdminVerifyOfflinePayment = async (paymentId: string, action: "VERIFY" | "REJECT") => {
+    try {
+      const res = await api.patch<any>(`/commissions/payments/${paymentId}/verify`, {
+        action,
+        notes: action === "VERIFY" ? "Verified by Admin Revenue Desk" : "Rejected by Admin Revenue Desk",
+      });
+      if (res.success) {
+        setFeedback({
+          type: "success",
+          text: action === "VERIFY" ? "Offline UTR payment verified." : "Offline UTR submission rejected.",
+        });
+        const revRes = await api.get<any>("/admin/revenue/dashboard");
+        if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to verify offline payment." });
+    }
+  };
+
+  const handleAdminInvoiceStatus = async (invoiceId: string, status: string) => {
+    try {
+      const res = await api.patch<any>(`/payments/admin/invoices/${invoiceId}/status`, { status });
+      if (res.success) {
+        setFeedback({ type: "success", text: `Invoice status updated to ${status}.` });
+        const revRes = await api.get<any>("/admin/revenue/dashboard");
+        if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to update invoice status." });
+    }
+  };
+
+  const handleDownloadCsvReport = async (endpoint: string, filename: string) => {
+    try {
+      const token = typeof window !== "undefined" ? localStorage.getItem("fb_auth_token") : null;
+      const res = await fetch(`${API_V1_URL}${endpoint}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "CSV export failed." });
+    }
+  };
+
   const handleUpdateEnquiry = async (enquiryId: string, status: string) => {
     try {
       const res = await api.patch<any>(`/admin/enquiries/${enquiryId}`, {
@@ -315,31 +386,39 @@ export default function AdminDashboardPage() {
             <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
               <span className="text-xs font-medium text-slate-400 uppercase">Active Deal Pipeline</span>
               <div className="text-3xl font-extrabold text-navy-900">
-                {formatCurrency(metrics?.pipelineValue || 22500000)}
+                {formatCurrency(metrics?.crmPipeline?.pipelineValue ?? metrics?.pipelineValue ?? 0)}
               </div>
-              <p className="text-[11px] text-slate-500">{metrics?.activeDealsCount || 2} deals currently in negotiation</p>
-            </div>
-
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-medium text-slate-400 uppercase">Projected Commissions</span>
-              <div className="text-3xl font-extrabold text-emerald-600">
-                {formatCurrency(metrics?.projectedCommission || 1125000)}
-              </div>
-              <p className="text-[11px] text-slate-500">Based on default 5% brokerage rate</p>
-            </div>
-
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-medium text-slate-400 uppercase">Total Users</span>
-              <div className="text-3xl font-extrabold text-navy-900">{metrics?.totalUsers || 7}</div>
               <p className="text-[11px] text-slate-500">
-                {metrics?.totalBusinessOwners || 3} Franchisors • {metrics?.totalInvestors || 2} Investors
+                {metrics?.crmPipeline?.activeDealsCount ?? 0} active • {metrics?.crmPipeline?.completedDealsCount ?? 0} closed won
               </p>
             </div>
 
             <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-medium text-slate-400 uppercase">Published Franchises</span>
-              <div className="text-3xl font-extrabold text-navy-900">{metrics?.publishedFranchises || 3}</div>
-              <p className="text-[11px] text-slate-500">{metrics?.totalApplications || 2} investor applications</p>
+              <span className="text-xs font-medium text-slate-400 uppercase">Expected vs Earned Commission</span>
+              <div className="text-3xl font-extrabold text-emerald-600">
+                {formatCurrency(metrics?.crmPipeline?.earnedCommission ?? 0)}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Expected: {formatCurrency(metrics?.crmPipeline?.expectedCommission ?? metrics?.crmPipeline?.projectedCommission ?? 0)} (Default {((settings?.defaultCommissionRate || 0.05) * 100).toFixed(1)}%)
+              </p>
+            </div>
+
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
+              <span className="text-xs font-medium text-slate-400 uppercase">Received vs Outstanding</span>
+              <div className="text-2xl font-extrabold text-blue-700">
+                {formatCurrency(metrics?.crmPipeline?.receivedCommission ?? 0)}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Outstanding: {formatCurrency(metrics?.crmPipeline?.outstandingCommission ?? 0)} • Refunded: {formatCurrency(metrics?.crmPipeline?.refundedAmount ?? 0)}
+              </p>
+            </div>
+
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
+              <span className="text-xs font-medium text-slate-400 uppercase">Platform Network</span>
+              <div className="text-3xl font-extrabold text-navy-900">{metrics?.users?.total ?? 0}</div>
+              <p className="text-[11px] text-slate-500">
+                {metrics?.users?.businessOwners ?? 0} Brands • {metrics?.users?.investors ?? 0} Investors • {metrics?.verificationQueues?.publishedFranchises ?? 0} Listings
+              </p>
             </div>
           </div>
         </div>
@@ -350,59 +429,123 @@ export default function AdminDashboardPage() {
         <div className="space-y-8">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-3">
             <div>
-              <h3 className="text-lg font-bold text-navy-900">
-                Monetization & Revenue Desk (Razorpay Gateway & Ledger)
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="text-lg font-bold text-navy-900">
+                  Monetization &amp; Revenue Desk (Razorpay Gateway &amp; Ledger)
+                </h3>
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  Mode: {(revenueMetrics?.razorpayMode || "test").toUpperCase()}
+                </span>
+              </div>
               <p className="text-xs text-slate-500">
-                Segregated revenue tracking: actual captured payments, subscriptions, brokerage success fees, pending receivables, failed payments, and refunds.
+                Segregated online Razorpay &amp; offline UTR collections, commissions, invoices, credit notes, and webhook audit events.
               </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRunOverdueCheck}
+                className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold"
+              >
+                Check Overdue Invoices
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadCsvReport("/reports/commissions/csv", "franchisebridge-commissions.csv")}
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold"
+              >
+                Commissions CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadCsvReport("/reports/revenue/csv", "franchisebridge-revenue.csv")}
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold"
+              >
+                Revenue CSV
+              </button>
             </div>
           </div>
 
           {/* Revenue Breakdown Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-bold text-slate-400 uppercase">Actual Captured Revenue</span>
-              <div className="text-3xl font-black text-emerald-600">
-                {formatCurrency(revenueMetrics?.capturedRevenueINR || 0)}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1.5">
+              <span className="text-xs font-bold text-slate-400 uppercase">Online Gateway Collections</span>
+              <div className="text-2xl font-black text-emerald-600">
+                {formatCurrency(revenueMetrics?.onlineCollectionINR ?? revenueMetrics?.capturedRevenueINR ?? 0)}
               </div>
               <p className="text-[11px] text-slate-500">
-                Verified digital payouts & settlements
+                Offline UTR Verified: {formatCurrency(revenueMetrics?.offlineCollectionINR || 0)}
               </p>
             </div>
 
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-bold text-slate-400 uppercase">Subscription MRR</span>
-              <div className="text-3xl font-black text-blue-600">
-                {formatCurrency(revenueMetrics?.subscriptionRevenueINR || 0)}
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1.5">
+              <span className="text-xs font-bold text-slate-400 uppercase">Subscription &amp; Featured</span>
+              <div className="text-2xl font-black text-blue-600">
+                {formatCurrency((revenueMetrics?.subscriptionRevenueINR || 0) + (revenueMetrics?.featuredListingRevenueINR || 0))}
               </div>
               <p className="text-[11px] text-slate-500">
-                {revenueMetrics?.activeSubscriptionsCount || 0} active franchisor & investor tiers
+                {revenueMetrics?.activeSubscriptionsCount || 0} active subs &bull; {revenueMetrics?.activeFeaturedListingsCount || 0} boosted
               </p>
             </div>
 
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-bold text-slate-400 uppercase">Brokerage Success Fees</span>
-              <div className="text-3xl font-black text-indigo-600">
-                {formatCurrency(revenueMetrics?.brokerageRevenueINR || 0)}
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1.5">
+              <span className="text-xs font-bold text-slate-400 uppercase">Earned vs Outstanding Fee</span>
+              <div className="text-2xl font-black text-indigo-600">
+                {formatCurrency(revenueMetrics?.earnedCommissionINR ?? revenueMetrics?.brokerageRevenueINR ?? 0)}
               </div>
               <p className="text-[11px] text-slate-500">
-                Projected: {formatCurrency(revenueMetrics?.projectedCommissionsINR || 0)}
+                Outstanding: <strong className="text-amber-600">{formatCurrency(revenueMetrics?.outstandingCommissionINR || 0)}</strong>
               </p>
             </div>
 
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-bold text-slate-400 uppercase">Pending & Refunds</span>
-              <div className="text-2xl font-black text-slate-700">
-                <span className="text-amber-600">{formatCurrency(revenueMetrics?.pendingRevenueINR || 0)}</span>
-                <span className="text-xs font-normal text-slate-400 mx-1">/</span>
-                <span className="text-rose-600 text-lg">-{formatCurrency(revenueMetrics?.refundedRevenueINR || 0)}</span>
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1.5">
+              <span className="text-xs font-bold text-slate-400 uppercase">Risk &amp; Verification Queue</span>
+              <div className="text-lg font-black text-slate-800">
+                <span className="text-amber-600">{revenueMetrics?.pendingVerificationCount || 0} UTR</span>
+                <span className="text-slate-300 mx-1">/</span>
+                <span className="text-rose-600">{revenueMetrics?.overdueInvoicesCount || 0} Overdue</span>
               </div>
               <p className="text-[11px] text-slate-500">
-                Pending receivables • Total refunds processed
+                Failed Tx: {revenueMetrics?.failedPaymentsCount || 0} &bull; Refunded: {formatCurrency(revenueMetrics?.refundedRevenueINR || 0)}
               </p>
             </div>
           </div>
+
+          {/* Pending Offline UTR Verification Desk */}
+          {Array.isArray(revenueMetrics?.pendingOfflinePayments) && revenueMetrics.pendingOfflinePayments.length > 0 && (
+            <div className="bg-amber-50/40 rounded-2xl border border-amber-200 p-5 space-y-3">
+              <h4 className="text-sm font-bold text-amber-900">Pending Offline / UTR Commission Verifications</h4>
+              <div className="divide-y divide-amber-200/60 bg-white rounded-xl border border-amber-200 overflow-hidden">
+                {revenueMetrics.pendingOfflinePayments.map((cp: any) => (
+                  <div key={cp._id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs">
+                    <div>
+                      <span className="font-mono font-bold text-slate-900">{cp.paymentReference}</span>
+                      <span className="text-slate-500 ml-2">
+                        {cp.agreement?.agreementNumber || "Commission"} &bull; {cp.paymentMethod}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-slate-900">{formatCurrency(cp.amount || 0)}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleAdminVerifyOfflinePayment(cp._id, "VERIFY")}
+                        className="px-2.5 py-1 rounded bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-500"
+                      >
+                        Verify Receipt
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAdminVerifyOfflinePayment(cp._id, "REJECT")}
+                        className="px-2.5 py-1 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Payment Transactions Registry */}
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm space-y-4 p-6">
@@ -457,7 +600,21 @@ export default function AdminDashboardPage() {
                         <td className="px-4 py-3 text-slate-500">
                           {formatDate(tx.createdAt)}
                         </td>
-                        <td className="px-4 py-3 text-right">
+                        <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                          {["captured", "partially_refunded", "refunded"].includes(tx.status) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadAuthorizedPdf(
+                                  `/payments/transactions/${tx._id}/receipt/pdf`,
+                                  `${tx.receiptNumber || tx.transactionReference}-receipt.pdf`
+                                ).catch((e) => setFeedback({ type: "error", text: e.message }))
+                              }
+                              className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                            >
+                              Receipt PDF
+                            </button>
+                          )}
                           {tx.status === "captured" && (
                             <button
                               onClick={() => handleAdminRefund(tx._id)}
@@ -476,6 +633,105 @@ export default function AdminDashboardPage() {
                 </table>
               </div>
             )}
+          </div>
+
+          {/* Invoices Management & Webhook Audit Log */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-3">
+              <div>
+                <h4 className="text-sm font-bold text-navy-900">Recent Platform Invoices &amp; Credit Notes</h4>
+                <p className="text-xs text-slate-500">Download official PDFs or update invoice lifecycle statuses</p>
+              </div>
+              {(!revenueMetrics?.recentInvoices || revenueMetrics.recentInvoices.length === 0) ? (
+                <p className="text-xs text-slate-400 py-6 text-center">No invoices recorded yet.</p>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto">
+                  {revenueMetrics.recentInvoices.map((inv: any) => (
+                    <div key={inv._id} className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-slate-100 bg-slate-50 text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-navy-900">{inv.invoiceNumber}</span>
+                        <span className="ml-2 text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-100 text-blue-700">
+                          {inv.status}
+                        </span>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          Total: {formatCurrency(inv.totalAmount || 0)} &bull; Due: {formatCurrency(inv.outstandingBalance || 0)}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {inv.status === "draft" && (
+                          <button
+                            type="button"
+                            onClick={() => handleAdminInvoiceStatus(inv._id, "issued")}
+                            className="px-2 py-1 rounded bg-blue-600 text-white text-[10px] font-bold"
+                          >
+                            Issue
+                          </button>
+                        )}
+                        {!["paid", "cancelled", "void", "credit_note"].includes(inv.status) && (
+                          <button
+                            type="button"
+                            onClick={() => handleAdminInvoiceStatus(inv._id, "cancelled")}
+                            className="px-2 py-1 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadAuthorizedPdf(
+                              `/payments/invoices/${inv._id}/pdf`,
+                              `${inv.invoiceNumber}.pdf`
+                            ).catch((e) => setFeedback({ type: "error", text: e.message }))
+                          }
+                          className="px-2 py-1 rounded bg-white border border-slate-200 text-[10px] font-bold"
+                        >
+                          PDF
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-sm font-bold text-navy-900">Razorpay Webhook Event Audit</h4>
+                  <p className="text-xs text-slate-500">
+                    Processed: {revenueMetrics?.webhooksProcessedCount || 0} &bull; Failed: {revenueMetrics?.webhooksFailedCount || 0}
+                  </p>
+                </div>
+              </div>
+              {(!revenueMetrics?.recentWebhooks || revenueMetrics.recentWebhooks.length === 0) ? (
+                <p className="text-xs text-slate-400 py-6 text-center">No Razorpay webhook events logged yet.</p>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto">
+                  {revenueMetrics.recentWebhooks.map((wh: any) => (
+                    <div key={wh._id} className="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-100 bg-slate-50 text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-slate-800">{wh.eventType}</span>
+                        <div className="text-[10px] text-slate-500 font-mono">
+                          {wh.eventId} {wh.gatewayOrderId ? `• ${wh.gatewayOrderId}` : ""}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                          wh.processingStatus === "processed"
+                            ? "bg-emerald-100 text-emerald-700"
+                            : wh.processingStatus === "failed"
+                            ? "bg-rose-100 text-rose-700"
+                            : "bg-amber-100 text-amber-700"
+                        }`}
+                      >
+                        {wh.processingStatus}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

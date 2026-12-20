@@ -29,7 +29,16 @@ export type NotificationType =
   | 'due_diligence_update'
   | 'commission_due'
   | 'commission_payment_received'
-  | 'task_reminder';
+  | 'task_reminder'
+  // Phase C payment & invoicing events
+  | 'invoice_issued'
+  | 'payment_successful'
+  | 'payment_failed'
+  | 'payment_pending'
+  | 'payment_verified'
+  | 'refund_processed'
+  | 'payment_due_upcoming'
+  | 'payment_overdue';
 
 export interface INotification extends Document {
   recipient: Types.ObjectId;
@@ -83,6 +92,14 @@ const notificationSchema = new Schema<INotification>(
         'commission_due',
         'commission_payment_received',
         'task_reminder',
+        'invoice_issued',
+        'payment_successful',
+        'payment_failed',
+        'payment_pending',
+        'payment_verified',
+        'refund_processed',
+        'payment_due_upcoming',
+        'payment_overdue',
       ],
       default: 'system',
       required: true,

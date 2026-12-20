@@ -43,7 +43,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
 import { api, resolveAssetUrl } from "@/lib/api";
-import { executeRazorpayCheckout } from "@/lib/razorpay";
+import { executeRazorpayCheckout, downloadAuthorizedPdf } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
 
@@ -70,6 +70,9 @@ export default function BusinessDashboardPage() {
   const [subscription, setSubscription] = useState<any | null>(null);
   const [availablePlans, setAvailablePlans] = useState<any[]>([]);
   const [featuredPackages, setFeaturedPackages] = useState<any[]>([]);
+  const [commissionPayables, setCommissionPayables] = useState<any[]>([]);
+  const [billingInvoices, setBillingInvoices] = useState<any[]>([]);
+  const [commissionPayAmount, setCommissionPayAmount] = useState<Record<string, string>>({});
   const [isCheckoutLoading, setIsCheckoutLoading] = useState(false);
 
   // Investor Matching State (Milestone 1)
@@ -195,7 +198,7 @@ export default function BusinessDashboardPage() {
     async function loadDashboardData() {
       try {
         setLoading(true);
-        const [bizRes, oppRes, appRes, sopRes, legalRes, meetRes, outletRes, planRes, introRes, subRes, plansRes] = await Promise.all([
+        const [bizRes, oppRes, appRes, sopRes, legalRes, meetRes, outletRes, planRes, introRes, subRes, plansRes, payRes, invRes] = await Promise.all([
           api.get<{ business: any; assessment: any; profileCompletion?: number }>("/businesses/my"),
           api.get<any[]>("/franchises/my"),
           api.get<any[]>("/applications/business"),
@@ -207,9 +210,13 @@ export default function BusinessDashboardPage() {
           api.get<any[]>("/introductions/my"),
           api.get<any>("/subscriptions/current"),
           api.get<any>("/subscriptions/plans"),
+          api.get<any>("/payments/commission-payables").catch(() => ({ success: false, data: null })),
+          api.get<any[]>("/payments/invoices").catch(() => ({ success: false, data: [] })),
         ]);
 
         if (subRes.success && subRes.data) setSubscription(subRes.data);
+        if (payRes?.success && payRes.data?.agreements) setCommissionPayables(payRes.data.agreements);
+        if (invRes?.success && Array.isArray(invRes.data)) setBillingInvoices(invRes.data);
         if (plansRes.success && plansRes.data) {
           setAvailablePlans(plansRes.data.plans || []);
           setFeaturedPackages(plansRes.data.featuredPackages || []);
@@ -2372,6 +2379,146 @@ export default function BusinessDashboardPage() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+          {/* Brokerage Commission Payables & Invoices */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-4">
+              <div>
+                <h4 className="text-base font-bold text-navy-900">Brokerage Commission Payables &amp; Invoices</h4>
+                <p className="text-xs text-slate-500">
+                  Review brokerage fee agreements, pay balances via Razorpay, and download official PDF invoices.
+                </p>
+              </div>
+              <Link href="/payments" className="text-xs font-bold text-blue-600 hover:underline">
+                Open Full Billing Center &rarr;
+              </Link>
+            </div>
+
+            {commissionPayables.length === 0 ? (
+              <p className="text-xs text-slate-400 italic">No active commission payables for your brand account.</p>
+            ) : (
+              <div className="space-y-4">
+                {commissionPayables.map((ag: any) => {
+                  const remaining = Number(ag.pendingCommission || 0);
+                  return (
+                    <div
+                      key={ag._id}
+                      className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-blue-700">{ag.agreementNumber}</span>
+                          <StatusBadge status={ag.status} />
+                        </div>
+                        <div className="text-sm font-bold text-navy-900">
+                          {ag.deal?.dealTitle || "Franchise Brokerage Deal"}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          Earned: <strong className="text-slate-700">{formatCurrency(ag.earnedCommission || 0)}</strong> &bull;{" "}
+                          Paid: <strong className="text-emerald-700">{formatCurrency(ag.receivedRevenue || 0)}</strong> &bull;{" "}
+                          Outstanding: <strong className="text-amber-700">{formatCurrency(remaining)}</strong>
+                        </div>
+                      </div>
+                      {remaining > 0 && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="number"
+                            min={1}
+                            max={remaining}
+                            placeholder={`Amount (max ₹${remaining.toLocaleString("en-IN")})`}
+                            value={commissionPayAmount[ag._id] ?? ""}
+                            onChange={(e) =>
+                              setCommissionPayAmount((prev) => ({ ...prev, [ag._id]: e.target.value }))
+                            }
+                            className="w-48 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={isCheckoutLoading}
+                            onClick={async () => {
+                              const custom = Number(commissionPayAmount[ag._id] || remaining);
+                              if (!custom || custom <= 0 || custom > remaining) {
+                                showFeedback("error", "Enter a valid positive INR amount within the remaining balance.");
+                                return;
+                              }
+                              try {
+                                setIsCheckoutLoading(true);
+                                const res = await executeRazorpayCheckout({
+                                  purpose: "commission",
+                                  entityType: "CommissionAgreement",
+                                  entityId: ag._id,
+                                  customAmountINR: custom,
+                                  title: `FranchiseBridge Commission (${ag.agreementNumber})`,
+                                  description: `Brokerage settlement for ${ag.agreementNumber}`,
+                                  prefill: {
+                                    name: user?.fullName || businessData?.brandName || "",
+                                    email: user?.email || "",
+                                    contact: user?.phone || "",
+                                  },
+                                });
+                                if (res.success) {
+                                  showFeedback("success", `Commission payment of ${formatCurrency(custom)} verified!`);
+                                  setCommissionPayAmount((prev) => ({ ...prev, [ag._id]: "" }));
+                                  const [payRes, invRes] = await Promise.all([
+                                    api.get<any>("/payments/commission-payables"),
+                                    api.get<any[]>("/payments/invoices"),
+                                  ]);
+                                  if (payRes.success && payRes.data?.agreements) setCommissionPayables(payRes.data.agreements);
+                                  if (invRes.success && Array.isArray(invRes.data)) setBillingInvoices(invRes.data);
+                                } else if (res.cancelled) {
+                                  showFeedback("error", "Commission checkout cancelled.");
+                                }
+                              } catch (err: any) {
+                                showFeedback("error", err?.message || "Failed to process commission payment.");
+                              } finally {
+                                setIsCheckoutLoading(false);
+                              }
+                            }}
+                            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs"
+                          >
+                            Pay Commission
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {billingInvoices.length > 0 && (
+              <div className="pt-2 space-y-2">
+                <h5 className="text-xs font-bold uppercase tracking-wider text-slate-500">Recent Invoices &amp; Credit Notes</h5>
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
+                  {billingInvoices.slice(0, 6).map((inv: any) => (
+                    <div key={inv._id} className="flex flex-wrap items-center justify-between gap-3 p-3 bg-white text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-navy-900">{inv.invoiceNumber}</span>
+                        <span className="text-slate-500 ml-2">{inv.billingMilestoneTitle || "Platform Invoice"}</span>
+                        <span className="ml-2 text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                          {inv.status}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold">{formatCurrency(inv.totalAmount || 0)}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadAuthorizedPdf(
+                              `/payments/invoices/${inv._id}/pdf`,
+                              `${inv.invoiceNumber}.pdf`
+                            ).catch((e) => showFeedback("error", e.message))
+                          }
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 font-bold hover:bg-slate-50"
+                        >
+                          Download PDF
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

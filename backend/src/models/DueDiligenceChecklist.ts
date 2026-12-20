@@ -27,6 +27,7 @@ export interface IDueDiligenceCategoryItem {
   reviewedAt?: Date;
   verifiedAt?: Date;
   verifiedBy?: Types.ObjectId;
+  isMandatory?: boolean;
   documentRef?: string;
   evidenceDocuments?: Types.ObjectId[];
   clarificationRequest?: string;
@@ -82,6 +83,7 @@ const itemSchema = new Schema<IDueDiligenceCategoryItem>(
     reviewedAt: { type: Date },
     verifiedAt: { type: Date },
     verifiedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    isMandatory: { type: Boolean, default: true },
     documentRef: { type: String, default: '' },
     evidenceDocuments: [{ type: Schema.Types.ObjectId, ref: 'DealDocument' }],
     clarificationRequest: { type: String, default: '' },

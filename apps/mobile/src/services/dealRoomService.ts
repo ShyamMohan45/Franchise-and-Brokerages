@@ -260,12 +260,13 @@ export class DealRoomService {
   }
 
   /**
-   * 13. Sign Deal Room agreement
+   * 13. Confirm Deal Room agreement (internal commercial acknowledgment)
    */
-  public static async signAgreement(id: string): Promise<DealRoom> {
-    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/sign`, {});
+  public static async signAgreement(id: string, agreementVersion?: number): Promise<DealRoom> {
+    const payload = agreementVersion !== undefined ? { agreementVersion } : {};
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/sign`, payload);
     if (!response.data) {
-      throw new Error(response.message || 'Failed to sign agreement');
+      throw new Error(response.message || 'Failed to confirm agreement');
     }
     return response.data;
   }

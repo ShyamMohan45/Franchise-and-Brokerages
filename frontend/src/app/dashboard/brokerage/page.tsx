@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
 import { api, API_V1_URL } from "@/lib/api";
+import { executeRazorpayCheckout, downloadAuthorizedPdf } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
 
@@ -69,11 +70,47 @@ export default function BrokerageDashboardPage() {
   const [tasks, setTasks] = useState<any[]>([]);
   const [meetings, setMeetings] = useState<any[]>([]);
   const [agreements, setAgreements] = useState<any[]>([]);
+  const [commissionConfig, setCommissionConfig] = useState<any>({
+    defaultCommissionRatePercent: 5,
+    defaultGstRatePercent: 18,
+    currency: "INR",
+  });
   const [reminders, setReminders] = useState<any>(null);
   const [notifPreferences, setNotifPreferences] = useState<any>(null);
   const [analyticsOverview, setAnalyticsOverview] = useState<any>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [statementModal, setStatementModal] = useState<any | null>(null);
+  const [agreementDetailModal, setAgreementDetailModal] = useState<any | null>(null);
+  const [agreementInvoices, setAgreementInvoices] = useState<any[]>([]);
+  const [issueInvoiceModalAgreement, setIssueInvoiceModalAgreement] = useState<any | null>(null);
+  const [issueInvoiceForm, setIssueInvoiceForm] = useState({
+    milestoneTitle: "Brokerage Success Fee Milestone",
+    amountINR: 0,
+    dueDate: "",
+    status: "issued" as "draft" | "issued",
+    notes: "",
+  });
+  const [onlinePayModalAgreement, setOnlinePayModalAgreement] = useState<any | null>(null);
+  const [onlinePayAmount, setOnlinePayAmount] = useState<string>("");
+  const [refundModalPayment, setRefundModalPayment] = useState<any | null>(null);
+  const [refundForm, setRefundForm] = useState({
+    amount: 0,
+    type: "refund" as "refund" | "reversal",
+    reason: "",
+  });
+  const [createAgreementOpen, setCreateAgreementOpen] = useState(false);
+  const [agreementForm, setAgreementForm] = useState({
+    dealId: "",
+    payer: "brand" as "brand" | "investor" | "split",
+    commissionType: "percentage" as "percentage" | "fixed",
+    commissionRate: 5,
+    fixedAmount: 100000,
+    calculationBasis: "deal_value" as "deal_value" | "franchise_fee" | "fixed",
+    dueDate: "",
+    termsAndConditions: "",
+    notes: "",
+    submitForApproval: true,
+  });
   const [paymentModalAgreement, setPaymentModalAgreement] = useState<any | null>(null);
   const [paymentForm, setPaymentForm] = useState({
     amount: 100000,
@@ -145,6 +182,7 @@ export default function BrokerageDashboardPage() {
         meetingsRes,
         enqRes,
         commsRes,
+        commConfigRes,
         remRes,
         prefRes,
         analyticsRes,
@@ -156,6 +194,7 @@ export default function BrokerageDashboardPage() {
         api.get<any>("/crm/meetings"),
         api.get<any>("/applications/broker"),
         api.get<any>("/commissions/agreements").catch(() => ({ success: false, data: [] })),
+        api.get<any>("/commissions/config").catch(() => ({ success: false, data: null })),
         api.get<any>("/notifications/reminders").catch(() => ({ success: false, data: null })),
         api.get<any>("/notifications/preferences").catch(() => ({ success: false, data: null })),
         api.get<any>("/analytics/dashboard").catch(() => ({ success: false, data: null })),
@@ -179,6 +218,13 @@ export default function BrokerageDashboardPage() {
       }
       if (commsRes.success && commsRes.data) {
         setAgreements(Array.isArray(commsRes.data) ? commsRes.data : commsRes.data.data || []);
+      }
+      if (commConfigRes.success && commConfigRes.data) {
+        setCommissionConfig(commConfigRes.data);
+        setAgreementForm((prev) => ({
+          ...prev,
+          commissionRate: commConfigRes.data.defaultCommissionRatePercent ?? prev.commissionRate,
+        }));
       }
       if (remRes.success && remRes.data) {
         setReminders(remRes.data);
@@ -237,12 +283,140 @@ export default function BrokerageDashboardPage() {
         notes: paymentForm.notes,
       });
       if (res.success) {
-        showFeedback("success", `Payment ₹${paymentForm.amount} recorded successfully!`);
+        showFeedback("success", "Payment submitted for financial verification!");
         setPaymentModalAgreement(null);
         await loadData();
       }
     } catch (err: any) {
-      showFeedback("error", err.message || "Failed to record payment");
+      showFeedback("error", err.message || "Failed to submit payment");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleOpenCreateAgreement = () => {
+    const activeAgreementDealIds = new Set(
+      agreements
+        .filter((a) => !["CANCELLED", "TERMINATED"].includes(a.status))
+        .map((a) => (typeof a.deal === "string" ? a.deal : a.deal?._id))
+    );
+    const eligibleDeal = pipelineDeals.find(
+      (d) => !activeAgreementDealIds.has(d._id) && !["CLOSED_LOST", "lost_cancelled"].includes(d.stage)
+    );
+    setAgreementForm({
+      dealId: eligibleDeal?._id || "",
+      payer: "brand",
+      commissionType: "percentage",
+      commissionRate: commissionConfig?.defaultCommissionRatePercent || 5,
+      fixedAmount: 100000,
+      calculationBasis: "deal_value",
+      dueDate: "",
+      termsAndConditions: "",
+      notes: "",
+      submitForApproval: true,
+    });
+    setCreateAgreementOpen(true);
+  };
+
+  const handleCreateAgreement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setIsUpdating(true);
+      const payload: any = {
+        dealId: agreementForm.dealId,
+        payer: agreementForm.payer,
+        commissionType: agreementForm.commissionType,
+        calculationBasis:
+          agreementForm.commissionType === "fixed" ? "fixed" : agreementForm.calculationBasis,
+        submitForApproval: agreementForm.submitForApproval,
+        termsAndConditions: agreementForm.termsAndConditions || undefined,
+        notes: agreementForm.notes || undefined,
+        dueDate: agreementForm.dueDate || undefined,
+      };
+      if (agreementForm.commissionType === "percentage") {
+        payload.commissionRate = Number(agreementForm.commissionRate);
+      } else {
+        payload.fixedAmount = Number(agreementForm.fixedAmount);
+      }
+      const res = await api.post<any>("/commissions/agreements", payload);
+      if (res.success) {
+        showFeedback("success", res.message || "Commission agreement created.");
+        setCreateAgreementOpen(false);
+        await loadData();
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to create commission agreement");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleUpdateAgreementStatus = async (agreementId: string, status: string, notes?: string) => {
+    try {
+      setIsUpdating(true);
+      const res = await api.patch<any>(`/commissions/agreements/${agreementId}/status`, {
+        status,
+        notes,
+      });
+      if (res.success) {
+        showFeedback("success", res.message || `Agreement status updated to ${status}`);
+        await loadData();
+        if (agreementDetailModal?._id === agreementId) {
+          await handleViewStatement(agreementId);
+        }
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to update agreement status");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleVerifyPayment = async (paymentId: string, action: "VERIFY" | "REJECT", agreementId: string) => {
+    try {
+      setIsUpdating(true);
+      const res = await api.patch<any>(`/commissions/payments/${paymentId}/verify`, {
+        action,
+        notes:
+          action === "VERIFY"
+            ? "Verified against bank reconciliation ledger"
+            : "Rejected during reconciliation",
+        rejectionReason: action === "REJECT" ? "Reference not found in bank statement" : undefined,
+      });
+      if (res.success) {
+        showFeedback("success", res.message || `Payment ${action.toLowerCase()}ed.`);
+        await loadData();
+        await handleViewStatement(agreementId);
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to verify payment");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleRefundPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refundModalPayment) return;
+    try {
+      setIsUpdating(true);
+      const res = await api.post<any>(`/commissions/payments/${refundModalPayment._id}/refund`, {
+        amount: Number(refundForm.amount),
+        type: refundForm.type,
+        reason: refundForm.reason,
+      });
+      if (res.success) {
+        showFeedback("success", res.message || "Refund/reversal recorded.");
+        const agId =
+          typeof refundModalPayment.agreement === "string"
+            ? refundModalPayment.agreement
+            : agreementDetailModal?._id;
+        setRefundModalPayment(null);
+        await loadData();
+        if (agId) await handleViewStatement(agId);
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to process refund/reversal");
     } finally {
       setIsUpdating(false);
     }
@@ -251,12 +425,100 @@ export default function BrokerageDashboardPage() {
   const handleViewStatement = async (agreementId: string) => {
     try {
       setIsUpdating(true);
-      const res = await api.get<any>(`/commissions/agreements/${agreementId}/statement`);
-      if (res.success && res.data) {
-        setStatementModal(res.data);
+      const [stmtRes, detailRes, invRes] = await Promise.all([
+        api.get<any>(`/commissions/agreements/${agreementId}/statement`),
+        api.get<any>(`/commissions/agreements/${agreementId}`),
+        api.get<any>("/payments/invoices").catch(() => ({ success: false, data: [] })),
+      ]);
+      if (stmtRes.success && stmtRes.data) {
+        setStatementModal(stmtRes.data);
+      }
+      if (detailRes.success && detailRes.data) {
+        setAgreementDetailModal(detailRes.data);
+      }
+      if (invRes?.success && Array.isArray(invRes.data)) {
+        setAgreementInvoices(
+          invRes.data.filter(
+            (i: any) =>
+              i.commissionAgreement === agreementId ||
+              i.commissionAgreement?._id === agreementId
+          )
+        );
+      } else {
+        setAgreementInvoices([]);
       }
     } catch (err: any) {
       showFeedback("error", err.message || "Failed to load commission statement");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleIssueAgreementInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!issueInvoiceModalAgreement) return;
+    try {
+      setIsUpdating(true);
+      const res = await api.post<any>(
+        `/payments/commissions/agreements/${issueInvoiceModalAgreement._id}/invoices`,
+        {
+          milestoneTitle: issueInvoiceForm.milestoneTitle,
+          amountINR: Number(issueInvoiceForm.amountINR),
+          dueDate: issueInvoiceForm.dueDate || undefined,
+          status: issueInvoiceForm.status,
+          notes: issueInvoiceForm.notes || undefined,
+        }
+      );
+      if (res.success) {
+        showFeedback("success", res.message || "Invoice issued successfully.");
+        const agId = issueInvoiceModalAgreement._id;
+        setIssueInvoiceModalAgreement(null);
+        await loadData();
+        if (statementModal) await handleViewStatement(agId);
+      } else {
+        showFeedback("error", res.message || "Failed to issue invoice");
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to issue invoice");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleOnlineCommissionCheckout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onlinePayModalAgreement) return;
+    const amt = Number(onlinePayAmount || onlinePayModalAgreement.pendingCommission || 0);
+    if (!amt || amt <= 0) {
+      showFeedback("error", "Enter a positive INR amount to pay online.");
+      return;
+    }
+    try {
+      setIsUpdating(true);
+      const result = await executeRazorpayCheckout({
+        purpose: "commission",
+        entityType: "CommissionAgreement",
+        entityId: onlinePayModalAgreement._id,
+        customAmountINR: amt,
+        title: `FranchiseBridge Commission (${onlinePayModalAgreement.agreementNumber})`,
+        description: `Brokerage settlement (${onlinePayModalAgreement.deal?.dealTitle || onlinePayModalAgreement.agreementNumber})`,
+        prefill: {
+          name: user?.fullName || "",
+          email: user?.email || "",
+          contact: user?.phone || "",
+        },
+      });
+      if (result.success) {
+        showFeedback("success", `Online payment of ${formatCurrency(amt)} verified via Razorpay.`);
+        const agId = onlinePayModalAgreement._id;
+        setOnlinePayModalAgreement(null);
+        await loadData();
+        if (statementModal) await handleViewStatement(agId);
+      } else if (result.cancelled) {
+        showFeedback("error", "Online commission checkout was cancelled.");
+      }
+    } catch (err: any) {
+      showFeedback("error", err?.message || "Online commission payment failed.");
     } finally {
       setIsUpdating(false);
     }
@@ -377,8 +639,6 @@ export default function BrokerageDashboardPage() {
       const res = await api.patch<any>(`/crm/deals/${stageModalDeal._id}/stage`, {
         stage: targetStage,
         stageChangeNote: stageChangeNote,
-        actualCommissionEarned: targetStage === "CLOSED_WON" ? Math.round(stageModalDeal.dealValue * 0.05) : undefined,
-        paymentStatus: targetStage === "CLOSED_WON" ? "paid" : undefined,
       });
       if (res.success) {
         showFeedback("success", `Deal moved to stage: ${targetStage}`);
@@ -1069,18 +1329,22 @@ export default function BrokerageDashboardPage() {
                   <span className="text-[10px] text-blue-600 font-semibold">Pipeline Gross Value</span>
                 </div>
                 <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-1">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Expected Commission</span>
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Expected vs Earned</span>
                   <div className="text-2xl font-black text-amber-600">
-                    {formatCurrency(analyticsOverview?.summary?.expectedCommission || 0)}
+                    {formatCurrency(analyticsOverview?.summary?.earnedCommission || 0)}
                   </div>
-                  <span className="text-[10px] text-amber-600 font-semibold">Contracted Fee</span>
+                  <span className="text-[10px] text-amber-700 font-semibold">
+                    Expected: {formatCurrency(analyticsOverview?.summary?.expectedCommission || 0)}
+                  </span>
                 </div>
                 <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-1">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Verified Revenue</span>
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Net Verified Revenue</span>
                   <div className="text-2xl font-black text-emerald-600">
                     {formatCurrency(analyticsOverview?.summary?.receivedRevenue || 0)}
                   </div>
-                  <span className="text-[10px] text-emerald-600 font-semibold">Realized Bank Inflows</span>
+                  <span className="text-[10px] text-emerald-600 font-semibold">
+                    Outstanding: {formatCurrency(analyticsOverview?.summary?.outstandingCommission || 0)}
+                  </span>
                 </div>
               </div>
 
@@ -1207,17 +1471,59 @@ export default function BrokerageDashboardPage() {
           <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm animate-fade-in">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
               <div>
-                <h3 className="text-xl font-extrabold text-navy-900">Commission Agreements & Verified Revenue</h3>
+                <h3 className="text-xl font-extrabold text-navy-900">Commission Agreements & Financial Ledger</h3>
                 <p className="text-xs text-slate-500">
-                  Track contracted percentage and fixed fees, milestone triggers, and verified INR payment settlements.
+                  Manage commission contracts, approval workflows, verified bank remittances, refunds, and financial statements.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-slate-500">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-xs text-slate-500 font-medium">
                   {agreements.length} Total Agreement{agreements.length === 1 ? "" : "s"}
                 </span>
+                {(user?.role === "broker" || user?.role === "admin" || user?.role === "super_admin") && (
+                  <button
+                    onClick={handleOpenCreateAgreement}
+                    className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-sm transition-all flex items-center gap-1.5"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Create Commission Agreement
+                  </button>
+                )}
               </div>
             </div>
+
+            {/* Segregated Financial Summary Cards */}
+            {(() => {
+              const activeList = agreements.filter((a) => !["CANCELLED", "TERMINATED"].includes(a.status));
+              const totalExpected = activeList.reduce((s, a) => s + (a.expectedCommission || 0), 0);
+              const totalEarned = activeList.reduce((s, a) => s + (a.earnedCommission || 0), 0);
+              const totalReceived = activeList.reduce((s, a) => s + (a.receivedRevenue || 0), 0);
+              const totalRefunded = activeList.reduce((s, a) => s + (a.refundedAmount || 0), 0);
+              const totalOutstanding = activeList.reduce((s, a) => s + (a.pendingCommission || 0), 0);
+              return (
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Expected Fee</span>
+                    <div className="text-base font-extrabold text-navy-900 mt-0.5">{formatCurrency(totalExpected)}</div>
+                  </div>
+                  <div className="bg-indigo-50/70 p-3.5 rounded-2xl border border-indigo-200">
+                    <span className="text-[10px] font-bold text-indigo-600 uppercase block">Earned Eligible</span>
+                    <div className="text-base font-extrabold text-indigo-800 mt-0.5">{formatCurrency(totalEarned)}</div>
+                  </div>
+                  <div className="bg-emerald-50/70 p-3.5 rounded-2xl border border-emerald-200">
+                    <span className="text-[10px] font-bold text-emerald-600 uppercase block">Net Received</span>
+                    <div className="text-base font-extrabold text-emerald-800 mt-0.5">{formatCurrency(totalReceived)}</div>
+                  </div>
+                  <div className="bg-amber-50/70 p-3.5 rounded-2xl border border-amber-200">
+                    <span className="text-[10px] font-bold text-amber-600 uppercase block">Outstanding</span>
+                    <div className="text-base font-extrabold text-amber-800 mt-0.5">{formatCurrency(totalOutstanding)}</div>
+                  </div>
+                  <div className="bg-rose-50/70 p-3.5 rounded-2xl border border-rose-200">
+                    <span className="text-[10px] font-bold text-rose-600 uppercase block">Refunded</span>
+                    <div className="text-base font-extrabold text-rose-700 mt-0.5">{formatCurrency(totalRefunded)}</div>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -1226,9 +1532,10 @@ export default function BrokerageDashboardPage() {
                     <th className="pb-3">Agreement #</th>
                     <th className="pb-3">Deal Title</th>
                     <th className="pb-3">Payer & Basis</th>
-                    <th className="pb-3">Expected Fee</th>
-                    <th className="pb-3">Received Revenue</th>
-                    <th className="pb-3">Pending Balance</th>
+                    <th className="pb-3">Expected</th>
+                    <th className="pb-3">Earned</th>
+                    <th className="pb-3">Net Received</th>
+                    <th className="pb-3">Outstanding</th>
                     <th className="pb-3">Status</th>
                     <th className="pb-3 text-right">Actions</th>
                   </tr>
@@ -1236,56 +1543,122 @@ export default function BrokerageDashboardPage() {
                 <tbody className="divide-y divide-slate-100">
                   {agreements.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-slate-400">
+                      <td colSpan={9} className="py-8 text-center text-slate-400">
                         No commission agreements recorded for your assigned deals yet.
                       </td>
                     </tr>
                   ) : (
-                    agreements.map((a: any) => (
-                      <tr key={a._id} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-4 font-mono font-bold text-navy-900">{a.agreementNumber}</td>
-                        <td className="py-4">
-                          <div className="font-bold text-navy-900">{a.deal?.dealTitle || "Franchise Deal"}</div>
-                          <div className="text-[11px] text-slate-500">Brand: {a.brand?.fullName || "Brand Owner"}</div>
-                        </td>
-                        <td className="py-4">
-                          <span className="uppercase font-semibold text-[11px] text-slate-700 block">{a.payer}</span>
-                          <span className="text-[10px] text-slate-400 font-mono">{a.commissionType} ({a.calculationBasis})</span>
-                        </td>
-                        <td className="py-4 font-bold text-navy-900">{formatCurrency(a.expectedCommission || 0)}</td>
-                        <td className="py-4 font-bold text-emerald-700">{formatCurrency(a.receivedRevenue || 0)}</td>
-                        <td className="py-4 font-bold text-amber-700">{formatCurrency(a.pendingCommission || 0)}</td>
-                        <td className="py-4">
-                          <StatusBadge status={a.status} />
-                        </td>
-                        <td className="py-4 text-right space-x-1.5 whitespace-nowrap">
-                          {a.pendingCommission > 0 && (
+                    agreements.map((a: any) => {
+                      const isAdmin = user?.role === "admin" || user?.role === "super_admin";
+                      const canCollect = ["APPROVED", "ACTIVE"].includes(a.status) && (a.pendingCommission || 0) > 0;
+                      return (
+                        <tr key={a._id} className="hover:bg-slate-50 transition-colors">
+                          <td className="py-4 font-mono font-bold text-navy-900">
+                            {a.agreementNumber}
+                            {a.dueDate && (
+                              <span className="block text-[10px] text-slate-400 font-normal">
+                                Due: {new Date(a.dueDate).toLocaleDateString()}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-4">
+                            <div className="font-bold text-navy-900">{a.deal?.dealTitle || "Franchise Deal"}</div>
+                            <div className="text-[11px] text-slate-500">Brand: {a.brand?.fullName || "Brand Owner"}</div>
+                          </td>
+                          <td className="py-4">
+                            <span className="uppercase font-semibold text-[11px] text-slate-700 block">{a.payer}</span>
+                            <span className="text-[10px] text-slate-400 font-mono">
+                              {a.commissionType === "percentage" ? `${a.commissionRate}%` : "Fixed"} ({a.calculationBasis})
+                            </span>
+                          </td>
+                          <td className="py-4 font-bold text-navy-900">{formatCurrency(a.expectedCommission || 0)}</td>
+                          <td className="py-4 font-bold text-indigo-700">{formatCurrency(a.earnedCommission || 0)}</td>
+                          <td className="py-4 font-bold text-emerald-700">{formatCurrency(a.receivedRevenue || 0)}</td>
+                          <td className="py-4 font-bold text-amber-700">{formatCurrency(a.pendingCommission || 0)}</td>
+                          <td className="py-4">
+                            <StatusBadge status={a.status} />
+                          </td>
+                          <td className="py-4 text-right space-x-1.5 whitespace-nowrap">
+                            {a.status === "DRAFT" && (
+                              <button
+                                onClick={() => handleUpdateAgreementStatus(a._id, "PENDING_APPROVAL", "Submitted for financial admin approval")}
+                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition-colors"
+                              >
+                                Submit
+                              </button>
+                            )}
+                            {isAdmin && (a.status === "DRAFT" || a.status === "PENDING_APPROVAL") && (
+                              <button
+                                onClick={() => handleUpdateAgreementStatus(a._id, "APPROVED", "Approved by financial admin")}
+                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-600 text-white hover:bg-emerald-500 transition-colors"
+                              >
+                                Approve
+                              </button>
+                            )}
+                            {isAdmin && a.status === "APPROVED" && (
+                              <button
+                                onClick={() => handleUpdateAgreementStatus(a._id, "ACTIVE", "Activated for commission eligibility")}
+                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition-colors"
+                              >
+                                Activate
+                              </button>
+                            )}
+                            {canCollect && (user?.role === "broker" || isAdmin) && (
+                              <>
+                                <button
+                                  onClick={() => {
+                                    setIssueInvoiceModalAgreement(a);
+                                    setIssueInvoiceForm({
+                                      milestoneTitle: "Brokerage Success Fee Milestone",
+                                      amountINR: a.pendingCommission || 0,
+                                      dueDate: new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0],
+                                      status: "issued",
+                                      notes: `Invoice for ${a.agreementNumber}`,
+                                    });
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 text-slate-800 hover:bg-slate-200 border border-slate-200 transition-colors"
+                                >
+                                  Issue Invoice
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setPaymentModalAgreement(a);
+                                    setPaymentForm({
+                                      amount: a.pendingCommission,
+                                      paymentReference: "",
+                                      paymentMethod: "RTGS",
+                                      payerName: a.brand?.fullName || "",
+                                      payerRole: a.payer === "investor" ? "investor" : "brand",
+                                      notes: `Milestone settlement for ${a.agreementNumber}`,
+                                    });
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition-colors"
+                                >
+                                  Submit UTR
+                                </button>
+                              </>
+                            )}
+                            {canCollect && (isAdmin || a.brand?._id === (user?.id || user?._id) || a.investor?._id === (user?.id || user?._id)) && (
+                              <button
+                                onClick={() => {
+                                  setOnlinePayModalAgreement(a);
+                                  setOnlinePayAmount(String(a.pendingCommission || 0));
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-600 text-white hover:bg-indigo-500 transition-colors"
+                              >
+                                Pay Online
+                              </button>
+                            )}
                             <button
-                              onClick={() => {
-                                setPaymentModalAgreement(a);
-                                setPaymentForm({
-                                  amount: a.pendingCommission,
-                                  paymentReference: "",
-                                  paymentMethod: "RTGS",
-                                  payerName: a.brand?.fullName || "",
-                                  payerRole: a.payer === "investor" ? "investor" : "brand",
-                                  notes: `Milestone settlement for ${a.agreementNumber}`,
-                                });
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition-colors"
+                              onClick={() => handleViewStatement(a._id)}
+                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 transition-colors"
                             >
-                              Record Payment
+                              Details & Statement
                             </button>
-                          )}
-                          <button
-                            onClick={() => handleViewStatement(a._id)}
-                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 transition-colors"
-                          >
-                            Statement
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1889,12 +2262,12 @@ export default function BrokerageDashboardPage() {
                 >
                   Cancel
                 </button>
-                <button
+                  <button
                   type="submit"
                   disabled={isUpdating}
                   className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-5 py-2 rounded-xl text-xs shadow-sm transition-all disabled:opacity-50"
                 >
-                  {isUpdating ? "Recording..." : "Record & Verify Payment"}
+                  {isUpdating ? "Submitting..." : "Submit UTR for Verification"}
                 </button>
               </div>
             </form>
@@ -1902,55 +2275,71 @@ export default function BrokerageDashboardPage() {
         </div>
       )}
 
-      {/* MODAL 6: COMMISSION STATEMENT */}
+      {/* MODAL 6: COMMISSION DETAILS, STATEMENT, VERIFICATION & AUDIT TIMELINE */}
       {statementModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white rounded-3xl border border-slate-200 w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-5">
+          <div className="bg-white rounded-3xl border border-slate-200 w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-5">
             <div className="flex items-start justify-between border-b border-slate-100 pb-3">
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 block">
-                  Official Financial Statement
+                  Official Financial Statement & Ledger Audit
                 </span>
                 <h3 className="text-lg font-extrabold text-navy-900 mt-1">
                   {statementModal.statementNumber}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Deal: {statementModal.dealTitle} • Agreement #{statementModal.agreementNumber}
+                  Deal: {statementModal.dealTitle} • Agreement #{statementModal.agreementNumber} • Status:{" "}
+                  <span className="font-bold text-slate-700">{statementModal.financialSummary?.paymentStatus}</span>
                 </p>
               </div>
               <button
-                onClick={() => setStatementModal(null)}
+                onClick={() => {
+                  setStatementModal(null);
+                  setAgreementDetailModal(null);
+                }}
                 className="text-slate-400 hover:text-slate-600"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Summary Cards */}
-            <div className="grid grid-cols-3 gap-3">
-              <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Contracted</span>
-                <div className="text-base font-extrabold text-navy-900 mt-0.5">
+            {/* Segregated Summary Cards */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200">
+                <span className="text-[10px] font-bold text-slate-400 uppercase block">Expected</span>
+                <div className="text-sm font-extrabold text-navy-900 mt-0.5">
                   {formatCurrency(statementModal.financialSummary?.expectedCommission || 0)}
                 </div>
               </div>
-              <div className="bg-emerald-50 p-3.5 rounded-2xl border border-emerald-200">
-                <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider block">Received</span>
-                <div className="text-base font-extrabold text-emerald-800 mt-0.5">
+              <div className="bg-indigo-50 p-3 rounded-2xl border border-indigo-200">
+                <span className="text-[10px] font-bold text-indigo-600 uppercase block">Earned</span>
+                <div className="text-sm font-extrabold text-indigo-800 mt-0.5">
+                  {formatCurrency(statementModal.financialSummary?.earnedCommission || 0)}
+                </div>
+              </div>
+              <div className="bg-emerald-50 p-3 rounded-2xl border border-emerald-200">
+                <span className="text-[10px] font-bold text-emerald-600 uppercase block">Net Received</span>
+                <div className="text-sm font-extrabold text-emerald-800 mt-0.5">
                   {formatCurrency(statementModal.financialSummary?.receivedRevenue || 0)}
                 </div>
               </div>
-              <div className="bg-amber-50 p-3.5 rounded-2xl border border-amber-200">
-                <span className="text-[10px] font-bold text-amber-600 uppercase tracking-wider block">Pending</span>
-                <div className="text-base font-extrabold text-amber-800 mt-0.5">
+              <div className="bg-amber-50 p-3 rounded-2xl border border-amber-200">
+                <span className="text-[10px] font-bold text-amber-600 uppercase block">Outstanding</span>
+                <div className="text-sm font-extrabold text-amber-800 mt-0.5">
                   {formatCurrency(statementModal.financialSummary?.pendingCommission || 0)}
+                </div>
+              </div>
+              <div className="bg-rose-50 p-3 rounded-2xl border border-rose-200">
+                <span className="text-[10px] font-bold text-rose-600 uppercase block">Refunded</span>
+                <div className="text-sm font-extrabold text-rose-700 mt-0.5">
+                  {formatCurrency(statementModal.financialSummary?.refundedAmount || 0)}
                 </div>
               </div>
             </div>
 
-            {/* Verified Payments Ledger */}
+            {/* Payments Ledger with Admin Verification / Refund Controls */}
             <div className="space-y-2">
-              <h4 className="text-xs font-bold text-navy-900 uppercase tracking-wider">Verified Remittances Ledger</h4>
+              <h4 className="text-xs font-bold text-navy-900 uppercase tracking-wider">Payment Submissions & Remittances Ledger</h4>
               <div className="overflow-x-auto border border-slate-200 rounded-xl">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-400 uppercase font-bold text-[10px]">
@@ -1959,45 +2348,639 @@ export default function BrokerageDashboardPage() {
                       <th className="p-2.5">Date</th>
                       <th className="p-2.5">Method</th>
                       <th className="p-2.5">Amount (INR)</th>
-                      <th className="p-2.5 text-right">Status</th>
+                      <th className="p-2.5">Status</th>
+                      <th className="p-2.5 text-right">Admin Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {(statementModal.payments || statementModal.verifiedPayments || []).length === 0 ? (
+                    {(statementModal.payments || []).length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="p-4 text-center text-slate-400">
-                          No payment transactions recorded yet.
+                        <td colSpan={6} className="p-4 text-center text-slate-400">
+                          No payment transactions submitted yet.
                         </td>
                       </tr>
                     ) : (
-                      (statementModal.payments || statementModal.verifiedPayments || []).map((p: any, idx: number) => (
-                        <tr key={idx} className="hover:bg-slate-50">
-                          <td className="p-2.5 font-mono text-[11px] font-bold text-slate-800">{p.paymentReference}</td>
-                          <td className="p-2.5 text-slate-600">{new Date(p.paymentDate).toLocaleDateString()}</td>
-                          <td className="p-2.5 text-slate-600 uppercase">{p.paymentMethod}</td>
-                          <td className="p-2.5 font-bold text-emerald-700">{formatCurrency(p.amount)}</td>
-                          <td className="p-2.5 text-right">
-                            <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-100 text-emerald-800">
-                              {p.status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
+                      (statementModal.payments || []).map((p: any, idx: number) => {
+                        const isAdmin = user?.role === "admin" || user?.role === "super_admin";
+                        const canVerify =
+                          isAdmin &&
+                          p._id &&
+                          ["INITIATED", "PENDING", "SUBMITTED_FOR_VERIFICATION"].includes(p.status);
+                        const remainingRefundable = Math.max(0, (p.amount || 0) - (p.refundedAmount || 0));
+                        const canRefund =
+                          isAdmin &&
+                          p._id &&
+                          ["VERIFIED", "PARTIALLY_REFUNDED"].includes(p.status) &&
+                          remainingRefundable > 0;
+                        return (
+                          <tr key={p._id || idx} className="hover:bg-slate-50">
+                            <td className="p-2.5 font-mono text-[11px] font-bold text-slate-800">{p.paymentReference}</td>
+                            <td className="p-2.5 text-slate-600">{new Date(p.paymentDate).toLocaleDateString()}</td>
+                            <td className="p-2.5 text-slate-600 uppercase">{p.paymentMethod}</td>
+                            <td className="p-2.5 font-bold text-emerald-700">
+                              {formatCurrency(p.amount)}
+                              {p.refundedAmount > 0 && (
+                                <span className="block text-[10px] text-rose-600">
+                                  Refunded: {formatCurrency(p.refundedAmount)}
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-2.5">
+                              <StatusBadge status={p.status} />
+                            </td>
+                            <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
+                              {canVerify && agreementDetailModal?._id && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isUpdating}
+                                    onClick={() => handleVerifyPayment(p._id, "VERIFY", agreementDetailModal._id)}
+                                    className="px-2 py-1 text-[10px] font-bold rounded bg-emerald-600 text-white hover:bg-emerald-500"
+                                  >
+                                    Verify
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isUpdating}
+                                    onClick={() => handleVerifyPayment(p._id, "REJECT", agreementDetailModal._id)}
+                                    className="px-2 py-1 text-[10px] font-bold rounded bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100"
+                                  >
+                                    Reject
+                                  </button>
+                                </>
+                              )}
+                              {canRefund && (
+                                <button
+                                  type="button"
+                                  disabled={isUpdating}
+                                  onClick={() => {
+                                    setRefundModalPayment({
+                                      ...p,
+                                      agreement: agreementDetailModal?._id,
+                                      remainingRefundable,
+                                    });
+                                    setRefundForm({
+                                      amount: remainingRefundable,
+                                      type: "refund",
+                                      reason: "",
+                                    });
+                                  }}
+                                  className="px-2 py-1 text-[10px] font-bold rounded bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100"
+                                >
+                                  Refund / Reverse
+                                </button>
+                              )}
+                              {["VERIFIED", "PARTIALLY_REFUNDED", "REFUNDED"].includes(p.status) && p._id && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    downloadAuthorizedPdf(
+                                      `/payments/commissions/payments/${p._id}/receipt/pdf`,
+                                      `${p.paymentReference || p._id}-receipt.pdf`
+                                    ).catch((err) => showFeedback("error", err.message))
+                                  }
+                                  className="px-2 py-1 text-[10px] font-bold rounded bg-slate-100 text-slate-800 border border-slate-200 hover:bg-slate-200"
+                                >
+                                  Receipt PDF
+                                </button>
+                              )}
+                              {!canVerify && !canRefund && !["VERIFIED", "PARTIALLY_REFUNDED", "REFUNDED"].includes(p.status) && (
+                                <span className="text-[10px] text-slate-400">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
               </div>
             </div>
 
-            <div className="flex justify-end pt-3 border-t border-slate-100">
+            {/* Issued Invoices & Credit Notes for Agreement */}
+            {agreementInvoices.length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-bold text-navy-900 uppercase tracking-wider">Issued Invoices &amp; Credit Notes</h4>
+                <div className="space-y-2">
+                  {agreementInvoices.map((inv: any) => (
+                    <div
+                      key={inv._id}
+                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs"
+                    >
+                      <div>
+                        <span className="font-mono font-bold text-navy-900">{inv.invoiceNumber}</span>
+                        <span className="text-slate-500 ml-2">{inv.billingMilestoneTitle || "Commission Invoice"}</span>
+                        <span className="ml-2 text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-700">
+                          {inv.status}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold">{formatCurrency(inv.totalAmount || 0)}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadAuthorizedPdf(
+                              `/payments/invoices/${inv._id}/pdf`,
+                              `${inv.invoiceNumber}.pdf`
+                            ).catch((err) => showFeedback("error", err.message))
+                          }
+                          className="px-2.5 py-1 rounded bg-white border border-slate-200 text-[11px] font-bold hover:bg-slate-100"
+                        >
+                          Download PDF
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Financial Approval & Audit Timeline */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold text-navy-900 uppercase tracking-wider">Financial Activity & Approval Timeline</h4>
+              <div className="bg-slate-50 rounded-xl border border-slate-200 p-3 max-h-48 overflow-y-auto space-y-2 text-xs">
+                {(agreementDetailModal?.auditHistory || []).length === 0 &&
+                (statementModal.approvalHistory || []).length === 0 ? (
+                  <p className="text-slate-400 text-center py-2">No audit activity recorded yet.</p>
+                ) : (
+                  <>
+                    {(agreementDetailModal?.auditHistory || []).map((log: any, idx: number) => (
+                      <div key={`audit-${idx}`} className="flex items-start justify-between gap-2 bg-white p-2 rounded-lg border border-slate-100">
+                        <div>
+                          <span className="font-bold text-navy-900 block">{log.action?.replace(/_/g, " ")}</span>
+                          <span className="text-[11px] text-slate-500">
+                            By {log.actor?.fullName || log.actorEmail} ({log.actorRole})
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-slate-400 whitespace-nowrap">
+                          {new Date(log.createdAt).toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                    {(statementModal.approvalHistory || []).map((ah: any, idx: number) => (
+                      <div key={`hist-${idx}`} className="flex items-start justify-between gap-2 bg-white p-2 rounded-lg border border-slate-100">
+                        <div>
+                          <span className="font-bold text-indigo-800 block">Status: {ah.status}</span>
+                          <span className="text-[11px] text-slate-500">{ah.notes}</span>
+                        </div>
+                        <span className="text-[10px] text-slate-400 whitespace-nowrap">
+                          {new Date(ah.actionAt).toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-3 border-t border-slate-100">
+              {(user?.role === "admin" || user?.role === "super_admin") &&
+              agreementDetailModal &&
+              !["CANCELLED", "TERMINATED", "COMPLETED"].includes(agreementDetailModal.status) &&
+              (agreementDetailModal.receivedRevenue || 0) === 0 ? (
+                <button
+                  type="button"
+                  disabled={isUpdating}
+                  onClick={() => handleUpdateAgreementStatus(agreementDetailModal._id, "CANCELLED", "Cancelled by Financial Admin")}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200"
+                >
+                  Cancel Agreement
+                </button>
+              ) : (
+                <div />
+              )}
               <button
                 type="button"
-                onClick={() => setStatementModal(null)}
+                onClick={() => {
+                  setStatementModal(null);
+                  setAgreementDetailModal(null);
+                }}
                 className="px-5 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white transition-colors"
               >
                 Close Statement
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Issue Commercial Commission Invoice */}
+      {issueInvoiceModalAgreement && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleIssueAgreementInvoice}
+            className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-7 max-w-md w-full space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-extrabold text-navy-900">Issue Commission Invoice</h3>
+                <p className="text-xs text-slate-500 font-mono">{issueInvoiceModalAgreement.agreementNumber}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIssueInvoiceModalAgreement(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Milestone Title</label>
+                <input
+                  type="text"
+                  required
+                  value={issueInvoiceForm.milestoneTitle}
+                  onChange={(e) => setIssueInvoiceForm({ ...issueInvoiceForm, milestoneTitle: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Total Amount (INR)</label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={issueInvoiceModalAgreement.pendingCommission || 100000000}
+                    value={issueInvoiceForm.amountINR}
+                    onChange={(e) =>
+                      setIssueInvoiceForm({ ...issueInvoiceForm, amountINR: Number(e.target.value) })
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Due Date</label>
+                  <input
+                    type="date"
+                    value={issueInvoiceForm.dueDate}
+                    onChange={(e) => setIssueInvoiceForm({ ...issueInvoiceForm, dueDate: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Invoice Status</label>
+                <select
+                  value={issueInvoiceForm.status}
+                  onChange={(e) =>
+                    setIssueInvoiceForm({ ...issueInvoiceForm, status: e.target.value as "draft" | "issued" })
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2"
+                >
+                  <option value="issued">Issued (Payable)</option>
+                  <option value="draft">Draft</option>
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setIssueInvoiceModalAgreement(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isUpdating}
+                className="px-5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white"
+              >
+                {isUpdating ? "Generating PDF..." : "Generate Invoice"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: Pay Commission Online (Razorpay TEST Mode) */}
+      {onlinePayModalAgreement && (
+        <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleOnlineCommissionCheckout}
+            className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-7 max-w-md w-full space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-extrabold text-navy-900">Pay Commission via Razorpay</h3>
+                <p className="text-xs text-slate-500 font-mono">
+                  {onlinePayModalAgreement.agreementNumber} &bull; Outstanding:{" "}
+                  {formatCurrency(onlinePayModalAgreement.pendingCommission || 0)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOnlinePayModalAgreement(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Settlement Amount (INR)</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={onlinePayModalAgreement.pendingCommission || 100000000}
+                  value={onlinePayAmount}
+                  onChange={(e) => setOnlinePayAmount(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 font-bold"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setOnlinePayModalAgreement(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isUpdating}
+                className="px-5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white"
+              >
+                {isUpdating ? "Opening Razorpay..." : "Proceed to Pay"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 7: CREATE COMMISSION AGREEMENT */}
+      {createAgreementOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-fade-in">
+          <div className="bg-white rounded-3xl border border-slate-200 w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-extrabold text-navy-900">Create Commission Agreement</h3>
+                <p className="text-xs text-slate-500">
+                  Configure percentage or fixed brokerage fees using platform default ({commissionConfig?.defaultCommissionRatePercent || 5}%).
+                </p>
+              </div>
+              <button onClick={() => setCreateAgreementOpen(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateAgreement} className="space-y-4">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Select Brokerage Deal *</label>
+                <select
+                  required
+                  value={agreementForm.dealId}
+                  onChange={(e) => setAgreementForm({ ...agreementForm, dealId: e.target.value })}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:border-blue-500"
+                >
+                  <option value="">-- Choose a Deal --</option>
+                  {pipelineDeals
+                    .filter((d) => !["CLOSED_LOST", "lost_cancelled"].includes(d.stage))
+                    .map((d) => (
+                      <option key={d._id} value={d._id}>
+                        {d.dealTitle} ({formatCurrency(d.dealValue || 0)} • {d.stage})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Paying Party *</label>
+                  <select
+                    value={agreementForm.payer}
+                    onChange={(e) => setAgreementForm({ ...agreementForm, payer: e.target.value as any })}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="brand">Brand / Franchisor</option>
+                    <option value="investor">Investor</option>
+                    <option value="split">Split Mandate</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Commission Type *</label>
+                  <select
+                    value={agreementForm.commissionType}
+                    onChange={(e) =>
+                      setAgreementForm({
+                        ...agreementForm,
+                        commissionType: e.target.value as "percentage" | "fixed",
+                      })
+                    }
+                    className="w-full p-2.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="percentage">Percentage (%)</option>
+                    <option value="fixed">Fixed INR Fee</option>
+                  </select>
+                </div>
+              </div>
+
+              {agreementForm.commissionType === "percentage" ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Rate (%)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      max="100"
+                      required
+                      value={agreementForm.commissionRate}
+                      onChange={(e) =>
+                        setAgreementForm({ ...agreementForm, commissionRate: Number(e.target.value) })
+                      }
+                      className="w-full p-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Calculation Basis</label>
+                    <select
+                      value={agreementForm.calculationBasis}
+                      onChange={(e) =>
+                        setAgreementForm({ ...agreementForm, calculationBasis: e.target.value as any })
+                      }
+                      className="w-full p-2.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:border-blue-500"
+                    >
+                      <option value="deal_value">Total Deal Investment</option>
+                      <option value="franchise_fee">Initial Franchise Fee</option>
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Fixed Commission Fee (INR) *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={agreementForm.fixedAmount}
+                    onChange={(e) =>
+                      setAgreementForm({ ...agreementForm, fixedAmount: Number(e.target.value) })
+                    }
+                    className="w-full p-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              )}
+
+              {/* Live Calculation Preview */}
+              {(() => {
+                const selectedDeal = pipelineDeals.find((d) => d._id === agreementForm.dealId);
+                const base =
+                  agreementForm.calculationBasis === "franchise_fee"
+                    ? selectedDeal?.franchiseFee || 0
+                    : selectedDeal?.dealValue || 0;
+                const previewFee =
+                  agreementForm.commissionType === "fixed"
+                    ? agreementForm.fixedAmount || 0
+                    : Math.round((base * (agreementForm.commissionRate || 0)) / 100);
+                return (
+                  <div className="bg-blue-50 border border-blue-200 rounded-2xl p-3.5 text-xs flex items-center justify-between">
+                    <div>
+                      <span className="font-bold text-blue-900 block">Estimated Contract Commission</span>
+                      <span className="text-[11px] text-blue-700">
+                        Base Value: {formatCurrency(base)}
+                      </span>
+                    </div>
+                    <div className="text-lg font-extrabold text-blue-900">{formatCurrency(previewFee)}</div>
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Target Due Date</label>
+                  <input
+                    type="date"
+                    value={agreementForm.dueDate}
+                    onChange={(e) => setAgreementForm({ ...agreementForm, dueDate: e.target.value })}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div className="flex items-end pb-1">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={agreementForm.submitForApproval}
+                      onChange={(e) =>
+                        setAgreementForm({ ...agreementForm, submitForApproval: e.target.checked })
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    Submit for Admin Approval
+                  </label>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Terms & Conditions</label>
+                <textarea
+                  rows={2}
+                  value={agreementForm.termsAndConditions}
+                  onChange={(e) =>
+                    setAgreementForm({ ...agreementForm, termsAndConditions: e.target.value })
+                  }
+                  placeholder="Standard franchise brokerage mandate payment terms..."
+                  className="w-full p-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCreateAgreementOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdating || !agreementForm.dealId}
+                  className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-5 py-2 rounded-xl text-xs shadow-sm disabled:opacity-50"
+                >
+                  {isUpdating
+                    ? "Creating..."
+                    : agreementForm.submitForApproval
+                    ? "Create & Submit for Approval"
+                    : "Save Draft Agreement"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 8: REFUND OR REVERSE VERIFIED PAYMENT (ADMIN ONLY) */}
+      {refundModalPayment && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fade-in">
+          <div className="bg-white rounded-3xl border border-slate-200 w-full max-w-md shadow-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-extrabold text-navy-900">Process Refund / Reversal</h3>
+                <p className="text-xs text-slate-500">
+                  Ref: {refundModalPayment.paymentReference} • Max: {formatCurrency(refundModalPayment.remainingRefundable)}
+                </p>
+              </div>
+              <button onClick={() => setRefundModalPayment(null)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleRefundPayment} className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Action Type</label>
+                  <select
+                    value={refundForm.type}
+                    onChange={(e) => setRefundForm({ ...refundForm, type: e.target.value as "refund" | "reversal" })}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 text-xs bg-white"
+                  >
+                    <option value="refund">Refund</option>
+                    <option value="reversal">Bank Reversal</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Amount (INR) *</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max={refundModalPayment.remainingRefundable}
+                    required
+                    value={refundForm.amount}
+                    onChange={(e) => setRefundForm({ ...refundForm, amount: Number(e.target.value) })}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Reason *</label>
+                <textarea
+                  rows={2}
+                  required
+                  value={refundForm.reason}
+                  onChange={(e) => setRefundForm({ ...refundForm, reason: e.target.value })}
+                  placeholder="Provide official audit reason for refund/reversal..."
+                  className="w-full p-2.5 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRefundModalPayment(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdating}
+                  className="bg-rose-600 hover:bg-rose-500 text-white font-bold px-4 py-2 rounded-xl text-xs"
+                >
+                  {isUpdating ? "Processing..." : "Confirm Refund / Reversal"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

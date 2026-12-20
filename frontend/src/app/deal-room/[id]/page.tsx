@@ -88,6 +88,7 @@ interface Signatory {
   email: string;
   status: 'pending' | 'signed' | 'declined';
   signedAt?: string;
+  signedVersion?: number;
 }
 
 interface Milestone {
@@ -113,6 +114,8 @@ interface DealRoomDetail {
     status: 'draft' | 'out_for_signature' | 'completed';
     documentTitle: string;
     documentUrl: string;
+    agreementVersion?: number;
+    acknowledgmentType?: string;
     participants: Signatory[];
     completedAt?: string;
   };
@@ -150,6 +153,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [docTitle, setDocTitle] = useState('');
   const [docCategory, setDocCategory] = useState('BRAND_PROFILE');
+  const [docRelatedDiligenceItem, setDocRelatedDiligenceItem] = useState('');
   const [docInternal, setDocInternal] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
@@ -168,14 +172,16 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   // Category filter
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
 
-  // E-Sign
+  // E-Sign / Commercial Confirmation
   const [signing, setSigning] = useState(false);
   const [signSuccess, setSignSuccess] = useState(false);
+  const [signError, setSignError] = useState('');
 
   // Diligence update modal
   const [editingItem, setEditingItem] = useState<DiligenceItem | null>(null);
   const [newStatus, setNewStatus] = useState('');
   const [newReviewerNotes, setNewReviewerNotes] = useState('');
+  const [selectedEvidenceIds, setSelectedEvidenceIds] = useState<string[]>([]);
   const [updatingItem, setUpdatingItem] = useState(false);
 
   const fetchRoomData = async () => {
@@ -281,6 +287,9 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     formData.append('file', uploadFile);
     formData.append('title', docTitle || uploadFile.name);
     formData.append('category', docCategory);
+    if (docRelatedDiligenceItem) {
+      formData.append('relatedDiligenceItem', docRelatedDiligenceItem);
+    }
     if (docInternal) {
       formData.append('isInternalOnly', 'true');
     }
@@ -296,6 +305,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
         setShowUploadModal(false);
         setUploadFile(null);
         setDocTitle('');
+        setDocRelatedDiligenceItem('');
         setDocInternal(false);
         fetchRoomData();
       } else {
@@ -420,6 +430,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
           body: JSON.stringify({
             status: newStatus || editingItem.status,
             reviewerNotes: newReviewerNotes,
+            evidenceDocumentIds: selectedEvidenceIds,
           }),
         }
       );
@@ -439,6 +450,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
 
   const handleSignDocument = async () => {
     setSigning(true);
+    setSignError('');
     const token = typeof window !== 'undefined' ? localStorage.getItem('fb_auth_token') : null;
     try {
       const response = await fetch(`${API_V1_URL}/deal-rooms/${roomId}/sign`, {
@@ -447,14 +459,19 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
+        body: JSON.stringify({
+          agreementVersion: room?.signatureRequest?.agreementVersion || 1,
+        }),
       });
       const data = await response.json();
       if (data.success) {
         setSignSuccess(true);
         fetchRoomData();
+      } else {
+        setSignError(data.message || 'Unable to confirm agreement.');
       }
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setSignError(err?.message || 'Network error while recording agreement confirmation.');
     } finally {
       setSigning(false);
     }
@@ -708,6 +725,11 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                               setEditingItem(item);
                               setNewStatus(item.status);
                               setNewReviewerNotes(item.reviewerNotes || item.notes || '');
+                              setSelectedEvidenceIds(
+                                Array.isArray(item.evidenceDocuments)
+                                  ? item.evidenceDocuments.map((d: any) => d?._id || d).filter(Boolean)
+                                  : []
+                              );
                             }}
                             className="btn-secondary py-1 px-2.5 text-[11px]"
                           >
@@ -1053,11 +1075,22 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
             <div className="flex items-center justify-between pb-3 border-b border-[#E7ECF2]">
               <h3 className="text-sm font-bold text-[#14243A] flex items-center gap-2">
                 <PenTool className="w-4 h-4 text-[#315EFB]" />
-                Franchise Agreement Digital E-Signature
+                Franchise Agreement Commercial Confirmation (v{room.signatureRequest?.agreementVersion || 1})
               </h3>
               <span className="text-[11px] font-semibold text-[#159D8B] bg-[#E6F7F5] px-2 py-0.5 rounded">
-                Multi-Party Execution Status
+                Multi-Party Internal Acknowledgment
               </span>
+            </div>
+
+            {signError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{signError}</span>
+              </div>
+            )}
+
+            <div className="bg-amber-50 border border-amber-200 p-3 rounded-xl text-[11px] text-amber-900">
+              <strong>Disclosure:</strong> This step records an internal commercial agreement confirmation (timestamp, identity, IP, and agreement version v{room.signatureRequest?.agreementVersion || 1}). It is not a certified statutory electronic signature provider (e.g., Aadhaar eSign / DocuSign).
             </div>
 
             <div className="bg-[#F8FAFC] p-4 rounded-xl border border-[#E7ECF2] space-y-4 text-xs">
@@ -1092,24 +1125,40 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                         sig.status === 'signed' ? 'text-[#159D8B]' : 'text-amber-600'
                       }`}
                     >
-                      {sig.status === 'signed' ? '✓ Signed' : 'Pending Signature'}
+                      {sig.status === 'signed'
+                        ? `✓ Confirmed (v${sig.signedVersion || room.signatureRequest?.agreementVersion || 1})`
+                        : 'Pending Confirmation'}
                     </span>
                   </div>
                 ))}
               </div>
             </div>
 
+            {typeof room.completionPercentage === 'number' && room.completionPercentage < 100 && (
+              <div className="p-3 bg-slate-50 border border-[#E7ECF2] rounded-xl text-xs text-[#64748B]">
+                <strong className="text-[#14243A]">Diligence Gate Active ({room.completionPercentage}% complete):</strong> All mandatory due diligence items must be approved with supporting evidence before agreement confirmation can proceed.
+              </div>
+            )}
+
             <div className="flex items-center justify-between pt-2">
               <span className="text-xs text-[#64748B]">
-                {signSuccess ? 'Your digital signature has been recorded' : 'Click below to execute signature'}
+                {room.signatureRequest?.status === 'completed'
+                  ? 'All required business parties have confirmed this agreement version'
+                  : signSuccess
+                  ? 'Your commercial confirmation has been logged'
+                  : 'Click below to record your agreement confirmation (internal acknowledgment)'}
               </span>
               <button
                 onClick={handleSignDocument}
-                disabled={signing || signSuccess}
+                disabled={signing || room.signatureRequest?.status === 'completed'}
                 className="btn-primary py-2.5 px-6 text-xs font-semibold"
               >
                 <PenTool className="w-3.5 h-3.5 mr-1" />
-                {signing ? 'Signing...' : signSuccess ? '✓ Executed Successfully' : 'Execute Digital Signature'}
+                {signing
+                  ? 'Recording Confirmation...'
+                  : room.signatureRequest?.status === 'completed'
+                  ? '✓ Confirmed by All Parties'
+                  : 'Confirm Agreement Participation'}
               </button>
             </div>
           </div>
@@ -1163,6 +1212,22 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                     <option value="PROPERTY_LOCATION">Property & location documents</option>
                     <option value="DUE_DILIGENCE_EVIDENCE">Due diligence evidence</option>
                     <option value="OTHER_SUPPORTING">Other supporting documents</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[#64748B] font-semibold mb-1">Link to Due Diligence Pillar (Optional)</label>
+                  <select
+                    value={docRelatedDiligenceItem}
+                    onChange={(e) => setDocRelatedDiligenceItem(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E7ECF2] text-[#14243A]"
+                  >
+                    <option value="">-- Not linked to a specific checklist item --</option>
+                    {diligenceItems.map((di) => (
+                      <option key={di.itemId} value={di.itemId}>
+                        {di.title}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -1248,6 +1313,35 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                     <option value="REJECTED">REJECTED</option>
                     <option value="NEEDS_CLARIFICATION">NEEDS_CLARIFICATION</option>
                   </select>
+                </div>
+
+                <div>
+                  <label className="block text-[#64748B] font-semibold mb-1">Supporting Evidence Documents</label>
+                  {documents.length === 0 ? (
+                    <p className="text-[11px] text-[#64748B] italic">Upload evidence in the Documents tab before marking APPROVED.</p>
+                  ) : (
+                    <div className="max-h-28 overflow-y-auto space-y-1 border border-[#E7ECF2] rounded-xl p-2">
+                      {documents.map((d) => {
+                        const checked = selectedEvidenceIds.includes(d._id);
+                        return (
+                          <label key={d._id} className="flex items-center gap-2 text-[11px] text-[#14243A] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedEvidenceIds((prev) => [...prev, d._id]);
+                                } else {
+                                  setSelectedEvidenceIds((prev) => prev.filter((x) => x !== d._id));
+                                }
+                              }}
+                            />
+                            <span className="truncate">{d.title} ({d.fileName})</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div>

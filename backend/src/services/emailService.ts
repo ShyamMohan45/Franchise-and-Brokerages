@@ -251,4 +251,42 @@ export class EmailService {
       `,
     });
   }
+
+  public static async sendFinancialEventEmail(params: {
+    to: string;
+    subject: string;
+    headline: string;
+    summary: string;
+    details?: Array<{ label: string; value: string }>;
+    ctaUrl?: string;
+    ctaLabel?: string;
+  }): Promise<boolean> {
+    if (!params.to) return false;
+    const rows = (params.details || [])
+      .map(
+        (d) =>
+          `<p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>${d.label}:</strong> ${d.value}</p>`
+      )
+      .join('');
+    const ctaHtml =
+      params.ctaUrl && params.ctaLabel
+        ? `<div style="margin: 24px 0;"><a href="${params.ctaUrl}" style="background-color: #3563FF; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">${params.ctaLabel}</a></div>`
+        : '';
+    return this.sendEmail({
+      to: params.to,
+      subject: params.subject,
+      text: `${params.headline}\n\n${params.summary}\n${(params.details || []).map((d) => `${d.label}: ${d.value}`).join('\n')}`,
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: auto; padding: 32px 24px; border: 1px solid #E2E8F0; border-radius: 12px; background-color: #FFFFFF;">
+          <div style="border-bottom: 1px solid #E2E8F0; padding-bottom: 12px; margin-bottom: 16px;">
+            <span style="font-size: 18px; font-weight: 700; color: #14243A;">Franchise<span style="color: #3563FF;">Bridge</span></span>
+          </div>
+          <h2 style="color: #0F172A; font-size: 20px; margin: 0 0 12px 0;">${params.headline}</h2>
+          <p style="color: #475569; font-size: 14px; line-height: 22px; margin: 0 0 16px 0;">${params.summary}</p>
+          ${rows ? `<div style="background-color: #F8FAFC; border-radius: 8px; padding: 16px; margin: 16px 0;">${rows}</div>` : ''}
+          ${ctaHtml}
+        </div>
+      `,
+    });
+  }
 }

@@ -33,10 +33,19 @@ const envSchema = z
     // Resend Email Provider config
     RESEND_API_KEY: z.string().optional(),
 
-    // Razorpay Payment Gateway config (INR Indian payments)
+    // Razorpay Payment Gateway config (INR Indian payments - TEST MODE default)
+    RAZORPAY_MODE: z.enum(['test', 'live']).default('test'),
     RAZORPAY_KEY_ID: z.string().optional(),
     RAZORPAY_KEY_SECRET: z.string().optional(),
     RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
+
+    // Configurable Billing & Tax Branding (never hardcode unverified GSTIN/CIN)
+    BILLING_LEGAL_NAME: z.string().default('FranchiseBridge Advisory Desk'),
+    BILLING_ADDRESS: z.string().default('Mumbai, Maharashtra, India'),
+    BILLING_STATE: z.string().default('Maharashtra'),
+    BILLING_GSTIN: z.string().optional(),
+    INVOICE_PREFIX: z.string().default('FB-INV'),
+    RECEIPT_PREFIX: z.string().default('FB-RCP'),
 
     // Optional SMTP config
     SMTP_HOST: z.string().optional(),

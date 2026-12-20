@@ -25,11 +25,23 @@ export interface IFeaturedListingPackageConfig {
   isActive: boolean;
 }
 
+export interface IBillingSettingsConfig {
+  legalEntityName: string;
+  billingAddress: string;
+  state: string;
+  gstin?: string;
+  invoicePrefix: string;
+  receiptPrefix: string;
+  taxEnabled: boolean;
+  taxLabel: string;
+}
+
 export interface IPlatformSettings extends Document {
   platformName: string;
   supportEmail: string;
   defaultCommissionRate: number; // e.g. 0.05
   defaultGstRate: number; // e.g. 0.18
+  billingConfig?: IBillingSettingsConfig;
   defaultJurisdiction: string;
   enabledJurisdictions: string[];
   requireNdaBeforeIntro: boolean;
@@ -196,6 +208,16 @@ const platformSettingsSchema = new Schema<IPlatformSettings>(
     defaultGstRate: {
       type: Number,
       default: 0.18,
+    },
+    billingConfig: {
+      legalEntityName: { type: String, default: 'FranchiseBridge Advisory Desk' },
+      billingAddress: { type: String, default: 'Mumbai, Maharashtra, India' },
+      state: { type: String, default: 'Maharashtra' },
+      gstin: { type: String, default: '' },
+      invoicePrefix: { type: String, default: 'FB-INV' },
+      receiptPrefix: { type: String, default: 'FB-RCP' },
+      taxEnabled: { type: Boolean, default: true },
+      taxLabel: { type: String, default: 'GST' },
     },
     defaultJurisdiction: {
       type: String,

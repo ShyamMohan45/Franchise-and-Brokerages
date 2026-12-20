@@ -28,6 +28,7 @@ function AppNavigation() {
         <Stack.Screen name="notifications" />
         <Stack.Screen name="profile" />
         <Stack.Screen name="contact" />
+        <Stack.Screen name="payments/index" />
       </Stack>
     </>
   );

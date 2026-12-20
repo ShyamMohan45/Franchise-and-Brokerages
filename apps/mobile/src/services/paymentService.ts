@@ -1,4 +1,7 @@
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import { apiClient } from './apiClient';
+import { SecureStorageService } from './secureStorage';
 import {
   CreateOrderParams,
   RazorpayOrderResponse,
@@ -96,5 +99,101 @@ export class PaymentService {
       throw new Error(response.message || 'Refund processing failed');
     }
     return response.data;
+  }
+
+  public static async cancelTransaction(
+    transactionReference: string,
+    reason?: string
+  ): Promise<PaymentTransactionItem | null> {
+    const response = await apiClient.post<PaymentTransactionItem>(
+      `/payments/${encodeURIComponent(transactionReference)}/cancel`,
+      { reason: reason || 'Checkout dismissed on mobile' }
+    );
+    return response.data || null;
+  }
+
+  public static async failTransaction(
+    transactionReference: string,
+    failureCode?: string,
+    failureReason?: string
+  ): Promise<PaymentTransactionItem | null> {
+    const response = await apiClient.post<PaymentTransactionItem>(
+      `/payments/${encodeURIComponent(transactionReference)}/fail`,
+      {
+        failureCode: failureCode || 'CHECKOUT_FAILED',
+        failureReason: failureReason || 'Mobile checkout failed',
+      }
+    );
+    return response.data || null;
+  }
+
+  public static async retryTransaction(transactionReference: string): Promise<RazorpayOrderResponse> {
+    const response = await apiClient.post<RazorpayOrderResponse>(
+      `/payments/${encodeURIComponent(transactionReference)}/retry`,
+      {}
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to retry payment transaction');
+    }
+    return response.data;
+  }
+
+  public static async getCommissionPayables(): Promise<{
+    agreements: any[];
+    invoices: InvoiceItem[];
+    transactions: PaymentTransactionItem[];
+  }> {
+    const response = await apiClient.get<{
+      agreements: any[];
+      invoices: InvoiceItem[];
+      transactions: PaymentTransactionItem[];
+    }>('/payments/commission-payables');
+    return response.data || { agreements: [], invoices: [], transactions: [] };
+  }
+
+  public static async issueAgreementInvoice(
+    agreementId: string,
+    payload: {
+      milestoneTitle?: string;
+      amountINR?: number;
+      dueDate?: string;
+      status?: 'draft' | 'issued';
+      notes?: string;
+    }
+  ): Promise<InvoiceItem> {
+    const response = await apiClient.post<InvoiceItem>(
+      `/payments/commissions/agreements/${encodeURIComponent(agreementId)}/invoices`,
+      payload
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to generate commercial invoice');
+    }
+    return response.data;
+  }
+
+  public static async downloadPdfToDevice(relativePath: string, filename: string): Promise<string> {
+    const cleanPath = relativePath.startsWith('/') ? relativePath : `/${relativePath}`;
+    const baseUrl = apiClient.getBaseUrl().replace(/\/+$/, '');
+    const targetUrl = `${baseUrl}${cleanPath}`;
+    const token = await SecureStorageService.getAccessToken();
+    const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const localUri = `${FileSystem.documentDirectory || FileSystem.cacheDirectory}${safeName}`;
+
+    const result = await FileSystem.downloadAsync(targetUrl, localUri, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+
+    if (result.status < 200 || result.status >= 300) {
+      throw new Error(`Unable to download PDF (HTTP ${result.status})`);
+    }
+
+    const canShare = await Sharing.isAvailableAsync();
+    if (canShare) {
+      await Sharing.shareAsync(result.uri, {
+        mimeType: 'application/pdf',
+        dialogTitle: safeName,
+      });
+    }
+    return result.uri;
   }
 }

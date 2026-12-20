@@ -11,9 +11,12 @@ import { FranchiseListing } from '../models/FranchiseListing';
 import { BusinessProfile } from '../models/BusinessProfile';
 import { InvestorProfile } from '../models/InvestorProfile';
 import { User } from '../models/User';
+import { BrokerageDeal } from '../models/BrokerageDeal';
+import { AuditLog } from '../models/AuditLog';
 import { DealRoom } from '../models/DealRoom';
 import { DueDiligenceChecklist } from '../models/DueDiligenceChecklist';
 import { DEFAULT_11_DILIGENCE_ITEMS } from './dealRoomController';
+import { initializeTrustedSignatureParticipants } from '../utils/dealCompliance';
 import { NotificationService } from '../services/notificationService';
 import { EmailService } from '../services/emailService';
 import { sendError, sendSuccess } from '../utils/response';
@@ -568,21 +571,206 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
       );
     }
 
-    // Duplicate Prevention Check: If a deal room already exists, return existing
-    if (intro.dealRoom) {
-      const existingRoom = await DealRoom.findById(intro.dealRoom);
-      if (existingRoom) {
-        return sendSuccess(
-          res,
-          { dealRoom: existingRoom, introduction: intro },
-          'Deal Room already exists for this introduction.',
-          200
-        );
-      }
+    const franchiseObj: any = intro.franchise;
+    const franchiseListingId = franchiseObj?._id || intro.franchise;
+    const franchisorId = intro.businessOwnerUser?._id || intro.businessOwnerUser;
+    const investorId = intro.investorUser?._id || intro.investorUser;
+
+    // Resolve assigned broker safely: preserve intro.assignedBroker, else prefer active broker before admin/super_admin
+    let resolvedBrokerId: any = intro.assignedBroker;
+    if (!resolvedBrokerId) {
+      const internalBroker =
+        (await User.findOne({ role: 'broker', status: 'active' }).sort({ createdAt: 1 }).select('_id')) ||
+        (await User.findOne({ role: { $in: ['admin', 'super_admin'] }, status: 'active' })
+          .sort({ role: 1, createdAt: 1 })
+          .select('_id'));
+      resolvedBrokerId = internalBroker?._id || req.user!._id;
     }
 
-    const franchisorId = (intro.businessOwnerUser?._id || intro.businessOwnerUser);
-    const investorId = (intro.investorUser?._id || intro.investorUser);
+    // 1. Find or atomically create linked BrokerageDeal (concurrency-safe)
+    const resolveOrCreateDeal = async () => {
+      let deal = await BrokerageDeal.findOne({
+        $or: [
+          { introductionRef: intro._id },
+          {
+            franchiseListing: franchiseListingId,
+            businessOwner: franchisorId,
+            investor: investorId,
+            stage: { $nin: ['CLOSED_LOST', 'lost_cancelled'] },
+          },
+        ],
+      });
+
+      if (!deal) {
+        const dealValue =
+          Number(franchiseObj?.totalInvestmentMin) || Number(intro.investmentBudget) || 2500000;
+        const franchiseFee = Number(franchiseObj?.initialFranchiseFee) || 500000;
+        const commissionRate = 0.05;
+        const expectedCommission = Math.round(dealValue * commissionRate);
+
+        try {
+          deal = await BrokerageDeal.create({
+            dealTitle: `${intro.brandName} - ${intro.targetCity} Franchise Deal`,
+            franchiseListing: franchiseListingId,
+            businessOwner: franchisorId,
+            investor: investorId,
+            introductionRef: intro._id,
+            dealValue,
+            franchiseFee,
+            commissionType: 'percentage',
+            commissionRate,
+            expectedCommission,
+            assignedBroker: resolvedBrokerId,
+            stage: 'DUE_DILIGENCE',
+            notes: `Automatically linked from mutually accepted introduction ${intro.referenceNumber}.`,
+            stageHistory: [
+              {
+                stage: 'DUE_DILIGENCE',
+                changedBy: req.user!._id,
+                note: `CRM Deal initialized from introduction ${intro.referenceNumber}`,
+                timestamp: new Date(),
+              },
+            ],
+            activities: [
+              {
+                type: 'stage_change',
+                summary: `CRM deal created automatically upon Deal Room opening (${intro.referenceNumber})`,
+                performedBy: req.user!._id,
+                timestamp: new Date(),
+              },
+            ],
+          });
+
+          await AuditLog.create({
+            actor: req.user!._id,
+            actorRole: userRole,
+            actorEmail: req.user!.email,
+            action: 'BROKERAGE_DEAL_CREATED',
+            entityType: 'BrokerageDeal',
+            entityId: deal._id.toString(),
+            details: {
+              introductionId: intro._id.toString(),
+              referenceNumber: intro.referenceNumber,
+              assignedBroker: resolvedBrokerId?.toString(),
+            },
+          });
+        } catch (err: any) {
+          if (err?.code === 11000) {
+            deal = await BrokerageDeal.findOne({ introductionRef: intro._id });
+          } else {
+            throw err;
+          }
+        }
+      } else if (!deal.introductionRef) {
+        deal.introductionRef = intro._id as any;
+        await deal.save();
+      }
+      return deal!;
+    };
+
+    const linkedDeal = await resolveOrCreateDeal();
+
+    // Helper to ensure checklist & trusted participants exist without Mongoose VersionError races
+    const ensureChecklistAndParticipants = async (roomDoc: any) => {
+      const updates: Record<string, any> = {};
+      if (!roomDoc.deal || roomDoc.deal.toString() !== linkedDeal._id.toString()) {
+        roomDoc.deal = linkedDeal._id;
+        roomDoc.dealRef = linkedDeal._id;
+        updates.deal = linkedDeal._id;
+        updates.dealRef = linkedDeal._id;
+      }
+      if (!roomDoc.introduction) {
+        roomDoc.introduction = intro._id;
+        updates.introduction = intro._id;
+      }
+      if (await initializeTrustedSignatureParticipants(roomDoc)) {
+        updates.signatureRequest = roomDoc.signatureRequest;
+      }
+      let checklist = await DueDiligenceChecklist.findOne({
+        $or: [{ dealRoom: roomDoc._id }, { deal: linkedDeal._id }],
+      });
+      if (!checklist) {
+        try {
+          checklist = await DueDiligenceChecklist.create({
+            deal: linkedDeal._id,
+            dealRoom: roomDoc._id,
+            brokerageDeal: linkedDeal._id,
+            franchiseListing: franchiseListingId,
+            investor: investorId,
+            businessOwner: franchisorId,
+            assignedBroker: resolvedBrokerId,
+            items: DEFAULT_11_DILIGENCE_ITEMS,
+            overallStatus: 'PENDING',
+            completionPercentage: 0,
+            riskSummary: 'Due diligence initialized. 11 core statutory, commercial, and operational checks pending review.',
+          });
+        } catch (chkErr: any) {
+          if (chkErr?.code === 11000) {
+            checklist = await DueDiligenceChecklist.findOne({
+              $or: [{ dealRoom: roomDoc._id }, { deal: linkedDeal._id }],
+            });
+          } else {
+            throw chkErr;
+          }
+        }
+      }
+      if (
+        checklist &&
+        (!roomDoc.dueDiligenceChecklist ||
+          roomDoc.dueDiligenceChecklist.toString() !== checklist._id.toString())
+      ) {
+        roomDoc.dueDiligenceChecklist = checklist._id;
+        updates.dueDiligenceChecklist = checklist._id;
+      }
+      if (Object.keys(updates).length > 0) {
+        await DealRoom.updateOne({ _id: roomDoc._id }, { $set: updates });
+      }
+      return (await DealRoom.findById(roomDoc._id)) || roomDoc;
+    };
+
+    const syncIntroRoomReference = async (roomId: any, noteText: string) => {
+      await IntroductionRequest.updateOne(
+        { _id: intro._id, status: { $ne: 'DEAL_ROOM_CREATED' } },
+        {
+          $set: {
+            dealRoom: roomId,
+            dealRoomCreatedAt: new Date(),
+            status: 'DEAL_ROOM_CREATED',
+          },
+          $push: {
+            history: {
+              status: 'DEAL_ROOM_CREATED',
+              changedBy: req.user!._id,
+              changedByRole: userRole,
+              note: noteText,
+              timestamp: new Date(),
+            },
+          },
+        }
+      );
+      return (await IntroductionRequest.findById(intro._id)) || intro;
+    };
+
+    // Duplicate Prevention Check: Return existing DealRoom if already linked by intro or deal
+    let existingRoom = intro.dealRoom
+      ? await DealRoom.findById(intro.dealRoom)
+      : await DealRoom.findOne({
+          $or: [{ introduction: intro._id }, { deal: linkedDeal._id }, { dealRef: linkedDeal._id }],
+        });
+
+    if (existingRoom) {
+      const syncedRoom = await ensureChecklistAndParticipants(existingRoom);
+      const updatedIntro = await syncIntroRoomReference(
+        syncedRoom._id,
+        `Deal Room linked: ${syncedRoom.roomName}`
+      );
+      return sendSuccess(
+        res,
+        { dealRoom: syncedRoom, deal: linkedDeal, introduction: updatedIntro },
+        'Deal Room already exists for this introduction.',
+        200
+      );
+    }
 
     // Default 5 expansion milestones for statutory compliance
     const initialMilestones = [
@@ -595,63 +783,80 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
 
     const roomName = `${intro.brandName} - ${intro.targetCity} Expansion Deal Room`;
 
-    const newDealRoom = await DealRoom.create({
-      franchiseListing: intro.franchise?._id || intro.franchise,
-      franchisor: franchisorId,
-      businessOwner: franchisorId,
-      investor: investorId,
-      broker: intro.assignedBroker || req.user!._id,
-      assignedBroker: intro.assignedBroker || req.user!._id,
-      roomName,
-      targetTerritory: intro.targetCity,
-      stage: 'discovery_and_nda',
-      ndaSigned: true,
-      ndaSignedAt: new Date(),
-      completionPercentage: 0,
-      outstandingDocumentsCount: 11,
-      rejectedOrClarificationCount: 0,
-      legalDisclaimer:
-        'This Deal Room contains privileged proprietary commercial disclosures. All materials are protected under statutory confidentiality agreements.',
-      sharedDocuments: [],
-      messages: [
-        {
-          sender: req.user!._id,
-          senderRole: userRole,
-          text: `Welcome to the official Deal Room for ${intro.brandName} (${intro.targetCity}). This room serves as the secure vault for due diligence disclosures, territory review, and franchise agreement execution.`,
-          createdAt: new Date(),
-        },
-      ],
-      dealMilestones: initialMilestones,
-    });
+    let newDealRoom: any = null;
+    try {
+      newDealRoom = await DealRoom.create({
+        deal: linkedDeal._id,
+        dealRef: linkedDeal._id,
+        introduction: intro._id,
+        franchiseListing: franchiseListingId,
+        franchisor: franchisorId,
+        businessOwner: franchisorId,
+        investor: investorId,
+        broker: resolvedBrokerId,
+        assignedBroker: resolvedBrokerId,
+        roomName,
+        targetTerritory: intro.targetCity,
+        stage: 'discovery_and_nda',
+        ndaSigned: true,
+        ndaSignedAt: new Date(),
+        completionPercentage: 0,
+        outstandingDocumentsCount: 11,
+        rejectedOrClarificationCount: 0,
+        legalDisclaimer:
+          'This Deal Room contains privileged proprietary commercial disclosures. All materials are protected under statutory confidentiality agreements.',
+        sharedDocuments: [],
+        messages: [
+          {
+            sender: req.user!._id,
+            senderRole: userRole,
+            text: `Welcome to the official Deal Room for ${intro.brandName} (${intro.targetCity}). This room serves as the secure vault for due diligence disclosures, territory review, and franchise agreement execution.`,
+            createdAt: new Date(),
+          },
+        ],
+        dealMilestones: initialMilestones,
+      });
+    } catch (err: any) {
+      if (err?.code === 11000) {
+        existingRoom = await DealRoom.findOne({
+          $or: [{ introduction: intro._id }, { deal: linkedDeal._id }, { dealRef: linkedDeal._id }],
+        });
+        if (existingRoom) {
+          const syncedRoom = await ensureChecklistAndParticipants(existingRoom);
+          const updatedIntro = await syncIntroRoomReference(
+            syncedRoom._id,
+            `Deal Room linked: ${syncedRoom.roomName}`
+          );
+          return sendSuccess(
+            res,
+            { dealRoom: syncedRoom, deal: linkedDeal, introduction: updatedIntro },
+            'Deal Room already exists for this introduction.',
+            200
+          );
+        }
+      }
+      throw err;
+    }
 
-    // Initialize the 11-pillar DueDiligenceChecklist
-    const checklist = await DueDiligenceChecklist.create({
-      dealRoom: newDealRoom._id,
-      franchiseListing: intro.franchise?._id || intro.franchise,
-      investor: investorId,
-      businessOwner: franchisorId,
-      assignedBroker: intro.assignedBroker || req.user!._id,
-      items: DEFAULT_11_DILIGENCE_ITEMS,
-      overallStatus: 'PENDING',
-      completionPercentage: 0,
-      riskSummary: 'Due diligence initialized. 11 core statutory, commercial, and operational checks pending review.',
-    });
+    const syncedNewRoom = await ensureChecklistAndParticipants(newDealRoom);
+    const updatedIntro = await syncIntroRoomReference(
+      syncedNewRoom._id,
+      `Deal Room opened: ${roomName} (Room: ${syncedNewRoom._id}, Deal: ${linkedDeal._id})`
+    );
 
-    newDealRoom.dueDiligenceChecklist = checklist._id as any;
-    await newDealRoom.save();
-
-    // Link Deal Room to Introduction and update status
-    intro.dealRoom = newDealRoom._id as any;
-    intro.dealRoomCreatedAt = new Date();
-    intro.status = 'DEAL_ROOM_CREATED';
-    intro.history.push({
-      status: 'DEAL_ROOM_CREATED',
-      changedBy: req.user!._id,
-      changedByRole: userRole,
-      note: `Deal Room opened: ${roomName} (ID: ${newDealRoom._id})`,
-      timestamp: new Date(),
+    await AuditLog.create({
+      actor: req.user!._id,
+      actorRole: userRole,
+      actorEmail: req.user!.email,
+      action: 'DEAL_ROOM_CREATED',
+      entityType: 'DealRoom',
+      entityId: syncedNewRoom._id.toString(),
+      details: {
+        introductionId: intro._id.toString(),
+        dealId: linkedDeal._id.toString(),
+        roomName,
+      },
     });
-    await intro.save();
 
     // In-App Notification to both parties
     await NotificationService.createNotification({
@@ -659,7 +864,7 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
       title: 'Expansion Deal Room Initialized',
       message: `Your secure Deal Room for ${intro.brandName} is now active. Access due diligence documents and begin territory review.`,
       type: 'deal_stage_changed',
-      actionUrl: `/deal-room/${newDealRoom._id}`,
+      actionUrl: `/deal-room/${syncedNewRoom._id}`,
     });
 
     await NotificationService.createNotification({
@@ -667,12 +872,12 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
       title: 'Expansion Deal Room Initialized',
       message: `Deal Room active for ${intro.brandName} in ${intro.targetCity}. Start uploading disclosure manuals.`,
       type: 'deal_stage_changed',
-      actionUrl: `/deal-room/${newDealRoom._id}`,
+      actionUrl: `/deal-room/${syncedNewRoom._id}`,
     });
 
     return sendSuccess(
       res,
-      { dealRoom: newDealRoom, introduction: intro },
+      { dealRoom: syncedNewRoom, deal: linkedDeal, introduction: updatedIntro },
       'Deal Room successfully established from authorized introduction.',
       201
     );

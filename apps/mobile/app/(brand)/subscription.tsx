@@ -62,6 +62,7 @@ export default function FranchisorSubscriptionScreen() {
     webViewOptions,
     isWebViewVisible,
     startCheckout,
+    retryCheckout,
     cancelWebView,
     handleWebViewSuccess,
     handleWebViewError,
@@ -419,9 +420,17 @@ export default function FranchisorSubscriptionScreen() {
               {/* TAB 3: BILLING HISTORY */}
               {activeTab === 'history' && (
                 <View>
-                  <Text style={[styles.sectionHeading, { color: colors.textPrimary }]}>
-                    Recent Transactions & Tax Invoices
-                  </Text>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                    <Text style={[styles.sectionHeading, { color: colors.textPrimary, marginBottom: 0 }]}>
+                      Transactions &amp; Invoices
+                    </Text>
+                    <Button
+                      title="Commissions & Invoices"
+                      variant="outline"
+                      size="sm"
+                      onPress={() => router.push('/payments')}
+                    />
+                  </View>
 
                   {loadingHistory ? (
                     <ActivityIndicator size="small" color={colors.primary.DEFAULT} style={{ marginVertical: spacing.lg }} />
@@ -461,6 +470,32 @@ export default function FranchisorSubscriptionScreen() {
                           <Text style={[styles.txAmount, { color: colors.textPrimary }]}>
                             ₹{tx.amount.toLocaleString('en-IN')}
                           </Text>
+                        </View>
+
+                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                          {['captured', 'partially_refunded', 'refunded'].includes(tx.status) && (
+                            <Button
+                              title="Receipt PDF"
+                              variant="outline"
+                              size="sm"
+                              onPress={() =>
+                                PaymentService.downloadPdfToDevice(
+                                  `/payments/transactions/${tx._id}/receipt/pdf`,
+                                  `${tx.receiptNumber || tx.transactionReference}-receipt.pdf`
+                                ).catch((err) => Alert.alert('Receipt Error', err?.message || 'Unable to download PDF'))
+                              }
+                              style={{ flex: 1 }}
+                            />
+                          )}
+                          {['failed', 'cancelled', 'created'].includes(tx.status) && (
+                            <Button
+                              title="Retry"
+                              variant="primary"
+                              size="sm"
+                              onPress={() => retryCheckout(tx.transactionReference)}
+                              style={{ flex: 1 }}
+                            />
+                          )}
                         </View>
                       </Card>
                     ))

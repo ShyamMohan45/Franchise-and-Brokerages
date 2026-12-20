@@ -18,6 +18,13 @@ import { EmailService } from '../services/emailService';
 import { env } from '../config/env';
 import { sendSuccess, sendError } from '../utils/response';
 import { Logger } from '../utils/logger';
+import {
+  validateMandatoryDueDiligence,
+  initializeTrustedSignatureParticipants,
+  hasAllRequiredConfirmations,
+  syncDealRoomAndCrmClosure,
+} from '../utils/dealCompliance';
+import { getFinancialSummaryAggregation } from '../services/commissionService';
 
 // ----------------------------------------------------------------------------
 // 1. Operational Dashboard Metrics
@@ -41,6 +48,7 @@ export async function getDashboardMetrics(req: Request, res: Response): Promise<
     finalizedDealRooms,
     activeDeals,
     completedDeals,
+    financialSummary,
     openEnquiries,
     recentEnquiries,
     recentAuditLogs,
@@ -64,8 +72,9 @@ export async function getDashboardMetrics(req: Request, res: Response): Promise<
     DealRoom.countDocuments(),
     DealRoom.countDocuments({ stage: { $nin: ['deal_finalized', 'cancelled'] } }),
     DealRoom.countDocuments({ stage: 'deal_finalized' }),
-    BrokerageDeal.find({ stage: { $nin: ['deal_closed', 'lost_cancelled'] } }),
-    BrokerageDeal.find({ stage: 'deal_closed' }),
+    BrokerageDeal.find({ stage: { $nin: ['CLOSED_WON', 'deal_closed', 'CLOSED_LOST', 'lost_cancelled'] } }),
+    BrokerageDeal.find({ stage: { $in: ['CLOSED_WON', 'deal_closed'] } }),
+    getFinancialSummaryAggregation(),
     ContactEnquiry.countDocuments({ status: { $in: ['new', 'reviewed'] } }),
     ContactEnquiry.find().sort({ createdAt: -1 }).limit(5),
     AuditLog.find()
@@ -74,12 +83,9 @@ export async function getDashboardMetrics(req: Request, res: Response): Promise<
       .limit(8),
   ]);
 
-  const pipelineValue = activeDeals.reduce((sum, deal) => sum + (deal.dealValue || 0), 0);
-  const projectedCommission = activeDeals.reduce((sum, deal) => sum + (deal.expectedCommission || 0), 0);
-  const earnedCommission = completedDeals.reduce(
-    (sum, deal) => sum + (deal.actualCommissionEarned || deal.expectedCommission || 0),
-    0
-  );
+  const pipelineValue = financialSummary.pipelineValue;
+  const projectedCommission = financialSummary.expectedCommission;
+  const earnedCommission = financialSummary.earnedCommission;
 
   return sendSuccess(res, {
     users: {
@@ -106,11 +112,18 @@ export async function getDashboardMetrics(req: Request, res: Response): Promise<
       finalized: finalizedDealRooms,
     },
     crmPipeline: {
+      totalDealsCount: financialSummary.totalDeals,
       activeDealsCount: activeDeals.length,
       completedDealsCount: completedDeals.length,
+      closedLostDealsCount: financialSummary.closedLostDealsCount,
       pipelineValue,
+      totalWonValue: financialSummary.totalWonValue,
       projectedCommission,
+      expectedCommission: financialSummary.expectedCommission,
       earnedCommission,
+      receivedCommission: financialSummary.receivedCommission,
+      outstandingCommission: financialSummary.outstandingCommission,
+      refundedAmount: financialSummary.refundedAmount,
     },
     support: {
       openEnquiries,
@@ -1038,7 +1051,7 @@ export async function getPlatformAnalytics(req: Request, res: Response): Promise
     ]),
     DealRoom.aggregate([{ $group: { _id: '$stage', count: { $sum: 1 } } }]),
     IntroductionRequest.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
-    BrokerageDeal.find({ stage: { $nin: ['deal_closed', 'lost_cancelled'] } }),
+    BrokerageDeal.find({ stage: { $nin: ['CLOSED_WON', 'deal_closed', 'CLOSED_LOST', 'lost_cancelled'] } }),
   ]);
 
   const totalGrossPipeline = activeDeals.reduce((sum, d) => sum + (d.dealValue || 0), 0);
@@ -1175,31 +1188,103 @@ export async function createDeal(req: Request, res: Response): Promise<any> {
 
 export async function updateDeal(req: Request, res: Response): Promise<any> {
   const { id } = req.params;
-  const { stage, stageChangeNote, ...data } = req.body;
+  const { stage, stageChangeNote, actualCommissionEarned: _ignoredCommission, paymentStatus: _ignoredPaymentStatus, ...data } = req.body;
 
   const deal = await BrokerageDeal.findById(id);
   if (!deal) {
     return sendError(res, 'Deal not found', 404);
   }
 
-  if (stage && stage !== deal.stage) {
-    deal.stage = stage;
-    deal.stageHistory.push({
-      stage,
-      changedBy: req.user!._id,
-      note: stageChangeNote || `Moved to ${stage.replace('_', ' ')}`,
-      timestamp: new Date(),
-    });
+  const oldStage = deal.stage;
+  const isClosingWon = stage === 'CLOSED_WON' || stage === 'deal_closed';
+  const isAlreadyClosedWon = oldStage === 'CLOSED_WON' || oldStage === 'deal_closed';
 
-    if (stage === 'deal_closed') {
-      deal.closedAt = new Date();
-      if (!deal.actualCommissionEarned) {
-        deal.actualCommissionEarned = deal.expectedCommission;
+  if (isClosingWon && isAlreadyClosedWon) {
+    return sendSuccess(res, deal, 'Deal is already closed won; duplicate closure ignored.');
+  }
+
+  const linkedRoom = await DealRoom.findOne({ $or: [{ deal: deal._id }, { dealRef: deal._id }] });
+
+  if (isClosingWon) {
+    const ddCheck = await validateMandatoryDueDiligence({
+      dealId: deal._id,
+      dealRoomId: linkedRoom?._id,
+    });
+    if (!ddCheck.passed) {
+      return res.status(400).json({
+        success: false,
+        message: ddCheck.message,
+        data: {
+          completionPercentage: ddCheck.completionPercentage,
+          overallStatus: ddCheck.overallStatus,
+          outstanding: ddCheck.outstanding,
+        },
+      });
+    }
+
+    if (linkedRoom) {
+      await initializeTrustedSignatureParticipants(linkedRoom);
+      if (!hasAllRequiredConfirmations(linkedRoom)) {
+        return res.status(400).json({
+          success: false,
+          message:
+            'Cannot close deal until both Investor and Franchisor have confirmed the current Deal Room agreement.',
+          data: {
+            dealRoomId: linkedRoom._id,
+            agreementVersion: linkedRoom.signatureRequest?.agreementVersion || 1,
+            participants: linkedRoom.signatureRequest?.participants || [],
+          },
+        });
       }
     }
   }
 
   Object.assign(deal, data);
+
+  if (stage && stage !== deal.stage) {
+    if (isClosingWon) {
+      await deal.save();
+      const synced = await syncDealRoomAndCrmClosure({
+        room: linkedRoom,
+        dealId: deal._id,
+        actorId: req.user!._id,
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+        source: 'admin_deal_update',
+        note: stageChangeNote,
+      });
+
+      await AuditLog.create({
+        actor: req.user!._id,
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+        action: 'BROKERAGE_DEAL_UPDATED',
+        entityType: 'BrokerageDeal',
+        entityId: deal._id.toString(),
+        details: { oldStage, newStage: 'CLOSED_WON' },
+      });
+
+      return sendSuccess(res, synced.deal || deal, 'Deal closed and synchronized with Deal Room');
+    }
+
+    deal.stage = stage;
+    deal.stageHistory.push({
+      stage,
+      previousStage: oldStage,
+      changedBy: req.user!._id,
+      note: stageChangeNote || `Moved to ${stage.replace('_', ' ')}`,
+      timestamp: new Date(),
+    });
+
+    if (stage === 'CLOSED_LOST' || stage === 'lost_cancelled') {
+      deal.closedAt = new Date();
+      if (linkedRoom && linkedRoom.stage !== 'cancelled') {
+        linkedRoom.stage = 'cancelled';
+        await linkedRoom.save();
+      }
+    }
+  }
+
   await deal.save();
 
   await AuditLog.create({
@@ -1209,7 +1294,7 @@ export async function updateDeal(req: Request, res: Response): Promise<any> {
     action: 'BROKERAGE_DEAL_UPDATED',
     entityType: 'BrokerageDeal',
     entityId: deal._id.toString(),
-    details: { newStage: stage },
+    details: { oldStage, newStage: stage },
   });
 
   return sendSuccess(res, deal, 'Deal updated successfully');

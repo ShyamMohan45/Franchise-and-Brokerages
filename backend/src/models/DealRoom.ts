@@ -46,12 +46,23 @@ export interface ISignatureParticipant {
   email: string;
   status: 'pending' | 'signed' | 'declined';
   signedAt?: Date;
+  signedVersion?: number;
+  confirmationMethod?: string;
   ipAddress?: string;
+}
+
+export interface IAgreementInvalidationEntry {
+  invalidatedAt: Date;
+  invalidatedBy: Types.ObjectId;
+  reason: string;
+  previousVersion: number;
+  newVersion: number;
 }
 
 export interface IDealRoom extends Document {
   deal?: Types.ObjectId;
   dealRef?: Types.ObjectId;
+  introduction?: Types.ObjectId;
   franchiseListing: Types.ObjectId;
   franchisor: Types.ObjectId;
   businessOwner?: Types.ObjectId;
@@ -74,7 +85,13 @@ export interface IDealRoom extends Document {
     status: 'draft' | 'out_for_signature' | 'completed' | 'cancelled';
     documentTitle: string;
     documentUrl: string;
+    agreementVersion?: number;
+    agreementDocumentId?: Types.ObjectId;
+    agreementDocumentVersion?: number;
+    requireBrokerApproval?: boolean;
+    acknowledgmentType?: string;
     participants: ISignatureParticipant[];
+    invalidationHistory?: IAgreementInvalidationEntry[];
     completedAt?: Date;
   };
   dealMilestones: Array<{
@@ -126,7 +143,20 @@ const participantSchema = new Schema<ISignatureParticipant>(
     email: { type: String, required: true },
     status: { type: String, enum: ['pending', 'signed', 'declined'], default: 'pending' },
     signedAt: { type: Date },
+    signedVersion: { type: Number },
+    confirmationMethod: { type: String, default: 'internal_acknowledgment' },
     ipAddress: { type: String },
+  },
+  { _id: false }
+);
+
+const invalidationEntrySchema = new Schema<IAgreementInvalidationEntry>(
+  {
+    invalidatedAt: { type: Date, default: Date.now },
+    invalidatedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    reason: { type: String, required: true },
+    previousVersion: { type: Number, required: true },
+    newVersion: { type: Number, required: true },
   },
   { _id: false }
 );
@@ -136,12 +166,15 @@ const dealRoomSchema = new Schema<IDealRoom>(
     deal: {
       type: Schema.Types.ObjectId,
       ref: 'BrokerageDeal',
-      index: true,
     },
     dealRef: {
       type: Schema.Types.ObjectId,
       ref: 'BrokerageDeal',
       index: true,
+    },
+    introduction: {
+      type: Schema.Types.ObjectId,
+      ref: 'IntroductionRequest',
     },
     franchiseListing: {
       type: Schema.Types.ObjectId,
@@ -232,7 +265,13 @@ const dealRoomSchema = new Schema<IDealRoom>(
       },
       documentTitle: { type: String, default: 'Franchise Master Development Agreement' },
       documentUrl: { type: String, default: '' },
+      agreementVersion: { type: Number, default: 1 },
+      agreementDocumentId: { type: Schema.Types.ObjectId, ref: 'DealDocument' },
+      agreementDocumentVersion: { type: Number },
+      requireBrokerApproval: { type: Boolean, default: false },
+      acknowledgmentType: { type: String, default: 'INTERNAL_PLATFORM_ACKNOWLEDGMENT' },
       participants: [participantSchema],
+      invalidationHistory: [invalidationEntrySchema],
       completedAt: { type: Date },
     },
     dealMilestones: [
@@ -251,5 +290,21 @@ const dealRoomSchema = new Schema<IDealRoom>(
 
 dealRoomSchema.index({ investor: 1, franchisor: 1 });
 dealRoomSchema.index({ broker: 1, stage: 1 });
+dealRoomSchema.index(
+  { introduction: 1 },
+  {
+    name: 'uniq_deal_room_introduction',
+    unique: true,
+    partialFilterExpression: { introduction: { $type: 'objectId' } },
+  }
+);
+dealRoomSchema.index(
+  { deal: 1 },
+  {
+    name: 'uniq_deal_room_deal',
+    unique: true,
+    partialFilterExpression: { deal: { $type: 'objectId' } },
+  }
+);
 
 export const DealRoom = model<IDealRoom>('DealRoom', dealRoomSchema);

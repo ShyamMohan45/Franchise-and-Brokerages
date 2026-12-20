@@ -41,6 +41,7 @@ export const updateDiligenceItemSchema = z.object({
   ]).optional(),
   notes: z.string().optional(),
   reviewerNotes: z.string().optional(),
+  documentRef: z.string().optional(),
   evidenceDocumentIds: z.array(z.string()).optional(),
   clarificationRequest: z.string().optional(),
   deadline: z.string().datetime().optional(),

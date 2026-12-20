@@ -1,6 +1,7 @@
 import { apiClient } from './apiClient';
 import {
   CommissionAgreement,
+  CommissionConfig,
   CommissionPayment,
   CommissionStatement,
   CommissionAgreementStatus,
@@ -27,6 +28,8 @@ export interface CreateCommissionAgreementPayload {
   payer?: 'brand' | 'investor' | 'split';
   calculationBasis?: 'deal_value' | 'franchise_fee' | 'fixed';
   baseAmount?: number;
+  dueDate?: string;
+  submitForApproval?: boolean;
   milestones?: Array<{
     title: string;
     percentage: number;
@@ -39,6 +42,20 @@ export interface CreateCommissionAgreementPayload {
 }
 
 export class CommissionService {
+  /**
+   * 0. Fetch configurable backend default commission & GST rates
+   */
+  public static async getConfig(): Promise<CommissionConfig> {
+    const response = await apiClient.get<CommissionConfig>('/commissions/config');
+    return (
+      response.data || {
+        defaultCommissionRatePercent: 5,
+        defaultCommissionRateDecimal: 0.05,
+        defaultGstRatePercent: 18,
+        currency: 'INR',
+      }
+    );
+  }
   /**
    * 1. Fetch commission agreements list
    */
@@ -121,7 +138,41 @@ export class CommissionService {
   }
 
   /**
-   * 6. Generate official commission statement
+   * 6. Verify or reject a submitted payment (Financial Admin only)
+   */
+  public static async verifyPayment(
+    paymentId: string,
+    payload: { action: 'VERIFY' | 'REJECT' | 'FAIL'; notes?: string; rejectionReason?: string }
+  ): Promise<any> {
+    const response = await apiClient.patch<any>(
+      `/commissions/payments/${paymentId}/verify`,
+      payload
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to verify commission payment');
+    }
+    return response.data;
+  }
+
+  /**
+   * 7. Refund or reverse a verified commission payment (Financial Admin only)
+   */
+  public static async refundPayment(
+    paymentId: string,
+    payload: { amount?: number; type: 'refund' | 'reversal'; reason: string }
+  ): Promise<any> {
+    const response = await apiClient.post<any>(
+      `/commissions/payments/${paymentId}/refund`,
+      payload
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to process refund/reversal');
+    }
+    return response.data;
+  }
+
+  /**
+   * 8. Generate official commission statement
    */
   public static async getStatement(id: string): Promise<CommissionStatement> {
     const response = await apiClient.get<CommissionStatement>(

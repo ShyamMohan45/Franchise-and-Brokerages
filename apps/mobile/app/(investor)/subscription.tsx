@@ -60,6 +60,7 @@ export default function InvestorSubscriptionScreen() {
     webViewOptions,
     isWebViewVisible,
     startCheckout,
+    retryCheckout,
     cancelWebView,
     handleWebViewSuccess,
     handleWebViewError,
@@ -617,6 +618,14 @@ export default function InvestorSubscriptionScreen() {
               {/* TAB 3: BILLING HISTORY */}
               {activeTab === 'history' && (
                 <View style={styles.tabContent}>
+                  <View style={{ marginBottom: 12 }}>
+                    <Button
+                      title="Open Payments, Invoices & Commission Center"
+                      variant="outline"
+                      size="sm"
+                      onPress={() => router.push('/payments')}
+                    />
+                  </View>
                   {loadingHistory ? (
                     <View style={styles.centerBox}>
                       <ActivityIndicator size="small" color={colors.primary.DEFAULT} />
@@ -662,6 +671,32 @@ export default function InvestorSubscriptionScreen() {
                           <Text style={[styles.txAmount, { color: colors.text.primary }]}>
                             ₹{tx.amount.toLocaleString('en-IN')}
                           </Text>
+                        </View>
+
+                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                          {['captured', 'partially_refunded', 'refunded'].includes(tx.status) && (
+                            <Button
+                              title="Receipt PDF"
+                              variant="outline"
+                              size="sm"
+                              onPress={() =>
+                                PaymentService.downloadPdfToDevice(
+                                  `/payments/transactions/${tx._id}/receipt/pdf`,
+                                  `${tx.receiptNumber || tx.transactionReference}-receipt.pdf`
+                                ).catch((err) => Alert.alert('Receipt Error', err?.message || 'Unable to download PDF'))
+                              }
+                              style={{ flex: 1 }}
+                            />
+                          )}
+                          {['failed', 'cancelled', 'created'].includes(tx.status) && (
+                            <Button
+                              title="Retry"
+                              variant="primary"
+                              size="sm"
+                              onPress={() => retryCheckout(tx.transactionReference)}
+                              style={{ flex: 1 }}
+                            />
+                          )}
                         </View>
                       </Card>
                     ))

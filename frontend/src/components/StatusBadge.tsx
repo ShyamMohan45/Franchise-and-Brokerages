@@ -13,12 +13,15 @@ export function StatusBadge({ status, className, showDot = true }: StatusBadgePr
   let badgeClasses = "bg-slate-100 dark:bg-[#171717] text-slate-700 dark:text-[#D4D4D4] border-slate-200 dark:border-[#262626]";
   let dotClasses = "bg-slate-400 dark:bg-[#A3A3A3]";
 
-  switch (status) {
+  switch (status?.toLowerCase()) {
     case "published":
     case "approved":
     case "deal_closed":
+    case "closed_won":
     case "certified_ready":
     case "active":
+    case "completed":
+    case "verified":
     case "paid":
     case "converted":
     case "closed":
@@ -27,9 +30,15 @@ export function StatusBadge({ status, className, showDot = true }: StatusBadgePr
       break;
 
     case "pending_approval":
+    case "submitted_for_verification":
     case "under_review":
     case "legal_review":
     case "submitted":
+    case "pending":
+    case "initiated":
+    case "invoiced":
+    case "partially_paid":
+    case "partially_refunded":
     case "in_discussion":
     case "documentation_review":
     case "negotiation":
@@ -47,6 +56,12 @@ export function StatusBadge({ status, className, showDot = true }: StatusBadgePr
       break;
 
     case "rejected":
+    case "failed":
+    case "cancelled":
+    case "terminated":
+    case "refunded":
+    case "reversed":
+    case "closed_lost":
     case "lost_cancelled":
     case "suspended":
     case "withdrawn":

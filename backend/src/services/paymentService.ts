@@ -11,17 +11,32 @@ import { PlatformSettings, DEFAULT_SUBSCRIPTION_PLANS, DEFAULT_FEATURED_PACKAGES
 import { AuditLog } from '../models/AuditLog';
 import { User } from '../models/User';
 import { EntitlementService } from './entitlementService';
+import {
+  fromPaise,
+  recalculateAgreementLedger,
+  releaseCommissionReservationPaise,
+  reserveCommissionCollectionPaise,
+  roundHalfUp,
+  toPaise,
+} from './commissionService';
+import { InvoiceService, getConfiguredBillingDetails } from './invoiceService';
+import { NotificationService } from './notificationService';
+import { EmailService } from './emailService';
+import { WebhookEvent } from '../models/WebhookEvent';
 
 export interface CreateOrderParams {
   userId: string | Types.ObjectId;
+  actorRole?: string;
   purpose: PaymentPurpose;
   entityType?: 'Subscription' | 'FranchiseListing' | 'CommissionAgreement';
   entityId?: string | Types.ObjectId;
+  invoiceId?: string | Types.ObjectId;
   planId?: string;
   packageId?: string;
   billingInterval?: 'monthly' | 'yearly';
   customAmountINR?: number;
   idempotencyKey?: string;
+  retriedFromTransactionId?: string | Types.ObjectId;
   metadata?: Record<string, any>;
 }
 
@@ -85,14 +100,24 @@ export interface RazorpayWebhookPayload {
 
 export class PaymentService {
   /**
-   * Determine whether live Razorpay credentials are configured.
-   * In test environment, automatically forces sandbox mode to prevent accidental live API calls.
+   * Determine whether live Razorpay REST API calls should be made using configured keys.
+   * When RAZORPAY_MODE='test' (default in Phase C), live keys (rzp_live_) are blocked.
    */
   public static isRazorpayLive(): boolean {
+    const keyId = env.RAZORPAY_KEY_ID || '';
+    const keySecret = env.RAZORPAY_KEY_SECRET || '';
+    if (env.RAZORPAY_MODE === 'test' && keyId.startsWith('rzp_live_')) {
+      throw new Error('Security Guard: Live Razorpay key (rzp_live_) is blocked while RAZORPAY_MODE=test.');
+    }
     if (env.NODE_ENV === 'test') {
       return false;
     }
-    return Boolean(env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET);
+    if (!keyId || !keySecret) return false;
+    return true;
+  }
+
+  public static isRazorpayTestMode(): boolean {
+    return env.RAZORPAY_MODE !== 'live';
   }
 
   /**
@@ -168,6 +193,87 @@ export class PaymentService {
     }
 
     if (params.purpose === 'commission') {
+      if (params.customAmountINR !== undefined && params.customAmountINR <= 0 && !params.invoiceId) {
+        throw new Error('Custom amount in INR is required for brokerage commission transactions.');
+      }
+      if (!params.entityId && mongoose.connection.readyState === 1) {
+        throw new Error('Commission agreement ID (entityId) is required for brokerage commission payments.');
+      }
+
+      if (params.entityId && mongoose.connection.readyState === 1) {
+        const agreement = await CommissionAgreement.findById(params.entityId);
+        if (!agreement) {
+          throw new Error('Commission agreement not found.');
+        }
+        if (!['APPROVED', 'ACTIVE'].includes(agreement.status)) {
+          throw new Error(
+            `Online commission payment is only allowed on APPROVED or ACTIVE agreements (current status: ${agreement.status}).`
+          );
+        }
+
+        // Strict authorization check: only designated paying party or financial admin can pay
+        const callerId = params.userId.toString();
+        const isAdminActor = params.actorRole === 'admin' || params.actorRole === 'super_admin';
+        const isBrandPayer = agreement.brand?.toString() === callerId;
+        const isInvestorPayer = agreement.investor?.toString() === callerId;
+        const authorizedPayer =
+          isAdminActor ||
+          (agreement.payer === 'brand' && isBrandPayer) ||
+          (agreement.payer === 'investor' && isInvestorPayer) ||
+          (agreement.payer === 'split' && (isBrandPayer || isInvestorPayer));
+
+        if (!authorizedPayer) {
+          const authErr: any = new Error(
+            'Forbidden: Only the authorized paying party for this commission agreement can initiate online payment.'
+          );
+          authErr.statusCode = 403;
+          throw authErr;
+        }
+
+        const expectedPaise =
+          agreement.expectedCommissionPaise && agreement.expectedCommissionPaise > 0
+            ? agreement.expectedCommissionPaise
+            : toPaise(agreement.expectedCommission);
+        const receivedPaise = agreement.receivedRevenuePaise || toPaise(agreement.receivedRevenue || 0);
+        const outstandingPaise = Math.max(0, expectedPaise - receivedPaise);
+
+        if (outstandingPaise <= 0) {
+          throw new Error('This commission agreement has no remaining outstanding balance.');
+        }
+
+        let targetPaise = outstandingPaise;
+        if (params.invoiceId) {
+          const linkedInvoice = await Invoice.findById(params.invoiceId).lean();
+          if (!linkedInvoice || linkedInvoice.commissionAgreement?.toString() !== agreement._id.toString()) {
+            throw new Error('Linked invoice does not belong to this commission agreement.');
+          }
+          if (['cancelled', 'void', 'paid', 'refunded'].includes(linkedInvoice.status)) {
+            throw new Error(`Cannot pay invoice in '${linkedInvoice.status}' state.`);
+          }
+          targetPaise = Math.min(
+            outstandingPaise,
+            linkedInvoice.outstandingBalancePaise || toPaise(linkedInvoice.totalAmount)
+          );
+        } else if (params.customAmountINR !== undefined && params.customAmountINR !== null) {
+          targetPaise = toPaise(Number(params.customAmountINR));
+        }
+
+        if (targetPaise <= 0) {
+          throw new Error('Payment amount must be greater than ₹0.');
+        }
+        if (targetPaise > outstandingPaise) {
+          throw new Error(
+            `Overpayment rejected: Amount ₹${fromPaise(targetPaise).toLocaleString('en-IN')} exceeds remaining balance of ₹${fromPaise(outstandingPaise).toLocaleString('en-IN')}.`
+          );
+        }
+
+        return {
+          amountINR: fromPaise(targetPaise),
+          amountPaise: targetPaise,
+          description: `FranchiseBridge Commission Settlement (${agreement.agreementNumber})`,
+        };
+      }
+
       if (!params.customAmountINR || params.customAmountINR <= 0) {
         throw new Error('Custom amount in INR is required for brokerage commission transactions.');
       }
@@ -223,13 +329,23 @@ export class PaymentService {
       };
     }
 
+    // Atomic balance reservation for commission collections across online & offline channels
+    let commissionReserved = false;
+    if (params.purpose === 'commission' && params.entityId && mongoose.connection.readyState === 1) {
+      const reservation = await reserveCommissionCollectionPaise(params.entityId, amountPaise);
+      if (!reservation.reserved) {
+        throw new Error(reservation.reason || 'Unable to reserve commission payment amount.');
+      }
+      commissionReserved = true;
+    }
+
     const txRef = this.generateTransactionReference();
     let gatewayOrderId = '';
     const isLive = this.isRazorpayLive();
 
     if (isLive) {
       try {
-        // Real Razorpay Orders REST API
+        // Real Razorpay Orders REST API (TEST MODE enforced when RAZORPAY_MODE=test)
         const authHeader = 'Basic ' + Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64');
         const res = await fetch('https://api.razorpay.com/v1/orders', {
           method: 'POST',
@@ -244,9 +360,11 @@ export class PaymentService {
             notes: {
               userId: params.userId.toString(),
               purpose: params.purpose,
+              entityId: params.entityId ? params.entityId.toString() : '',
               planId: params.planId || '',
               packageId: params.packageId || '',
               description,
+              mode: env.RAZORPAY_MODE,
             },
           }),
         });
@@ -259,39 +377,58 @@ export class PaymentService {
         const orderData: any = await res.json();
         gatewayOrderId = orderData.id;
       } catch (err: any) {
-        console.error('[PaymentService] Razorpay Live Order API Error:', err.message);
+        if (commissionReserved && params.entityId) {
+          await releaseCommissionReservationPaise(params.entityId, amountPaise).catch(() => null);
+        }
+        console.error('[PaymentService] Razorpay Order API Error:', err.message);
         throw err;
       }
     } else {
       if (env.isProduction) {
+        if (commissionReserved && params.entityId) {
+          await releaseCommissionReservationPaise(params.entityId, amountPaise).catch(() => null);
+        }
         throw new Error('Payment gateway credentials (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET) are unconfigured in production.');
       }
-      // Configuration-ready sandbox mode for development/test
+      // Configuration-ready sandbox test mode for local development/automated tests
       gatewayOrderId = `order_test_${Date.now()}_${Math.random().toString(36).substring(4, 10)}`;
     }
 
-    const transaction = await PaymentTransaction.create({
-      transactionReference: txRef,
-      user: params.userId,
-      purpose: params.purpose,
-      entityType: params.entityType,
-      entityId: params.entityId ? new Types.ObjectId(params.entityId.toString()) : undefined,
-      amount: amountINR,
-      amountPaise,
-      currency: 'INR',
-      status: 'created',
-      gateway: 'razorpay',
-      gatewayOrderId,
-      idempotencyKey,
-      isSandbox: !isLive,
-      metadata: {
-        description,
-        planId: params.planId,
-        packageId: params.packageId,
-        billingInterval: params.billingInterval || 'monthly',
-        ...params.metadata,
-      },
-    });
+    let transaction: IPaymentTransaction;
+    try {
+      transaction = await PaymentTransaction.create({
+        transactionReference: txRef,
+        user: params.userId,
+        purpose: params.purpose,
+        entityType: params.entityType || (params.purpose === 'commission' ? 'CommissionAgreement' : undefined),
+        entityId: params.entityId ? new Types.ObjectId(params.entityId.toString()) : undefined,
+        amount: amountINR,
+        amountPaise,
+        currency: 'INR',
+        status: 'created',
+        gateway: 'razorpay',
+        gatewayOrderId,
+        idempotencyKey,
+        retriedFromTransactionId: params.retriedFromTransactionId
+          ? new Types.ObjectId(params.retriedFromTransactionId.toString())
+          : undefined,
+        invoiceId: params.invoiceId ? new Types.ObjectId(params.invoiceId.toString()) : undefined,
+        isSandbox: !isLive,
+        metadata: {
+          description,
+          planId: params.planId,
+          packageId: params.packageId,
+          billingInterval: params.billingInterval || 'monthly',
+          razorpayMode: env.RAZORPAY_MODE,
+          ...params.metadata,
+        },
+      });
+    } catch (createErr) {
+      if (commissionReserved && params.entityId) {
+        await releaseCommissionReservationPaise(params.entityId, amountPaise).catch(() => null);
+      }
+      throw createErr;
+    }
 
     return {
       transaction,
@@ -346,11 +483,94 @@ export class PaymentService {
   }
 
   /**
+   * Verify Razorpay provider-side payment state via REST API when live/test keys are configured.
+   * Ensures amount, currency, order_id, and provider capture state match the server transaction.
+   */
+  public static async verifyProviderPaymentStatus(params: {
+    orderId: string;
+    paymentId: string;
+    expectedAmountPaise: number;
+  }): Promise<{
+    verified: boolean;
+    method?: string;
+    methodDetails?: Record<string, any>;
+    status?: string;
+    reason?: string;
+  }> {
+    if (!this.isRazorpayLive()) {
+      return { verified: true };
+    }
+
+    try {
+      const authHeader =
+        'Basic ' + Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64');
+      const res = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(params.paymentId)}`, {
+        method: 'GET',
+        headers: { Authorization: authHeader },
+      });
+
+      if (!res.ok) {
+        return { verified: false, reason: `Provider lookup returned HTTP ${res.status}` };
+      }
+
+      const rp: any = await res.json();
+      if (rp.order_id && rp.order_id !== params.orderId) {
+        return { verified: false, reason: 'Provider payment order_id mismatch' };
+      }
+      if (Number(rp.amount) !== Number(params.expectedAmountPaise)) {
+        return { verified: false, reason: 'Provider payment amount mismatch' };
+      }
+      if (String(rp.currency || '').toUpperCase() !== 'INR') {
+        return { verified: false, reason: 'Provider currency mismatch' };
+      }
+
+      if (rp.status === 'authorized') {
+        // Capture authorized payment explicitly in paise
+        const capRes = await fetch(
+          `https://api.razorpay.com/v1/payments/${encodeURIComponent(params.paymentId)}/capture`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: authHeader,
+            },
+            body: JSON.stringify({
+              amount: params.expectedAmountPaise,
+              currency: 'INR',
+            }),
+          }
+        );
+        if (!capRes.ok) {
+          return { verified: false, reason: 'Failed to capture authorized Razorpay payment' };
+        }
+      } else if (rp.status !== 'captured') {
+        return { verified: false, reason: `Unexpected Razorpay payment status: ${rp.status}` };
+      }
+
+      return {
+        verified: true,
+        method: rp.method,
+        status: 'captured',
+        methodDetails: {
+          method: rp.method,
+          bank: rp.bank,
+          wallet: rp.wallet,
+          vpa: rp.vpa ? String(rp.vpa).replace(/(.{2}).+(@.+)/, '$1***$2') : undefined,
+          cardLast4: rp.card?.last4,
+          cardNetwork: rp.card?.network,
+        },
+      };
+    } catch (err: any) {
+      return { verified: false, reason: err?.message || 'Razorpay verification request failed' };
+    }
+  }
+
+  /**
    * 3. Verify Webhook HMAC Signature
    */
   public static verifyWebhookSignature(rawBody: string, signature: string): boolean {
-    const secret = env.RAZORPAY_WEBHOOK_SECRET || env.JWT_SECRET;
-    if (!secret) return false;
+    const secret = env.RAZORPAY_WEBHOOK_SECRET || (env.isProduction ? '' : env.JWT_SECRET);
+    if (!secret || !signature) return false;
 
     try {
       const expected = crypto
@@ -376,6 +596,8 @@ export class PaymentService {
     gatewayPaymentId: string;
     gatewaySignature?: string;
     paymentMethod?: string;
+    paymentMethodDetails?: Record<string, any>;
+    fromWebhook?: boolean;
     billingDetails?: any;
   }): Promise<{ transaction: IPaymentTransaction; invoice?: IInvoice }> {
     const query: any = {};
@@ -387,17 +609,22 @@ export class PaymentService {
       query.gatewayOrderId = params.gatewayOrderId;
     }
 
+    const allowedSourceStatuses = params.fromWebhook
+      ? ['created', 'authorized', 'pending', 'cancelled', 'failed']
+      : ['created', 'authorized', 'pending'];
+
     // ------------------------------------------------------------------------
     // Atomic compare-and-swap to guarantee idempotency under concurrent webhook delivery
     // ------------------------------------------------------------------------
     const lockedTransaction = await PaymentTransaction.findOneAndUpdate(
-      { ...query, status: { $ne: 'captured' } },
+      { ...query, status: { $in: allowedSourceStatuses } },
       {
         $set: {
           status: 'captured',
           gatewayPaymentId: params.gatewayPaymentId,
           ...(params.gatewaySignature ? { gatewaySignature: params.gatewaySignature } : {}),
           ...(params.paymentMethod ? { paymentMethod: params.paymentMethod } : {}),
+          ...(params.paymentMethodDetails ? { paymentMethodDetails: params.paymentMethodDetails } : {}),
         },
       },
       { new: true }
@@ -491,101 +718,175 @@ export class PaymentService {
         featuredPaymentId: transaction._id,
       });
     } else if (transaction.purpose === 'commission' && transaction.entityId) {
-      // Link commission agreement settlement
+      // Link commission agreement settlement via single ledger source of truth
       const agreement = await CommissionAgreement.findById(transaction.entityId);
       if (agreement) {
-        agreement.receivedRevenue = (agreement.receivedRevenue || 0) + transaction.amount;
-        agreement.receivedRevenuePaise = Math.round(agreement.receivedRevenue * 100);
-        agreement.pendingCommission = Math.max(0, agreement.expectedCommission - agreement.receivedRevenue);
-        agreement.pendingCommissionPaise = Math.round(agreement.pendingCommission * 100);
-
-        if (agreement.receivedRevenue >= agreement.expectedCommission) {
-          agreement.status = 'COMPLETED';
+        const existingRefPayment = await CommissionPayment.findOne({
+          paymentReference: transaction.transactionReference,
+        });
+        if (!existingRefPayment) {
+          await CommissionPayment.create({
+            paymentReference: transaction.transactionReference,
+            agreement: agreement._id,
+            deal: agreement.deal,
+            amount: transaction.amount,
+            amountPaise: transaction.amountPaise,
+            currency: transaction.currency || 'INR',
+            paymentMethod: 'RAZORPAY',
+            paymentDate: new Date(),
+            payerName: user?.fullName || 'Franchise Partner',
+            payerRole: agreement.payer === 'investor' ? 'investor' : 'brand',
+            receivedBy: transaction.user,
+            status: 'VERIFIED',
+            notes: `Settled via digital payment ${transaction.gatewayPaymentId || transaction.transactionReference}`,
+            verifiedBy: transaction.user,
+            verifiedAt: new Date(),
+            paymentTransactionRef: transaction._id,
+          });
         }
 
-        await agreement.save();
-
-        // Record individual CommissionPayment entry
-        await CommissionPayment.create({
-          paymentReference: transaction.transactionReference,
-          agreement: agreement._id,
-          deal: agreement.deal,
-          amount: transaction.amount,
-          amountPaise: transaction.amountPaise,
-          currency: transaction.currency,
-          paymentMethod: 'BANK_TRANSFER',
-          paymentDate: new Date(),
-          payerName: user?.fullName || 'Franchise Partner',
-          payerRole: agreement.payer === 'investor' ? 'investor' : 'brand',
-          receivedBy: transaction.user,
-          status: 'VERIFIED',
-          notes: `Settled via digital payment ${transaction.gatewayPaymentId}`,
-          verifiedBy: transaction.user,
-          verifiedAt: new Date(),
-        });
-
+        await recalculateAgreementLedger(agreement._id);
         commissionAgreementRef = agreement._id as Types.ObjectId;
       }
     }
 
     // ------------------------------------------------------------------------
-    // Generate Tax Invoice with GST (18% in India)
+    // Generate / Synchronize Configurable Tax Invoice & Private PDF Receipt
     // ------------------------------------------------------------------------
-    const gstRate = 0.18;
-    const baseAmount = Math.round((transaction.amount / (1 + gstRate)) * 100) / 100;
-    const baseAmountPaise = Math.round(baseAmount * 100);
-    const gstAmount = Math.round((transaction.amount - baseAmount) * 100) / 100;
-    const gstAmountPaise = Math.round(gstAmount * 100);
+    const sellerCfg = await getConfiguredBillingDetails();
+    const gstRate = sellerCfg.taxEnabled ? sellerCfg.defaultGstRate : 0;
+    const baseAmountPaise = roundHalfUp(transaction.amountPaise / (1 + gstRate));
+    const baseAmount = fromPaise(baseAmountPaise);
+    const gstAmountPaise = Math.max(0, transaction.amountPaise - baseAmountPaise);
+    const gstAmount = fromPaise(gstAmountPaise);
 
     const billing = params.billingDetails || {
       fullName: user?.fullName || 'Platform Member',
       email: user?.email || 'billing@franchisebridge.com',
       phone: user?.phone || '',
       companyName: (transaction.metadata?.companyName as string) || '',
-      billingAddress: 'Registered Business Office',
+      billingAddress: sellerCfg.billingAddress || 'Registered Business Office',
       city: 'Mumbai',
       state: 'Maharashtra',
       country: 'India',
     };
 
-    const invoice = await Invoice.create({
-      invoiceNumber: this.generateInvoiceNumber(),
-      user: transaction.user,
-      transaction: transaction._id,
-      subscription: subscriptionRef,
-      commissionAgreement: commissionAgreementRef,
-      billingDetails: billing,
-      items: [
-        {
-          description: (transaction.metadata?.description as string) || `FranchiseBridge Service (${transaction.purpose})`,
-          quantity: 1,
-          unitPrice: baseAmount,
-          unitPricePaise: baseAmountPaise,
-          amount: baseAmount,
-          amountPaise: baseAmountPaise,
-        },
-      ],
-      subtotal: baseAmount,
-      subtotalPaise: baseAmountPaise,
-      gstRate,
-      gstAmount,
-      gstAmountPaise,
-      totalAmount: transaction.amount,
-      totalAmountPaise: transaction.amountPaise,
-      currency: transaction.currency,
-      status: 'paid',
-      issuedDate: new Date(),
-      paidDate: new Date(),
-    });
+    let invoice: IInvoice | null = null;
+    if (transaction.invoiceId && mongoose.connection.readyState === 1) {
+      const existingInv = await Invoice.findById(transaction.invoiceId);
+      if (existingInv) {
+        const newReceivedPaise = Math.min(
+          existingInv.totalAmountPaise || toPaise(existingInv.totalAmount),
+          (existingInv.amountReceivedPaise || 0) + transaction.amountPaise
+        );
+        const totalInvPaise = existingInv.totalAmountPaise || toPaise(existingInv.totalAmount);
+        const newOutstandingPaise = Math.max(0, totalInvPaise - newReceivedPaise);
+        existingInv.amountReceivedPaise = newReceivedPaise;
+        existingInv.amountReceived = fromPaise(newReceivedPaise);
+        existingInv.outstandingBalancePaise = newOutstandingPaise;
+        existingInv.outstandingBalance = fromPaise(newOutstandingPaise);
+        existingInv.paymentReference = transaction.gatewayPaymentId || transaction.transactionReference;
+        existingInv.status = newOutstandingPaise === 0 ? 'paid' : 'partially_paid';
+        if (newOutstandingPaise === 0) existingInv.paidDate = new Date();
+        await existingInv.save();
+        invoice = existingInv;
+      }
+    }
 
-    transaction.invoiceId = invoice._id as Types.ObjectId;
-    await transaction.save();
+    if (!invoice) {
+      invoice = await Invoice.create({
+        invoiceNumber: this.generateInvoiceNumber(),
+        invoiceType: 'tax_invoice',
+        user: transaction.user,
+        transaction: transaction._id,
+        subscription: subscriptionRef,
+        commissionAgreement: commissionAgreementRef,
+        billingDetails: billing,
+        sellerDetails: {
+          legalName: sellerCfg.legalName,
+          billingAddress: sellerCfg.billingAddress,
+          state: sellerCfg.state,
+          gstin: sellerCfg.gstin,
+          taxLabel: sellerCfg.taxLabel,
+          complianceNote: sellerCfg.complianceNote,
+        },
+        items: [
+          {
+            description: (transaction.metadata?.description as string) || `FranchiseBridge Service (${transaction.purpose})`,
+            quantity: 1,
+            unitPrice: baseAmount,
+            unitPricePaise: baseAmountPaise,
+            amount: baseAmount,
+            amountPaise: baseAmountPaise,
+          },
+        ],
+        subtotal: baseAmount,
+        subtotalPaise: baseAmountPaise,
+        gstRate,
+        gstAmount,
+        gstAmountPaise,
+        totalAmount: transaction.amount,
+        totalAmountPaise: transaction.amountPaise,
+        amountReceived: transaction.amount,
+        amountReceivedPaise: transaction.amountPaise,
+        outstandingBalance: 0,
+        outstandingBalancePaise: 0,
+        paymentReference: transaction.gatewayPaymentId || transaction.transactionReference,
+        currency: transaction.currency,
+        status: 'paid',
+        issuedDate: new Date(),
+        paidDate: new Date(),
+        notes: sellerCfg.complianceNote,
+      });
+
+      transaction.invoiceId = invoice._id as Types.ObjectId;
+      await transaction.save();
+    }
+
+    // Generate PDF invoice & receipt in private storage when DB connected
+    if (mongoose.connection.readyState === 1) {
+      try {
+        await InvoiceService.ensureInvoicePdf(invoice._id as Types.ObjectId);
+        await InvoiceService.generateReceiptPdf({ transactionId: transaction._id as Types.ObjectId });
+      } catch (pdfErr: any) {
+        console.warn('[PaymentService] Non-fatal PDF generation notice:', pdfErr?.message);
+      }
+
+      try {
+        await NotificationService.createNotification({
+          recipient: transaction.user,
+          type: 'payment_successful',
+          title: 'Payment Captured & Receipt Ready',
+          message: `Payment of INR ${transaction.amount.toLocaleString('en-IN')} (${transaction.transactionReference}) succeeded. Receipt & invoice ${invoice.invoiceNumber} are available for download.`,
+          actionUrl: '/payments',
+        });
+
+        if (user?.email) {
+          await EmailService.sendFinancialEventEmail({
+            to: user.email,
+            subject: `FranchiseBridge Payment Receipt: ${invoice.invoiceNumber}`,
+            headline: 'Payment Successful',
+            summary: `We have received your payment for ${transaction.metadata?.description || transaction.purpose}.`,
+            details: [
+              { label: 'Transaction Ref', value: transaction.transactionReference },
+              { label: 'Invoice Number', value: invoice.invoiceNumber },
+              { label: 'Amount Paid', value: `INR ${transaction.amount.toLocaleString('en-IN')}` },
+              { label: 'Mode', value: transaction.isSandbox ? 'Test Sandbox' : 'Razorpay Test Checkout' },
+            ],
+            ctaUrl: `${env.CLIENT_URL}/payments`,
+            ctaLabel: 'Download Receipt & Invoice',
+          });
+        }
+      } catch {
+        // Never fail capture on email transport error
+      }
+    }
 
     // Audit Log Entry
     await AuditLog.create({
       actor: transaction.user,
       actorRole: user?.role || 'user',
-      actorEmail: user?.email || '',
+      actorEmail: user?.email || 'system@franchisebridge.internal',
       action: 'PAYMENT_CAPTURED',
       entityType: 'PaymentTransaction',
       entityId: transaction._id.toString(),
@@ -602,79 +903,354 @@ export class PaymentService {
   }
 
   /**
-   * 5. Handle Webhook Events Idempotently
+   * 4B. Mark payment cancelled cleanly and release any atomic commission reservation.
    */
-  public static async handleWebhookEvent(event: string, payload: any): Promise<boolean> {
+  public static async markPaymentCancelled(params: {
+    transactionReference: string;
+    actorId: Types.ObjectId | string;
+    actorRole: string;
+    reason?: string;
+  }): Promise<IPaymentTransaction> {
+    const tx = await PaymentTransaction.findOne({ transactionReference: params.transactionReference });
+    if (!tx) throw new Error('Payment transaction not found.');
+    if (
+      tx.user.toString() !== params.actorId.toString() &&
+      params.actorRole !== 'admin' &&
+      params.actorRole !== 'super_admin'
+    ) {
+      const err: any = new Error('Forbidden: Cannot cancel another user transaction.');
+      err.statusCode = 403;
+      throw err;
+    }
+    if (['captured', 'refunded', 'partially_refunded'].includes(tx.status)) {
+      throw new Error(`Cannot cancel transaction already in '${tx.status}' state.`);
+    }
+
+    tx.status = 'cancelled';
+    tx.cancelledAt = new Date();
+    tx.cancellationReason = params.reason || 'Checkout dismissed by paying user';
+    await tx.save();
+
+    if (tx.purpose === 'commission' && tx.entityId && mongoose.connection.readyState === 1) {
+      await recalculateAgreementLedger(tx.entityId);
+    }
+
+    const cancelActor = await User.findById(params.actorId).select('email').lean();
+    await AuditLog.create({
+      actor: params.actorId,
+      actorRole: params.actorRole,
+      actorEmail: cancelActor?.email || 'user@franchisebridge.internal',
+      action: 'PAYMENT_CANCELLED',
+      entityType: 'PaymentTransaction',
+      entityId: tx._id.toString(),
+      details: { transactionReference: tx.transactionReference, reason: tx.cancellationReason },
+    });
+
+    return tx;
+  }
+
+  /**
+   * 4C. Mark payment failed cleanly, release reservation, and send failure alerts.
+   */
+  public static async markPaymentFailed(params: {
+    transactionReference: string;
+    actorId?: Types.ObjectId | string;
+    actorRole?: string;
+    failureCode?: string;
+    failureReason?: string;
+  }): Promise<IPaymentTransaction> {
+    const tx = await PaymentTransaction.findOne({ transactionReference: params.transactionReference });
+    if (!tx) throw new Error('Payment transaction not found.');
+
+    if (
+      params.actorId &&
+      tx.user.toString() !== params.actorId.toString() &&
+      params.actorRole !== 'admin' &&
+      params.actorRole !== 'super_admin'
+    ) {
+      const err: any = new Error('Forbidden: Cannot update another user transaction.');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (['captured', 'refunded', 'partially_refunded'].includes(tx.status)) {
+      return tx;
+    }
+
+    tx.status = 'failed';
+    tx.failureCode = params.failureCode || 'PAYMENT_FAILED';
+    tx.failureReason = params.failureReason || 'Payment failed at gateway';
+    await tx.save();
+
+    if (tx.purpose === 'commission' && tx.entityId && mongoose.connection.readyState === 1) {
+      await recalculateAgreementLedger(tx.entityId);
+    }
+
+    let failedActorEmail = 'webhook@razorpay.internal';
+    if (mongoose.connection.readyState === 1) {
+      const u = await User.findById(tx.user).lean();
+      if (u?.email) failedActorEmail = u.email;
+      await NotificationService.createNotification({
+        recipient: tx.user,
+        type: 'payment_failed',
+        title: 'Payment Failed',
+        message: `Your payment of INR ${tx.amount.toLocaleString('en-IN')} (${tx.transactionReference}) failed: ${tx.failureReason}. You may retry from your Payments dashboard.`,
+        actionUrl: '/payments',
+      });
+      if (u?.email) {
+        await EmailService.sendFinancialEventEmail({
+          to: u.email,
+          subject: `FranchiseBridge Payment Failed: ${tx.transactionReference}`,
+          headline: 'Payment Attempt Unsuccessful',
+          summary: 'Your recent payment attempt did not complete. No funds were credited.',
+          details: [
+            { label: 'Reference', value: tx.transactionReference },
+            { label: 'Amount', value: `INR ${tx.amount.toLocaleString('en-IN')}` },
+            { label: 'Reason', value: tx.failureReason || 'Declined by provider' },
+          ],
+          ctaUrl: `${env.CLIENT_URL}/payments`,
+          ctaLabel: 'Retry Payment',
+        });
+      }
+    }
+
+    await AuditLog.create({
+      actor: params.actorId || tx.user,
+      actorRole: params.actorRole || 'user',
+      actorEmail: failedActorEmail,
+      action: 'PAYMENT_FAILED',
+      entityType: 'PaymentTransaction',
+      entityId: tx._id.toString(),
+      details: {
+        transactionReference: tx.transactionReference,
+        failureCode: tx.failureCode,
+        failureReason: tx.failureReason,
+      },
+    });
+
+    return tx;
+  }
+
+  /**
+   * 5. Hardened Idempotent Webhook Handler with event audit trail & out-of-order safety.
+   * Supports: payment.authorized, payment.captured, order.paid, payment.failed,
+   * refund.created, refund.processed, refund.failed.
+   */
+  public static async handleWebhookEvent(
+    event: string,
+    payload: any,
+    options?: { eventId?: string; signatureVerified?: boolean }
+  ): Promise<{ handled: boolean; status: string; eventId: string }> {
     const paymentEntity = payload?.payment?.entity;
     const orderEntity = payload?.order?.entity;
+    const refundEntity = payload?.refund?.entity;
 
-    if (event === 'payment.captured' || event === 'order.paid') {
-      const orderId = paymentEntity?.order_id || orderEntity?.id;
-      const paymentId = paymentEntity?.id || 'pay_wh_' + Date.now();
-      const paymentMethod = paymentEntity?.method;
+    const gatewayOrderId = paymentEntity?.order_id || orderEntity?.id;
+    const gatewayPaymentId = paymentEntity?.id || refundEntity?.payment_id;
+    const gatewayRefundId = refundEntity?.id;
+    const eventId =
+      options?.eventId ||
+      `wh_${event}_${gatewayPaymentId || gatewayOrderId || gatewayRefundId || 'unknown'}_${
+        paymentEntity?.created_at || refundEntity?.created_at || orderEntity?.created_at || Date.now()
+      }`;
 
-      if (!orderId) return false;
-
-      const transaction = await PaymentTransaction.findOne({ gatewayOrderId: orderId });
-      if (!transaction) {
-        console.warn(`[PaymentService] Webhook received for unknown order: ${orderId}`);
-        return false;
+    let webhookRecord: any = null;
+    if (mongoose.connection.readyState === 1) {
+      const existingEvent = await WebhookEvent.findOne({ eventId });
+      if (existingEvent && existingEvent.processingStatus === 'processed') {
+        await WebhookEvent.updateOne({ _id: existingEvent._id }, { $inc: { attempts: 1 } });
+        return { handled: true, status: 'ignored_duplicate', eventId };
       }
 
-      await this.captureAndFulfill({
-        transactionId: transaction._id as Types.ObjectId,
-        gatewayPaymentId: paymentId,
-        paymentMethod,
-      });
-
-      return true;
+      webhookRecord =
+        existingEvent ||
+        (await WebhookEvent.create({
+          eventId,
+          provider: 'razorpay',
+          eventType: event,
+          signatureVerified: Boolean(options?.signatureVerified),
+          processingStatus: 'received',
+          gatewayOrderId,
+          gatewayPaymentId,
+          gatewayRefundId,
+          payloadSummary: {
+            event,
+            amountPaise: paymentEntity?.amount || orderEntity?.amount || refundEntity?.amount,
+            currency: paymentEntity?.currency || orderEntity?.currency,
+            method: paymentEntity?.method,
+            status: paymentEntity?.status || refundEntity?.status,
+          },
+        }));
     }
 
-    if (event === 'payment.failed') {
-      const orderId = paymentEntity?.order_id;
-      if (!orderId) return false;
+    const markEvent = async (
+      status: 'processed' | 'ignored_duplicate' | 'ignored_out_of_order' | 'failed',
+      txId?: Types.ObjectId,
+      errMsg?: string
+    ) => {
+      if (webhookRecord) {
+        webhookRecord.processingStatus = status;
+        if (txId) webhookRecord.transactionRef = txId;
+        if (errMsg) webhookRecord.lastError = errMsg;
+        webhookRecord.processedAt = new Date();
+        await webhookRecord.save();
+      }
+      return { handled: status !== 'failed', status, eventId };
+    };
 
-      const transaction = await PaymentTransaction.findOne({ gatewayOrderId: orderId });
-      if (transaction && transaction.status !== 'captured') {
-        transaction.status = 'failed';
-        transaction.failureCode = paymentEntity?.error_code || 'BAD_REQUEST_ERROR';
-        transaction.failureReason = paymentEntity?.error_description || 'Payment rejected by bank or card issuer';
-        await transaction.save();
+    try {
+      if (event === 'payment.authorized') {
+        if (!gatewayOrderId) return await markEvent('ignored_out_of_order');
+        const tx = await PaymentTransaction.findOne({ gatewayOrderId });
+        if (!tx) return await markEvent('ignored_out_of_order');
 
-        // Mark subscription past_due if applicable
-        if (transaction.purpose === 'subscription') {
-          await Subscription.findOneAndUpdate(
-            { user: transaction.user, planType: 'franchisor' },
-            { status: 'past_due' }
-          );
+        // Out-of-order guard: never downgrade captured / refunded transactions
+        if (['captured', 'refunded', 'partially_refunded'].includes(tx.status)) {
+          return await markEvent('ignored_out_of_order', tx._id as Types.ObjectId);
         }
+
+        tx.status = 'authorized';
+        tx.gatewayPaymentId = gatewayPaymentId || tx.gatewayPaymentId;
+        tx.paymentMethod = paymentEntity?.method || tx.paymentMethod;
+        tx.paymentMethodDetails = {
+          method: paymentEntity?.method,
+          bank: paymentEntity?.bank,
+          wallet: paymentEntity?.wallet,
+          vpa: paymentEntity?.vpa ? String(paymentEntity.vpa).replace(/(.{2}).+(@.+)/, '$1***$2') : undefined,
+        };
+        if (!tx.webhookEvents?.includes(eventId)) tx.webhookEvents = [...(tx.webhookEvents || []), eventId];
+        await tx.save();
+
+        if (mongoose.connection.readyState === 1) {
+          await NotificationService.createNotification({
+            recipient: tx.user,
+            type: 'payment_pending',
+            title: 'Payment Authorized - Awaiting Capture',
+            message: `Your payment ${tx.transactionReference} is authorized and awaiting capture confirmation.`,
+            actionUrl: '/payments',
+          });
+        }
+        return await markEvent('processed', tx._id as Types.ObjectId);
       }
-      return true;
-    }
 
-    if (event === 'refund.processed') {
-      const refundEntity = payload?.refund?.entity;
-      const paymentId = refundEntity?.payment_id;
-      const gatewayRefundId = refundEntity?.id;
-      if (!paymentId) return false;
+      if (event === 'payment.captured' || event === 'order.paid') {
+        const orderId = gatewayOrderId;
+        const paymentId = gatewayPaymentId || `pay_wh_${Date.now()}`;
+        if (!orderId) return await markEvent('ignored_out_of_order');
 
-      const transaction = await PaymentTransaction.findOne({ gatewayPaymentId: paymentId });
-      if (transaction) {
-        const refundAmount = refundEntity?.amount ? refundEntity.amount / 100 : transaction.amount;
-        const reason = refundEntity?.notes?.reason || 'Customer refund processed via gateway';
+        const transaction = await PaymentTransaction.findOne({ gatewayOrderId: orderId });
+        if (!transaction) {
+          return await markEvent('ignored_out_of_order');
+        }
 
-        await this.processRefund(
-          transaction._id,
-          reason,
-          transaction.user,
-          refundAmount,
-          gatewayRefundId
+        await this.captureAndFulfill({
+          transactionId: transaction._id as Types.ObjectId,
+          gatewayPaymentId: paymentId,
+          paymentMethod: paymentEntity?.method,
+          fromWebhook: true,
+          paymentMethodDetails: paymentEntity
+            ? {
+                method: paymentEntity.method,
+                bank: paymentEntity.bank,
+                wallet: paymentEntity.wallet,
+                vpa: paymentEntity.vpa
+                  ? String(paymentEntity.vpa).replace(/(.{2}).+(@.+)/, '$1***$2')
+                  : undefined,
+              }
+            : undefined,
+        });
+
+        await PaymentTransaction.updateOne(
+          { _id: transaction._id },
+          { $addToSet: { webhookEvents: eventId } }
         );
-      }
-      return true;
-    }
 
-    return true;
+        return await markEvent('processed', transaction._id as Types.ObjectId);
+      }
+
+      if (event === 'payment.failed') {
+        if (!gatewayOrderId) return await markEvent('ignored_out_of_order');
+        const transaction = await PaymentTransaction.findOne({ gatewayOrderId });
+        if (!transaction) return await markEvent('ignored_out_of_order');
+
+        if (['captured', 'refunded', 'partially_refunded'].includes(transaction.status)) {
+          return await markEvent('ignored_out_of_order', transaction._id as Types.ObjectId);
+        }
+
+        await this.markPaymentFailed({
+          transactionReference: transaction.transactionReference,
+          failureCode: paymentEntity?.error_code || 'GATEWAY_FAILED',
+          failureReason: paymentEntity?.error_description || 'Payment rejected by bank or card issuer',
+        });
+
+        return await markEvent('processed', transaction._id as Types.ObjectId);
+      }
+
+      if (event === 'refund.created') {
+        const tx = gatewayPaymentId
+          ? await PaymentTransaction.findOne({ gatewayPaymentId })
+          : gatewayOrderId
+          ? await PaymentTransaction.findOne({ gatewayOrderId })
+          : null;
+        if (!tx) return await markEvent('ignored_out_of_order');
+
+        await AuditLog.create({
+          actor: tx.user,
+          actorRole: 'system',
+          actorEmail: 'webhook@razorpay.internal',
+          action: 'WEBHOOK_REFUND_CREATED',
+          entityType: 'PaymentTransaction',
+          entityId: tx._id.toString(),
+          details: { eventId, gatewayRefundId, amountPaise: refundEntity?.amount },
+        });
+        return await markEvent('processed', tx._id as Types.ObjectId);
+      }
+
+      if (event === 'refund.processed') {
+        const tx = gatewayPaymentId
+          ? await PaymentTransaction.findOne({ gatewayPaymentId })
+          : gatewayOrderId
+          ? await PaymentTransaction.findOne({ gatewayOrderId })
+          : null;
+        if (!tx) return await markEvent('ignored_out_of_order');
+
+        // Out-of-order guard: if refund.processed arrives before payment.captured, fulfill capture first safely
+        if (['created', 'authorized', 'pending'].includes(tx.status)) {
+          await this.captureAndFulfill({
+            transactionId: tx._id as Types.ObjectId,
+            gatewayPaymentId: gatewayPaymentId || tx.gatewayPaymentId || `pay_wh_${Date.now()}`,
+            fromWebhook: true,
+          });
+        }
+
+        const refundAmount = refundEntity?.amount ? refundEntity.amount / 100 : tx.amount;
+        const reason = refundEntity?.notes?.reason || 'Refund processed via Razorpay webhook';
+
+        await this.processRefund(tx._id, reason, tx.user, refundAmount, gatewayRefundId);
+        return await markEvent('processed', tx._id as Types.ObjectId);
+      }
+
+      if (event === 'refund.failed') {
+        const tx = gatewayPaymentId ? await PaymentTransaction.findOne({ gatewayPaymentId }) : null;
+        if (tx) {
+          await AuditLog.create({
+            actor: tx.user,
+            actorRole: 'system',
+            actorEmail: 'webhook@razorpay.internal',
+            action: 'WEBHOOK_REFUND_FAILED',
+            entityType: 'PaymentTransaction',
+            entityId: tx._id.toString(),
+            details: { eventId, gatewayRefundId, reason: refundEntity?.status },
+          });
+        }
+        return await markEvent('processed', tx?._id as Types.ObjectId | undefined);
+      }
+
+      return await markEvent('processed');
+    } catch (err: any) {
+      await markEvent('failed', undefined, err?.message);
+      throw err;
+    }
   }
 
   /**
@@ -743,8 +1319,45 @@ export class PaymentService {
     const isFullRefund = newRemainingAmount === 0 || newRefundedAmount >= existing.amount;
     const nextStatus: PaymentStatus = isFullRefund ? 'refunded' : 'partially_refunded';
 
+    let resolvedGatewayRefundId = gatewayRefundId;
+    if (
+      !resolvedGatewayRefundId &&
+      this.isRazorpayLive() &&
+      existing.gatewayPaymentId &&
+      !existing.gatewayPaymentId.startsWith('pay_test_') &&
+      !existing.gatewayPaymentId.startsWith('pay_sim_') &&
+      !existing.gatewayPaymentId.startsWith('pay_wh_')
+    ) {
+      const authHeader =
+        'Basic ' + Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64');
+      const rpRes = await fetch(
+        `https://api.razorpay.com/v1/payments/${encodeURIComponent(existing.gatewayPaymentId)}/refund`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: authHeader,
+          },
+          body: JSON.stringify({
+            amount: Math.round(thisRefundAmount * 100),
+            notes: {
+              reason,
+              transactionReference: existing.transactionReference,
+            },
+          }),
+        }
+      );
+      if (!rpRes.ok) {
+        const errBody: any = await rpRes.json().catch(() => ({}));
+        throw new Error(errBody?.error?.description || `Razorpay refund failed (HTTP ${rpRes.status})`);
+      }
+      const rpRefundData: any = await rpRes.json();
+      resolvedGatewayRefundId = rpRefundData.id;
+    }
+
     const refundId =
-      gatewayRefundId || `rfnd_manual_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      resolvedGatewayRefundId ||
+      `rfnd_manual_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
     const refundRecord: IRefundDetail = {
       refundId,
@@ -784,15 +1397,54 @@ export class PaymentService {
 
     const transaction = lockedTransaction;
 
-    // 5. Update linked invoice status
+    // 5. Update linked invoice status & issue Credit Note when connected to live DB
     if (transaction.invoiceId) {
       await Invoice.findByIdAndUpdate(transaction.invoiceId, {
         status: isFullRefund ? 'refunded' : 'partially_refunded',
       });
+      if (mongoose.connection.readyState === 1) {
+        try {
+          await InvoiceService.createCreditNoteForRefund({
+            originalInvoiceId: transaction.invoiceId,
+            refundAmountINR: thisRefundAmount,
+            reason,
+            actorId: adminUserId,
+          });
+        } catch {
+          // Do not fail refund on credit note PDF side-effect
+        }
+      }
     }
 
-    // 6. Entitlement Revocation: Full refund revokes entitlements; partial refund preserves them
-    if (isFullRefund) {
+    // 6. Entitlement & Commission Revocation: Full refund revokes entitlements; partial or full refund updates commission ledger
+    if (transaction.purpose === 'commission' && transaction.entityId) {
+      const linkedPayment = await CommissionPayment.findOne({
+        $or: [
+          { paymentTransactionRef: transaction._id },
+          { paymentReference: transaction.transactionReference },
+        ],
+      });
+      if (linkedPayment) {
+        const refPaise = Math.round(thisRefundAmount * 100);
+        linkedPayment.refundedAmountPaise = Math.min(
+          linkedPayment.amountPaise || Math.round(linkedPayment.amount * 100),
+          (linkedPayment.refundedAmountPaise || 0) + refPaise
+        );
+        linkedPayment.refundedAmount = linkedPayment.refundedAmountPaise / 100;
+        linkedPayment.refunds.push({
+          refundId,
+          amount: thisRefundAmount,
+          amountPaise: refPaise,
+          type: 'refund',
+          reason: reason || 'Gateway refund processed',
+          processedBy: adminUserId ? new Types.ObjectId(adminUserId.toString()) : transaction.user,
+          processedAt: new Date(),
+        });
+        linkedPayment.status = isFullRefund ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
+        await linkedPayment.save();
+        await recalculateAgreementLedger(transaction.entityId);
+      }
+    } else if (isFullRefund) {
       if (transaction.purpose === 'subscription' || transaction.purpose === 'investor_premium') {
         await Subscription.findOneAndUpdate(
           { user: transaction.user, planId: transaction.metadata?.planId },
@@ -806,7 +1458,38 @@ export class PaymentService {
       }
     }
 
-    // 7. Audit Log Entry
+    // 7. Notification, Email & Audit Log Entry
+    if (mongoose.connection.readyState === 1) {
+      try {
+        await NotificationService.createNotification({
+          recipient: transaction.user,
+          type: 'refund_processed',
+          title: 'Payment Refund Processed',
+          message: `Refund of INR ${thisRefundAmount.toLocaleString('en-IN')} (${refundId}) for ${transaction.transactionReference} has been processed.`,
+          actionUrl: '/payments',
+        });
+        const refundedUser = await User.findById(transaction.user).lean();
+        if (refundedUser?.email) {
+          await EmailService.sendFinancialEventEmail({
+            to: refundedUser.email,
+            subject: `FranchiseBridge Refund Processed: ${transaction.transactionReference}`,
+            headline: isFullRefund ? 'Full Refund Processed' : 'Partial Refund Processed',
+            summary: `Your refund has been recorded and a credit note has been issued.`,
+            details: [
+              { label: 'Original Transaction', value: transaction.transactionReference },
+              { label: 'Refund Reference', value: refundId },
+              { label: 'Refund Amount', value: `INR ${thisRefundAmount.toLocaleString('en-IN')}` },
+              { label: 'Reason', value: reason },
+            ],
+            ctaUrl: `${env.CLIENT_URL}/payments`,
+            ctaLabel: 'View Credit Note & Ledger',
+          });
+        }
+      } catch {
+        // Non-fatal notification
+      }
+    }
+
     const adminUser = adminUserId ? await User.findById(adminUserId) : null;
     await AuditLog.create({
       actor: adminUserId || new Types.ObjectId(),
@@ -858,6 +1541,22 @@ export class PaymentService {
     activeSubscriptionsCount: number;
     activeFeaturedListingsCount: number;
     recentTransactions: IPaymentTransaction[];
+    // Phase C unified financial monitoring extensions
+    onlineCollectionINR?: number;
+    offlineCollectionINR?: number;
+    earnedCommissionINR?: number;
+    outstandingCommissionINR?: number;
+    pendingVerificationINR?: number;
+    pendingVerificationCount?: number;
+    failedPaymentsCount?: number;
+    overdueInvoicesCount?: number;
+    overdueInvoicesAmountINR?: number;
+    webhooksProcessedCount?: number;
+    webhooksFailedCount?: number;
+    razorpayMode?: string;
+    recentInvoices?: any[];
+    recentWebhooks?: any[];
+    pendingOfflinePayments?: any[];
   }> {
     const transactions = await PaymentTransaction.find().sort({ createdAt: -1 });
 
@@ -869,6 +1568,7 @@ export class PaymentService {
     let featuredListingRevenueINR = 0;
     let pendingRevenueINR = 0;
     let failedRevenueINR = 0;
+    let failedPaymentsCount = 0;
     let totalRefundedINR = 0;
 
     for (const tx of transactions) {
@@ -878,7 +1578,6 @@ export class PaymentService {
         tx.status === 'refunded';
 
       if (wasCaptured) {
-        // Historical gross intake: always includes any captured payment
         grossCapturedCollectionsINR += tx.amount;
 
         if (tx.purpose === 'investor_premium' || tx.metadata?.planId === 'investor_premium') {
@@ -893,7 +1592,6 @@ export class PaymentService {
           featuredListingRevenueINR += tx.amount;
         }
 
-        // Tally refunds for this captured transaction
         if (tx.refundedAmount && tx.refundedAmount > 0) {
           totalRefundedINR += tx.refundedAmount;
         } else if (tx.refund?.amount) {
@@ -901,21 +1599,26 @@ export class PaymentService {
         } else if (tx.status === 'refunded') {
           totalRefundedINR += tx.amount;
         }
-      } else if (tx.status === 'pending' || tx.status === 'created') {
+      } else if (tx.status === 'pending' || tx.status === 'created' || tx.status === 'authorized') {
         pendingRevenueINR += tx.amount;
       } else if (tx.status === 'failed') {
         failedRevenueINR += tx.amount;
+        failedPaymentsCount += 1;
       }
     }
 
     const netCollectedAmountINR = Math.max(0, grossCapturedCollectionsINR - totalRefundedINR);
 
-    // Commission agreements projected & pending
+    // Commission agreements projected, earned, outstanding & channel split
     const agreements = await CommissionAgreement.find();
     let projectedCommissionsINR = 0;
+    let earnedCommissionINR = 0;
+    let outstandingCommissionINR = 0;
     for (const ag of agreements) {
+      if (ag.status === 'CANCELLED' || ag.status === 'TERMINATED') continue;
       projectedCommissionsINR += ag.expectedCommission || 0;
-      // Add any received revenue from agreements not recorded in transactions
+      earnedCommissionINR += ag.earnedCommission || 0;
+      outstandingCommissionINR += ag.pendingCommission || 0;
       if (ag.receivedRevenue && !brokerageRevenueINR) {
         brokerageRevenueINR += ag.receivedRevenue;
       }
@@ -931,6 +1634,52 @@ export class PaymentService {
       isFeatured: true,
       $or: [{ featuredUntil: { $exists: false } }, { featuredUntil: { $gt: now } }],
     });
+
+    // Live DB-backed extended metrics (skipped cleanly when running under non-DB Vitest unit mocks)
+    let onlineCollectionINR = netCollectedAmountINR;
+    let offlineCollectionINR = 0;
+    let pendingVerificationINR = 0;
+    let pendingVerificationCount = 0;
+    let overdueInvoicesCount = 0;
+    let overdueInvoicesAmountINR = 0;
+    let webhooksProcessedCount = 0;
+    let webhooksFailedCount = 0;
+    let recentInvoices: any[] = [];
+    let recentWebhooks: any[] = [];
+    let pendingOfflinePayments: any[] = [];
+
+    if (mongoose.connection.readyState === 1) {
+      const [allCommPayments, overdueInvoices, rInv, rWh, whProc, whFail] = await Promise.all([
+        CommissionPayment.find().populate('agreement', 'agreementNumber payer').sort({ createdAt: -1 }).lean(),
+        Invoice.find({ status: 'overdue', invoiceType: { $ne: 'credit_note' } }).lean(),
+        Invoice.find().sort({ createdAt: -1 }).limit(15).lean(),
+        WebhookEvent.find().sort({ createdAt: -1 }).limit(15).lean(),
+        WebhookEvent.countDocuments({ processingStatus: 'processed' }),
+        WebhookEvent.countDocuments({ processingStatus: 'failed' }),
+      ]);
+
+      for (const cp of allCommPayments) {
+        const isOnline = cp.paymentMethod === 'RAZORPAY' || Boolean(cp.paymentTransactionRef);
+        if (['SUBMITTED_FOR_VERIFICATION', 'PENDING', 'INITIATED'].includes(cp.status)) {
+          pendingVerificationINR += cp.amount || 0;
+          pendingVerificationCount += 1;
+          pendingOfflinePayments.push(cp);
+        } else if (['VERIFIED', 'PARTIALLY_REFUNDED'].includes(cp.status) && !isOnline) {
+          offlineCollectionINR += Math.max(0, (cp.amount || 0) - (cp.refundedAmount || 0));
+        }
+      }
+
+      onlineCollectionINR = netCollectedAmountINR;
+      overdueInvoicesCount = overdueInvoices.length;
+      overdueInvoicesAmountINR = overdueInvoices.reduce(
+        (sum, inv) => sum + (inv.outstandingBalance || inv.totalAmount || 0),
+        0
+      );
+      webhooksProcessedCount = whProc;
+      webhooksFailedCount = whFail;
+      recentInvoices = rInv;
+      recentWebhooks = rWh;
+    }
 
     return {
       capturedRevenueINR: grossCapturedCollectionsINR,
@@ -949,7 +1698,22 @@ export class PaymentService {
       projectedCommissionsINR,
       activeSubscriptionsCount,
       activeFeaturedListingsCount,
-      recentTransactions: transactions.slice(0, 10),
+      recentTransactions: transactions.slice(0, 15),
+      onlineCollectionINR,
+      offlineCollectionINR,
+      earnedCommissionINR,
+      outstandingCommissionINR,
+      pendingVerificationINR,
+      pendingVerificationCount,
+      failedPaymentsCount,
+      overdueInvoicesCount,
+      overdueInvoicesAmountINR,
+      webhooksProcessedCount,
+      webhooksFailedCount,
+      razorpayMode: env.RAZORPAY_MODE,
+      recentInvoices,
+      recentWebhooks,
+      pendingOfflinePayments,
     };
   }
 }

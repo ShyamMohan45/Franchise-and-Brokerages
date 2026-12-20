@@ -10,6 +10,18 @@ import { Meeting } from '../models/Meeting';
 import { User } from '../models/User';
 import { AuditLog } from '../models/AuditLog';
 import { Notification } from '../models/Notification';
+import { DealRoom } from '../models/DealRoom';
+import {
+  validateMandatoryDueDiligence,
+  initializeTrustedSignatureParticipants,
+  hasAllRequiredConfirmations,
+  syncDealRoomAndCrmClosure,
+} from '../utils/dealCompliance';
+import {
+  getFinancialSummaryAggregation,
+  isClosedLostStage,
+  isClosedWonStage,
+} from '../services/commissionService';
 import { sendSuccess, sendError } from '../utils/response';
 
 // -----------------------------------------------------------------------------
@@ -451,9 +463,13 @@ export async function getPipelineDeals(req: Request, res: Response): Promise<any
     columns[st].push(deal);
   }
 
-  const activeDeals = deals.filter((d) => d.stage !== 'CLOSED_WON' && d.stage !== 'CLOSED_LOST' && d.stage !== 'deal_closed' && d.stage !== 'lost_cancelled');
-  const closedWon = deals.filter((d) => d.stage === 'CLOSED_WON' || d.stage === 'deal_closed');
-  const closedLost = deals.filter((d) => d.stage === 'CLOSED_LOST' || d.stage === 'lost_cancelled');
+  const activeDeals = deals.filter((d) => !isClosedWonStage(d.stage) && !isClosedLostStage(d.stage));
+  const closedWon = deals.filter((d) => isClosedWonStage(d.stage));
+  const closedLost = deals.filter((d) => isClosedLostStage(d.stage));
+
+  const financialSummary = await getFinancialSummaryAggregation({
+    brokerId: filter.assignedBroker,
+  });
 
   return sendSuccess(res, {
     deals,
@@ -465,7 +481,11 @@ export async function getPipelineDeals(req: Request, res: Response): Promise<any
     closedLostCount: closedLost.length,
     totalPipelineValue: activeDeals.reduce((sum, d) => sum + (d.dealValue || 0), 0),
     totalWonValue: closedWon.reduce((sum, d) => sum + (d.dealValue || 0), 0),
-    totalCommissionEarned: closedWon.reduce((sum, d) => sum + (d.actualCommissionEarned || d.expectedCommission || 0), 0),
+    totalCommissionEarned: financialSummary.earnedCommission,
+    expectedCommission: financialSummary.expectedCommission,
+    receivedCommission: financialSummary.receivedCommission,
+    outstandingCommission: financialSummary.outstandingCommission,
+    refundedAmount: financialSummary.refundedAmount,
   });
 }
 
@@ -692,7 +712,7 @@ export async function convertLeadToDeal(req: Request, res: Response): Promise<an
 export async function updateDealStage(req: Request, res: Response): Promise<any> {
   const { id } = req.params;
   const user = req.user!;
-  const { stage, stageChangeNote, notes, dealValue, actualCommissionEarned, paymentStatus } = req.body;
+  const { stage, stageChangeNote, notes, dealValue } = req.body;
 
   if (!mongoose.Types.ObjectId.isValid(id)) {
     return sendError(res, 'Deal not found', 404);
@@ -708,7 +728,79 @@ export async function updateDealStage(req: Request, res: Response): Promise<any>
   }
 
   const oldStage = deal.stage;
+  const isClosingWon = stage === 'CLOSED_WON' || stage === 'deal_closed';
+  const isAlreadyClosedWon = oldStage === 'CLOSED_WON' || oldStage === 'deal_closed';
+
+  if (isClosingWon && isAlreadyClosedWon) {
+    return sendSuccess(res, deal, 'Deal is already closed won; duplicate closure event ignored.');
+  }
+
+  const linkedRoom = await DealRoom.findOne({ $or: [{ deal: deal._id }, { dealRef: deal._id }] });
+
+  if (isClosingWon) {
+    const ddCheck = await validateMandatoryDueDiligence({
+      dealId: deal._id,
+      dealRoomId: linkedRoom?._id,
+    });
+
+    if (!ddCheck.passed) {
+      return res.status(400).json({
+        success: false,
+        message: ddCheck.message,
+        data: {
+          completionPercentage: ddCheck.completionPercentage,
+          overallStatus: ddCheck.overallStatus,
+          outstanding: ddCheck.outstanding,
+        },
+      });
+    }
+
+    if (linkedRoom) {
+      await initializeTrustedSignatureParticipants(linkedRoom);
+      if (!hasAllRequiredConfirmations(linkedRoom)) {
+        return res.status(400).json({
+          success: false,
+          message:
+            'Cannot close deal as CLOSED_WON until both required business parties (Investor and Franchisor) have confirmed the current agreement in the Deal Room.',
+          data: {
+            dealRoomId: linkedRoom._id,
+            agreementVersion: linkedRoom.signatureRequest?.agreementVersion || 1,
+            participants: linkedRoom.signatureRequest?.participants || [],
+          },
+        });
+      }
+    }
+  }
+
+  if (notes !== undefined) deal.notes = notes;
+  if (dealValue !== undefined) deal.dealValue = dealValue;
+
   if (stage && stage !== deal.stage) {
+    if (isClosingWon) {
+      await deal.save();
+      const synced = await syncDealRoomAndCrmClosure({
+        room: linkedRoom,
+        dealId: deal._id,
+        actorId: user._id,
+        actorRole: user.role,
+        actorEmail: user.email,
+        source: 'crm_stage_update',
+        note: stageChangeNote,
+      });
+
+      await AuditLog.create({
+        actor: user._id,
+        actorRole: user.role,
+        actorEmail: user.email,
+        action: 'DEAL_STAGE_UPDATED',
+        entityType: 'BrokerageDeal',
+        entityId: deal._id.toString(),
+        details: { oldStage, newStage: 'CLOSED_WON', note: stageChangeNote },
+      });
+
+      return sendSuccess(res, synced.deal || deal, 'Deal closed and synchronized with Deal Room (commissions remain pending settlement)');
+    }
+
     deal.stage = stage;
     deal.stageHistory.push({
       stage,
@@ -725,20 +817,14 @@ export async function updateDealStage(req: Request, res: Response): Promise<any>
       timestamp: new Date(),
     });
 
-    if (stage === 'CLOSED_WON') {
+    if (stage === 'CLOSED_LOST' || stage === 'lost_cancelled') {
       deal.closedAt = new Date();
-      if (!deal.actualCommissionEarned) {
-        deal.actualCommissionEarned = deal.expectedCommission;
+      if (linkedRoom && linkedRoom.stage !== 'cancelled') {
+        linkedRoom.stage = 'cancelled';
+        await linkedRoom.save();
       }
-    } else if (stage === 'CLOSED_LOST') {
-      deal.closedAt = new Date();
     }
   }
-
-  if (notes !== undefined) deal.notes = notes;
-  if (dealValue !== undefined) deal.dealValue = dealValue;
-  if (actualCommissionEarned !== undefined) deal.actualCommissionEarned = actualCommissionEarned;
-  if (paymentStatus) deal.paymentStatus = paymentStatus;
 
   await deal.save();
 
@@ -1049,37 +1135,36 @@ export async function getCrmMetrics(req: Request, res: Response): Promise<any> {
     User.find({ role: { $in: ['broker', 'admin'] } }).select('fullName email phone role avatarUrl'),
   ]);
 
-  const activeDeals = deals.filter(
-    (d) => d.stage !== 'CLOSED_WON' && d.stage !== 'CLOSED_LOST' && d.stage !== 'deal_closed' && d.stage !== 'lost_cancelled'
-  );
-  const dealsWon = deals.filter((d) => d.stage === 'CLOSED_WON' || d.stage === 'deal_closed');
-  const dealsLost = deals.filter((d) => d.stage === 'CLOSED_LOST' || d.stage === 'lost_cancelled');
+  const activeDeals = deals.filter((d) => !isClosedWonStage(d.stage) && !isClosedLostStage(d.stage));
+  const dealsWon = deals.filter((d) => isClosedWonStage(d.stage));
+  const dealsLost = deals.filter((d) => isClosedLostStage(d.stage));
 
-  const totalWonValue = dealsWon.reduce((sum, d) => sum + (d.dealValue || 0), 0);
-  const totalCommissionEarned = dealsWon.reduce((sum, d) => sum + (d.actualCommissionEarned || d.expectedCommission || 0), 0);
+  const financialSummary = await getFinancialSummaryAggregation({
+    brokerId: filter.assignedBroker,
+  });
 
   // Broker-wise performance
   const brokerPerformance = await Promise.all(
     brokers.map(async (b) => {
-      const [assignedLeads, qualifiedLeads, brokerDeals] = await Promise.all([
+      const [assignedLeads, qualifiedLeads, brokerFin] = await Promise.all([
         Lead.countDocuments({ assignedBroker: b._id }),
         Lead.countDocuments({ assignedBroker: b._id, qualificationStatus: 'QUALIFIED' }),
-        BrokerageDeal.find({ assignedBroker: b._id }),
+        getFinancialSummaryAggregation({ brokerId: b._id }),
       ]);
-      const won = brokerDeals.filter((d) => d.stage === 'CLOSED_WON' || d.stage === 'deal_closed');
-      const active = brokerDeals.filter(
-        (d) => d.stage !== 'CLOSED_WON' && d.stage !== 'CLOSED_LOST' && d.stage !== 'deal_closed' && d.stage !== 'lost_cancelled'
-      );
       return {
         brokerId: b._id,
         name: b.fullName,
         email: b.email,
         assignedLeads,
         qualifiedLeads,
-        activeDeals: active.length,
-        dealsWon: won.length,
-        volumeWon: won.reduce((sum, d) => sum + (d.dealValue || 0), 0),
-        commissionEarned: won.reduce((sum, d) => sum + (d.actualCommissionEarned || d.expectedCommission || 0), 0),
+        activeDeals: brokerFin.activeDealsCount,
+        dealsWon: brokerFin.closedWonDealsCount,
+        volumeWon: brokerFin.totalWonValue,
+        expectedCommission: brokerFin.expectedCommission,
+        commissionEarned: brokerFin.earnedCommission,
+        receivedCommission: brokerFin.receivedCommission,
+        outstandingCommission: brokerFin.outstandingCommission,
+        refundedAmount: brokerFin.refundedAmount,
       };
     })
   );
@@ -1090,12 +1175,18 @@ export async function getCrmMetrics(req: Request, res: Response): Promise<any> {
     investorLeads,
     qualifiedInvestors,
     newEnquiries: newEnquiriesCount,
+    totalDeals: financialSummary.totalDeals,
     activeDeals: activeDeals.length,
     meetingsScheduled: scheduledMeetingsCount,
     dealsWon: dealsWon.length,
     dealsLost: dealsLost.length,
-    totalWonValue,
-    totalCommissionEarned,
+    pipelineValue: financialSummary.pipelineValue,
+    totalWonValue: financialSummary.totalWonValue,
+    expectedCommission: financialSummary.expectedCommission,
+    totalCommissionEarned: financialSummary.earnedCommission,
+    receivedCommission: financialSummary.receivedCommission,
+    outstandingCommission: financialSummary.outstandingCommission,
+    refundedAmount: financialSummary.refundedAmount,
     overdueFollowUps: overdueFollowUpsCount,
     overdueFollowups: overdueFollowUpsCount,
     brokerPerformance,
