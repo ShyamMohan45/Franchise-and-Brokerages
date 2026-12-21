@@ -103,6 +103,17 @@ interface DealRoomDetail {
   targetTerritory: string;
   stage: string;
   ndaSigned: boolean;
+  ndaStatus?: 'pending' | 'accepted';
+  hasVerifiedNda?: boolean;
+  ndaVersion?: number;
+  ndaTerms?: {
+    version: number;
+    title: string;
+    brandName: string;
+    targetTerritory: string;
+    summary: string;
+    clauses: Array<{ heading: string; body: string }>;
+  };
   completionPercentage?: number;
   outstandingCount?: number;
   rejectedOrClarificationCount?: number;
@@ -177,6 +188,12 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const [signSuccess, setSignSuccess] = useState(false);
   const [signError, setSignError] = useState('');
 
+  // Confidentiality NDA Acceptance
+  const [ndaChecked, setNdaChecked] = useState(false);
+  const [acceptingNda, setAcceptingNda] = useState(false);
+  const [ndaError, setNdaError] = useState('');
+  const [docsNdaRequired, setDocsNdaRequired] = useState(false);
+
   // Diligence update modal
   const [editingItem, setEditingItem] = useState<DiligenceItem | null>(null);
   const [newStatus, setNewStatus] = useState('');
@@ -203,7 +220,11 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
         headers: authHeaders,
       });
       const docsData = await docsRes.json();
-      if (docsData.success && docsData.data) {
+      if (docsRes.status === 403 && (docsData.code === 'NDA_REQUIRED' || docsData.code === 'MUTUAL_CONSENT_REQUIRED')) {
+        setDocsNdaRequired(true);
+        setDocuments([]);
+      } else if (docsData.success && docsData.data) {
+        setDocsNdaRequired(false);
         setDocuments(docsData.data);
       }
 
@@ -448,6 +469,40 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     }
   };
 
+  const handleAcceptNda = async () => {
+    if (!ndaChecked) {
+      setNdaError('Please confirm the Confidentiality NDA terms before accepting.');
+      return;
+    }
+    setAcceptingNda(true);
+    setNdaError('');
+    const token = typeof window !== 'undefined' ? localStorage.getItem('fb_auth_token') : null;
+    try {
+      const response = await fetch(`${API_V1_URL}/deal-rooms/${roomId}/nda/accept`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          accepted: true,
+          ndaVersion: room?.ndaVersion || 1,
+        }),
+      });
+      const data = await response.json();
+      if (data.success) {
+        setDocsNdaRequired(false);
+        fetchRoomData();
+      } else {
+        setNdaError(data.message || 'Unable to accept Confidentiality NDA.');
+      }
+    } catch (err: any) {
+      setNdaError(err?.message || 'Network error while accepting Confidentiality NDA.');
+    } finally {
+      setAcceptingNda(false);
+    }
+  };
+
   const handleSignDocument = async () => {
     setSigning(true);
     setSignError('');
@@ -572,6 +627,15 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
               <span className="px-2.5 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-700 text-[11px] font-semibold">
                 Stage: {room.stage.replace('_', ' ')}
               </span>
+              <span
+                className={`px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${
+                  room.hasVerifiedNda
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                }`}
+              >
+                {room.hasVerifiedNda ? 'Confidentiality NDA Verified' : 'NDA Pending Investor Acceptance'}
+              </span>
             </div>
             <h1 className="text-2xl font-bold text-[#14243A]">{room.roomName}</h1>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#64748B]">
@@ -614,6 +678,59 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
             </div>
           </div>
         </div>
+
+        {/* Reviewable Confidentiality NDA Terms Banner (visible prior to NDA acceptance) */}
+        {!room.hasVerifiedNda && (
+          <div className="surface-card p-5 border-amber-200 bg-amber-50/70 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-900 font-bold text-sm">
+                <Lock className="w-4 h-4 text-amber-700" />
+                <span>{room.ndaTerms?.title || `Confidentiality & Non-Disclosure Agreement (v${room.ndaVersion || 1})`}</span>
+              </div>
+              <span className="text-[11px] font-semibold text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-full">
+                Required to Unlock Confidential Vault
+              </span>
+            </div>
+            <p className="text-xs text-[#475569]">
+              {room.ndaTerms?.summary ||
+                'Confidential documents (FDDs, financials, SOPs) remain locked for this opportunity until the investor reviews and explicitly accepts these Confidentiality NDA terms.'}
+            </p>
+            {room.ndaTerms?.clauses && room.ndaTerms.clauses.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px] bg-white/90 p-3.5 rounded-xl border border-amber-200">
+                {room.ndaTerms.clauses.map((clause, idx) => (
+                  <div key={idx} className="space-y-0.5">
+                    <div className="font-bold text-[#14243A]">{clause.heading}</div>
+                    <p className="text-[#64748B] leading-relaxed">{clause.body}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+            {room.userRoleInRoom === 'investor' && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                <label className="flex items-start gap-2 text-xs text-[#14243A] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ndaChecked}
+                    onChange={(e) => setNdaChecked(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-[#315EFB]"
+                  />
+                  <span>
+                    I have reviewed all NDA terms (v{room.ndaVersion || 1}) and agree to strictly maintain confidentiality for this specific brand &amp; Deal Room.
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleAcceptNda}
+                  disabled={acceptingNda || !ndaChecked}
+                  className="btn-primary py-2 px-4 text-xs font-semibold shrink-0 disabled:opacity-50"
+                >
+                  {acceptingNda ? 'Recording Acceptance...' : 'Accept NDA Terms & Unlock Vault'}
+                </button>
+              </div>
+            )}
+            {ndaError && <p className="text-rose-600 text-[11px] font-medium">{ndaError}</p>}
+          </div>
+        )}
 
         {/* Main Tab Navigation */}
         <div className="flex border-b border-[#E7ECF2] gap-8 text-xs font-semibold">
@@ -807,7 +924,39 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
               </div>
 
               {/* Document List */}
-              {filteredDocs.length === 0 ? (
+              {docsNdaRequired ? (
+                <div className="p-8 text-center text-xs bg-amber-50 rounded-xl border border-amber-200 space-y-3">
+                  <Lock className="w-8 h-8 text-amber-600 mx-auto" />
+                  <h4 className="text-sm font-bold text-[#14243A]">Confidential Document Vault Locked</h4>
+                  <p className="text-[#64748B] max-w-md mx-auto">
+                    Explicit Confidentiality NDA acceptance from the investor is required before confidential FDDs, SOPs, and deal documents can be viewed or downloaded.
+                  </p>
+                  {room.userRoleInRoom === 'investor' && (
+                    <div className="max-w-md mx-auto pt-2 space-y-3 text-left bg-white p-4 rounded-xl border border-amber-200">
+                      <label className="flex items-start gap-2.5 text-xs text-[#14243A] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={ndaChecked}
+                          onChange={(e) => setNdaChecked(e.target.checked)}
+                          className="mt-0.5 rounded border-slate-300 text-[#315EFB]"
+                        />
+                        <span>
+                          I accept the FranchiseBridge Mutual Confidentiality & Non-Disclosure Terms (v{room.ndaVersion || 1}) and agree not to disclose brand financials or SOPs to third parties.
+                        </span>
+                      </label>
+                      {ndaError && <p className="text-rose-600 text-[11px] font-medium">{ndaError}</p>}
+                      <button
+                        type="button"
+                        onClick={handleAcceptNda}
+                        disabled={acceptingNda || !ndaChecked}
+                        className="w-full btn-primary py-2.5 text-xs font-semibold disabled:opacity-50"
+                      >
+                        {acceptingNda ? 'Recording NDA Acceptance...' : 'Accept Confidentiality NDA & Unlock Vault'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : filteredDocs.length === 0 ? (
                 <div className="p-12 text-center text-xs text-[#64748B] bg-[#F8FAFC] rounded-xl border border-[#E7ECF2] space-y-2">
                   <FileText className="w-8 h-8 text-[#64748B] mx-auto opacity-50" />
                   <p>No documents found in this category.</p>

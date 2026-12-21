@@ -124,27 +124,25 @@ export const getDueDiligenceChecklist = async (req: AuthRequest, res: Response):
     }).populate('franchiseListing', 'brandName industry investmentRange slug logoUrl ownerUser');
 
     if (checklist) {
-      const isPrivileged = role === 'admin' || role === 'super_admin' || role === 'broker';
+      const isAdmin = role === 'admin' || role === 'super_admin';
+      const isAssignedBroker =
+        role === 'broker' && checklist.assignedBroker?.toString() === userId;
       const isOwner =
         checklist.investor?.toString() === userId ||
         checklist.businessOwner?.toString() === userId ||
         listing?.ownerUser?.toString() === userId;
-      if (!isPrivileged && !isOwner) {
+      if (!isAdmin && !isAssignedBroker && !isOwner) {
         res.status(403).json({ success: false, message: 'Unauthorized to view this due diligence checklist.' });
         return;
       }
     }
 
     if (!checklist) {
-      checklist = await DueDiligenceChecklist.create({
-        franchiseListing: franchiseId,
-        investor: userId,
-        businessOwner: listing?.ownerUser,
-        items: DEFAULT_13_CATEGORIES,
-        completionPercentage: 46,
-        riskSummary: 'Initial legal review in progress. 6 of 13 categories verified with clean records.',
+      res.status(404).json({
+        success: false,
+        message: 'Due diligence checklist has not been initialized inside an authorized Deal Room yet.',
       });
-      await checklist.populate('franchiseListing', 'brandName industry investmentRange slug logoUrl');
+      return;
     }
 
     res.json({ success: true, data: checklist });
@@ -166,7 +164,10 @@ export const updateDueDiligenceItem = async (req: AuthRequest, res: Response): P
       return;
     }
 
-    const isPrivileged = role === 'admin' || role === 'super_admin' || role === 'broker';
+    const isAdmin = role === 'admin' || role === 'super_admin';
+    const isAssignedBroker =
+      role === 'broker' && checklist.assignedBroker?.toString() === userId;
+    const isPrivileged = isAdmin || isAssignedBroker;
     const isParticipant =
       checklist.investor?.toString() === userId || checklist.businessOwner?.toString() === userId;
 

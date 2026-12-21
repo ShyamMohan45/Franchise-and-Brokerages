@@ -15,9 +15,9 @@ import { createApplicationSchema, updateApplicationStatusSchema } from '../valid
 
 const router = Router();
 
-router.post('/', requireAuth, validate(createApplicationSchema), submitApplication);
-router.get('/my', requireAuth, getMyApplications);
-router.get('/business', requireAuth, getBusinessApplications);
+router.post('/', requireAuth, requireRole('investor'), validate(createApplicationSchema), submitApplication);
+router.get('/my', requireAuth, requireRole('investor'), getMyApplications);
+router.get('/business', requireAuth, requireRole('business_owner', 'brand_owner'), getBusinessApplications);
 router.get('/broker', requireAuth, requireRole('broker', 'admin', 'super_admin'), getBrokerApplications);
 router.get('/admin/all', requireAuth, requireRole('admin', 'super_admin', 'broker'), getBrokerApplications);
 router.get('/:id', requireAuth, getApplicationById);

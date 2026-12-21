@@ -7,7 +7,9 @@ import { DealDocument } from '../models/DealDocument';
 import { CommissionAgreement } from '../models/CommissionAgreement';
 import { Lead } from '../models/Lead';
 import { BrokerageDeal } from '../models/BrokerageDeal';
+import { DealRoom } from '../models/DealRoom';
 import { NotificationService } from '../services/notificationService';
+import { hasVerifiedNdaAcceptance } from '../utils/privacyAndAuth';
 import { sendSuccess, sendError } from '../utils/response';
 
 export async function getMyNotifications(req: Request, res: Response): Promise<any> {
@@ -223,7 +225,7 @@ export async function getReminders(req: Request, res: Response): Promise<any> {
       meetingUrl: m.meetingUrl,
     }));
 
-    // 4. Pending Document Reviews
+    // 4. Pending Document Reviews (respecting confidentiality & verified investor NDA gating)
     let docFilter: any = {
       status: { $in: ['PENDING', 'SUBMITTED', 'UNDER_REVIEW'] },
     };
@@ -232,12 +234,19 @@ export async function getReminders(req: Request, res: Response): Promise<any> {
       const brokerDeals = await BrokerageDeal.find({ assignedBroker: user._id }).select('_id');
       const dealIds = brokerDeals.map((d) => d._id);
       docFilter.deal = { $in: dealIds };
+    } else if (user.role === 'investor') {
+      docFilter.isInternalOnly = { $ne: true };
+      const investorRooms = await DealRoom.find({ investor: user._id })
+        .select('_id investor ndaSigned ndaAcceptedBy ndaAcceptedAt ndaVersion ndaParticipants')
+        .lean();
+      const verifiedRoomIds = investorRooms
+        .filter((r) => hasVerifiedNdaAcceptance(r))
+        .map((r) => r._id);
+      docFilter.dealRoom = { $in: verifiedRoomIds };
     } else if (!isAdmin) {
-      // Investors and Brand owners: find their documents
-      const userDeals = await BrokerageDeal.find({
-        $or: [{ investor: user._id }, { businessOwner: user._id }],
-      }).select('_id');
-      docFilter.deal = { $in: userDeals.map((d) => d._id) };
+      docFilter.isInternalOnly = { $ne: true };
+      const ownerDeals = await BrokerageDeal.find({ businessOwner: user._id }).select('_id');
+      docFilter.deal = { $in: ownerDeals.map((d) => d._id) };
     }
 
     const pendingDocs = await DealDocument.find(docFilter)

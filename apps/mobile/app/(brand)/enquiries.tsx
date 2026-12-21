@@ -42,8 +42,10 @@ export default function BrandEnquiriesScreen() {
 
   const renderEnquiryCard = ({ item }: { item: FranchiseApplication }) => {
     const investorName =
-      typeof item.investorUser === 'object' && item.investorUser?.fullName
-        ? item.investorUser.fullName
+      typeof item.investorUser === 'object'
+        ? item.investorUser?.isMasked
+          ? item.investorUser.anonymizedId || 'Confidential Candidate (Masked)'
+          : item.investorUser?.fullName || 'Qualified Investor'
         : 'Qualified Investor';
 
     return (

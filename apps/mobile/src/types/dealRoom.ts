@@ -257,6 +257,17 @@ export interface DealRoom {
   stage: DealRoomStage;
   ndaSigned: boolean;
   ndaSignedAt?: string;
+  ndaStatus?: 'pending' | 'accepted';
+  hasVerifiedNda?: boolean;
+  ndaVersion?: number;
+  ndaTerms?: {
+    version: number;
+    title: string;
+    brandName: string;
+    targetTerritory: string;
+    summary: string;
+    clauses: Array<{ heading: string; body: string }>;
+  };
   dueDiligenceChecklist?: DueDiligenceChecklist;
   completionPercentage: number;
   outstandingDocumentsCount: number;

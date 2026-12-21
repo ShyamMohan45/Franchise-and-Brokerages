@@ -13,13 +13,16 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../../src/theme';
 import { Header, Card, Badge, Button, RoleGuard } from '../../../src/components';
+import { useAuth } from '../../../src/hooks/useAuth';
 import { FranchiseService } from '../../../src/services/franchiseService';
 import { FranchiseListing } from '../../../src/types/franchise';
 import { EnquiryModal, formatCurrencyINR } from '../../../src/components/marketplace';
 
 export default function FranchiseDetailScreen() {
   const router = useRouter();
+  const { user } = useAuth();
   const { id } = useLocalSearchParams<{ id: string }>();
+  const isInvestor = user?.role === 'investor';
 
   const [listing, setListing] = useState<FranchiseListing | null>(null);
   const [isSaved, setIsSaved] = useState(false);
@@ -293,13 +296,21 @@ export default function FranchiseDetailScreen() {
             <Text style={styles.bottomSaveText}>{isSaved ? 'Saved' : 'Save'}</Text>
           </Pressable>
 
-          <Button
-            title="Submit Enquiry / Apply"
-            onPress={() => setIsEnquiryModalOpen(true)}
-            variant="primary"
-            size="lg"
-            style={{ flex: 1 }}
-          />
+          {isInvestor ? (
+            <Button
+              title="Submit Enquiry / Apply"
+              onPress={() => setIsEnquiryModalOpen(true)}
+              variant="primary"
+              size="lg"
+              style={{ flex: 1 }}
+            />
+          ) : (
+            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 10 }}>
+              <Text style={{ fontSize: 12, fontWeight: '600', color: colors.text.muted }}>
+                Investor account required to apply
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* Enquiry Modal */}

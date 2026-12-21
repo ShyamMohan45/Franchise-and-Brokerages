@@ -74,6 +74,21 @@ export interface IDealRoom extends Document {
   stage: DealRoomStage;
   ndaSigned: boolean;
   ndaSignedAt?: Date;
+  ndaStatus?: 'pending' | 'accepted';
+  ndaAcceptedBy?: Types.ObjectId;
+  ndaAcceptedRole?: string;
+  ndaAcceptedAt?: Date;
+  ndaAcceptanceMethod?: string;
+  ndaVersion?: number;
+  ndaIpAddress?: string;
+  ndaParticipants?: Array<{
+    userId: Types.ObjectId;
+    role: string;
+    acceptedAt: Date;
+    ndaVersion: number;
+    method: string;
+    ipAddress?: string;
+  }>;
   dueDiligenceChecklist?: Types.ObjectId;
   completionPercentage: number;
   outstandingDocumentsCount: number;
@@ -232,6 +247,41 @@ const dealRoomSchema = new Schema<IDealRoom>(
     ndaSignedAt: {
       type: Date,
     },
+    ndaStatus: {
+      type: String,
+      enum: ['pending', 'accepted'],
+      default: 'pending',
+    },
+    ndaAcceptedBy: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+    },
+    ndaAcceptedRole: {
+      type: String,
+    },
+    ndaAcceptedAt: {
+      type: Date,
+    },
+    ndaAcceptanceMethod: {
+      type: String,
+    },
+    ndaVersion: {
+      type: Number,
+      default: 1,
+    },
+    ndaIpAddress: {
+      type: String,
+    },
+    ndaParticipants: [
+      {
+        userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        role: { type: String, required: true },
+        acceptedAt: { type: Date, required: true },
+        ndaVersion: { type: Number, default: 1 },
+        method: { type: String, default: 'explicit_platform_nda' },
+        ipAddress: { type: String },
+      },
+    ],
     dueDiligenceChecklist: {
       type: Schema.Types.ObjectId,
       ref: 'DueDiligenceChecklist',

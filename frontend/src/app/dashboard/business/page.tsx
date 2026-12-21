@@ -3374,7 +3374,9 @@ export default function BusinessDashboardPage() {
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
                     <div>
                       <span className="text-sm font-bold text-navy-900">
-                        Candidate: {app.investorProfile?.fullName || "Verified Investor"}
+                        Candidate: {app.investorProfile?.isMasked || app.investorUser?.isMasked
+                        ? (app.investorProfile?.anonymizedId || app.investorUser?.anonymizedId || "Confidential Candidate (Identity Masked Until Mutual Consent)")
+                        : (app.investorProfile?.fullName || "Verified Investor")}
                       </span>
                       <span className="text-xs text-slate-500 ml-2">({app.proposedLocationCity})</span>
                     </div>

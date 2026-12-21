@@ -35,9 +35,11 @@ export interface FranchiseApplication {
   opportunityTitle?: string;
   investorUser: {
     _id: string;
-    fullName: string;
-    email: string;
+    fullName?: string;
+    email?: string;
     phone?: string;
+    anonymizedId?: string;
+    isMasked?: boolean;
   } | string;
   investorProfile?: any;
   businessOwnerUser: string;

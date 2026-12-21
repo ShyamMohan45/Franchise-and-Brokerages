@@ -3,6 +3,7 @@ import { AuthRequest } from '../middleware/auth';
 import { FranchiseListing, IFranchiseListing } from '../models/FranchiseListing';
 import { InvestorProfile, IInvestorProfile } from '../models/InvestorProfile';
 import { BusinessProfile } from '../models/BusinessProfile';
+import { getValidInvestorUserIds } from '../utils/privacyAndAuth';
 import { sendError, sendSuccess } from '../utils/response';
 
 export interface IMatchScoreBreakdown {
@@ -543,8 +544,9 @@ export const getSmartMatchesForFranchisor = async (req: AuthRequest, res: Respon
       };
     }
 
-    // 3. Query Real Registered Investor Profiles from Database
-    const investors = await InvestorProfile.find({});
+    // 3. Query Real Registered Investor Profiles from Database (excluding non-investor staff profiles)
+    const validInvestorIds = await getValidInvestorUserIds();
+    const investors = await InvestorProfile.find({ user: { $in: validInvestorIds } });
 
     if (!investors || investors.length === 0) {
       return sendSuccess(

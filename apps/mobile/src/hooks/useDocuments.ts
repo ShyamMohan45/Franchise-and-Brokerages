@@ -26,6 +26,7 @@ export function useDocuments(dealRoomId: string) {
         const data = await DealRoomService.getDealRoomDocuments(dealRoomId);
         setDocuments(data);
       } catch (err: any) {
+        setDocuments([]);
         setError(err?.message || 'Failed to load documents');
       } finally {
         setIsLoading(false);

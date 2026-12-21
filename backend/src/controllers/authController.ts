@@ -210,11 +210,7 @@ export async function getMe(req: Request, res: Response, next: NextFunction): Pr
     businessProfile = await BusinessProfile.findOne({ user: req.user._id });
   }
 
-  if (
-    req.user.role === 'investor' ||
-    req.user.role === 'admin' ||
-    req.user.role === 'super_admin'
-  ) {
+  if (req.user.role === 'investor') {
     investorProfile = await InvestorProfile.findOne({ user: req.user._id });
   }
 

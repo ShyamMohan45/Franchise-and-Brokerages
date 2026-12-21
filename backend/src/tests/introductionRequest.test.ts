@@ -107,10 +107,22 @@ describe('Milestone 2: Authorized Introduction Workflow & Mutual Privacy Consent
       expect(sanitized.businessOwnerUser.isMasked).toBe(true);
     });
 
+    it('Before mutual consent: Ambiguous MUTUALLY_ACCEPTED without party consent timestamps stays MASKED', () => {
+      const ambiguousIntro = {
+        ...mockIntro,
+        status: 'MUTUALLY_ACCEPTED',
+      };
+      const sanitized = sanitizeIntroductionForUser(ambiguousIntro, 'owner-user-1', 'business_owner');
+      expect(sanitized.investorProfile.fullName).toBeUndefined();
+      expect(sanitized.investorProfile.isMasked).toBe(true);
+    });
+
     it('After mutual consent (MUTUALLY_ACCEPTED): Direct contact details are unlocked for both parties', () => {
       const mutuallyAcceptedIntro = {
         ...mockIntro,
         status: 'MUTUALLY_ACCEPTED',
+        franchisorConsent: { consented: true, consentedAt: new Date() },
+        investorConsent: { consented: true, consentedAt: new Date() },
       };
 
       const franchisorSanitized = sanitizeIntroductionForUser(

@@ -15,6 +15,12 @@ import { User } from '../models/User';
 import { PRIVATE_STORAGE_DIR } from '../middleware/privateUpload';
 import { getStorageService } from '../services/storageService';
 import { env } from '../config/env';
+import { IntroductionRequest } from '../models/IntroductionRequest';
+import {
+  getDealRoomNdaTerms,
+  hasVerifiedNdaAcceptance,
+  isMutuallyConsentedIntroduction,
+} from '../utils/privacyAndAuth';
 import {
   validateMandatoryDueDiligence,
   validateEvidenceDocumentsForRoom,
@@ -185,11 +191,34 @@ export async function getOrCreateDealRoomForDeal(dealId: string): Promise<any> {
   const listing: any = deal.franchiseListing;
 
   if (!room) {
-    // Create new DealRoom safely under potential concurrency
+    // Verify mutual introduction consent if an introduction governs this pair/deal
+    if (deal.introductionRef) {
+      const intro = await IntroductionRequest.findById(deal.introductionRef);
+      if (!intro || !isMutuallyConsentedIntroduction(intro)) {
+        const err: any = new Error('Mutual consent from both investor and franchisor is required before initializing a Deal Room.');
+        err.code = 'MUTUAL_CONSENT_REQUIRED';
+        err.statusCode = 403;
+        throw err;
+      }
+    } else {
+      const pendingIntro = await IntroductionRequest.findOne({
+        investorUser: deal.investor?._id || deal.investor,
+        franchise: listing?._id || deal.franchiseListing,
+      }).sort({ createdAt: -1 });
+      if (pendingIntro && !isMutuallyConsentedIntroduction(pendingIntro)) {
+        const err: any = new Error('Mutual introduction consent is required before initializing a Deal Room for this inquiry.');
+        err.code = 'MUTUAL_CONSENT_REQUIRED';
+        err.statusCode = 403;
+        throw err;
+      }
+    }
+
+    // Create new DealRoom safely under potential concurrency (NDA must be explicitly accepted, never auto-signed)
     try {
       room = await DealRoom.create({
         deal: deal._id,
         dealRef: deal._id,
+        introduction: deal.introductionRef || undefined,
         franchiseListing: listing?._id || deal.franchiseListing,
         franchisor: deal.businessOwner,
         businessOwner: deal.businessOwner,
@@ -199,13 +228,14 @@ export async function getOrCreateDealRoomForDeal(dealId: string): Promise<any> {
         roomName: `${listing?.brandName || 'Brand'} - ${deal.dealTitle || 'Franchise Deal Room'}`,
         targetTerritory: listing?.targetTerritories?.[0] || 'Primary Metro Territory',
         stage: (deal.stage as any) || 'discovery_and_nda',
-        ndaSigned: true,
-        ndaSignedAt: new Date(),
+        ndaSigned: false,
+        ndaStatus: 'pending',
+        ndaVersion: 1,
         completionPercentage: 0,
         outstandingDocumentsCount: 11,
         rejectedOrClarificationCount: 0,
         dealMilestones: [
-          { title: 'Deal Room Initialized & NDA Executed', completed: true, completedAt: new Date() },
+          { title: 'Deal Room Initialized (Confidentiality NDA Pending)', completed: false },
           { title: 'Due Diligence & Audit Checklist Review', completed: false },
           { title: 'Territory Exclusivity & Commercial Terms', completed: false },
           { title: 'Franchise Agreement Drafting & E-Sign', completed: false },
@@ -289,12 +319,220 @@ export const getDealRooms = async (req: Request, res: Response): Promise<void> =
       .populate('dueDiligenceChecklist')
       .sort({ updatedAt: -1 });
 
+    const enrichedRooms = rooms.map((r: any) => ({
+      ...r.toObject(),
+      hasVerifiedNda: hasVerifiedNdaAcceptance(r),
+      ndaStatus: hasVerifiedNdaAcceptance(r) ? 'accepted' : 'pending',
+    }));
+
     res.json({
       success: true,
-      count: rooms.length,
-      data: rooms,
+      count: enrichedRooms.length,
+      data: enrichedRooms,
       disclaimer:
         'All deal room files and statuses are for brokerage evaluation and transaction due diligence. Uploads do not constitute statutory certification or legal validity without executed counsel agreements.',
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * 1B. POST /api/v1/deal-rooms/:id/nda/accept
+ * Record explicit Confidentiality NDA acceptance from an actual party (never staff impersonation)
+ */
+export const acceptDealRoomNda = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const user = req.user!;
+    const userId = user._id.toString();
+    const { accepted, ndaVersion } = req.body || {};
+
+    if (accepted !== true) {
+      res.status(400).json({
+        success: false,
+        message: 'Explicit NDA acceptance confirmation (accepted: true) is required.',
+      });
+      return;
+    }
+
+    if (user.role === 'admin' || user.role === 'super_admin' || user.role === 'broker') {
+      res.status(403).json({
+        success: false,
+        message: 'Admins and brokers cannot accept or execute a Confidentiality NDA on behalf of an investor or franchisor.',
+      });
+      return;
+    }
+
+    const room = await DealRoom.findById(id);
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Deal room not found.' });
+      return;
+    }
+
+    const access = checkDealRoomAccess(user, room);
+    if (!access.allowed) {
+      res.status(403).json({
+        success: false,
+        message: 'Forbidden. You are not an authorized party to this Deal Room.',
+      });
+      return;
+    }
+
+    if (room.introduction) {
+      const intro = await IntroductionRequest.findById(room.introduction);
+      if (intro && !isMutuallyConsentedIntroduction(intro)) {
+        res.status(403).json({
+          success: false,
+          message: 'Mutual introduction consent must be verified before accepting the Confidentiality NDA.',
+        });
+        return;
+      }
+    }
+
+    const now = new Date();
+    const currentRoomVersion = Number(room.ndaVersion || 1);
+    if (ndaVersion !== undefined && Number(ndaVersion) !== currentRoomVersion) {
+      res.status(400).json({
+        success: false,
+        code: 'NDA_VERSION_MISMATCH',
+        message: `NDA version mismatch. Current required Confidentiality NDA version is v${currentRoomVersion}. Please review and accept the latest terms.`,
+      });
+      return;
+    }
+    const activeVersion = currentRoomVersion;
+    const partyRole: 'investor' | 'franchisor' = user.role === 'investor' ? 'investor' : 'franchisor';
+
+    if (!Array.isArray(room.ndaParticipants)) {
+      room.ndaParticipants = [];
+    }
+
+    const existingParticipant = room.ndaParticipants.find(
+      (p: any) => p.role === partyRole && p.userId?.toString() === userId
+    );
+    if (existingParticipant) {
+      existingParticipant.acceptedAt = now;
+      existingParticipant.ndaVersion = activeVersion;
+      existingParticipant.method = 'explicit_platform_nda';
+      existingParticipant.ipAddress = req.ip || '';
+    } else {
+      room.ndaParticipants.push({
+        userId: user._id as any,
+        role: partyRole,
+        acceptedAt: now,
+        ndaVersion: activeVersion,
+        method: 'explicit_platform_nda',
+        ipAddress: req.ip || '',
+      });
+    }
+
+    if (partyRole === 'investor') {
+      room.ndaSigned = true;
+      room.ndaStatus = 'accepted';
+      room.ndaSignedAt = now;
+      room.ndaAcceptedBy = user._id as any;
+      room.ndaAcceptedRole = 'investor';
+      room.ndaAcceptedAt = now;
+      room.ndaAcceptanceMethod = 'explicit_platform_nda';
+      room.ndaVersion = activeVersion;
+      room.ndaIpAddress = req.ip || '';
+
+      if (Array.isArray(room.dealMilestones) && room.dealMilestones.length > 0) {
+        const ndaMilestone = room.dealMilestones.find((m: any) =>
+          String(m.title || '').toLowerCase().includes('nda')
+        );
+        if (ndaMilestone) {
+          ndaMilestone.title = 'Deal Room Initialized & Confidentiality NDA Accepted';
+          ndaMilestone.completed = true;
+          ndaMilestone.completedAt = now;
+        }
+      }
+    }
+
+    await room.save();
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'DEAL_ROOM_NDA_ACCEPTED',
+      entityType: 'DealRoom',
+      entityId: room._id.toString(),
+      ipAddress: req.ip || '',
+      details: {
+        partyRole,
+        ndaVersion: activeVersion,
+        acceptedAt: now,
+        hasVerifiedNda: hasVerifiedNdaAcceptance(room),
+      },
+    });
+
+    const counterpartyId =
+      partyRole === 'investor'
+        ? room.franchisor || room.businessOwner
+        : room.investor;
+    if (counterpartyId) {
+      await Notification.create({
+        recipient: counterpartyId,
+        type: 'deal',
+        title: 'Confidentiality NDA Accepted',
+        message: `The ${partyRole === 'investor' ? 'investor' : 'franchisor'} explicitly accepted Confidentiality NDA v${activeVersion} for Deal Room "${room.roomName}".`,
+        actionUrl: `/deal-room/${room._id}`,
+        metadata: { dealRoomId: room._id.toString(), partyRole, ndaVersion: activeVersion },
+      });
+    }
+
+    res.json({
+      success: true,
+      message:
+        partyRole === 'investor'
+          ? 'Confidentiality NDA accepted. Deal room document vault unlocked.'
+          : 'Franchisor Confidentiality NDA acknowledgement recorded.',
+      data: {
+        ...room.toObject(),
+        hasVerifiedNda: hasVerifiedNdaAcceptance(room),
+        ndaStatus: hasVerifiedNdaAcceptance(room) ? 'accepted' : 'pending',
+        ndaTerms: getDealRoomNdaTerms(room),
+      },
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * 1C. GET /api/v1/deal-rooms/:id/nda/terms
+ * Retrieve full Confidentiality NDA terms & acceptance status prior to acceptance
+ */
+export const getDealRoomNdaTermsHandler = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const user = req.user!;
+
+    const room = await DealRoom.findById(id).populate('franchiseListing', 'brandName industry');
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Deal room not found.' });
+      return;
+    }
+
+    const access = checkDealRoomAccess(user, room);
+    if (!access.allowed) {
+      res.status(403).json({
+        success: false,
+        message: 'Forbidden. You are not authorized to access this Deal Room NDA.',
+      });
+      return;
+    }
+
+    const verifiedNda = hasVerifiedNdaAcceptance(room);
+    res.json({
+      success: true,
+      data: {
+        dealRoomId: room._id,
+        hasVerifiedNda: verifiedNda,
+        ndaStatus: verifiedNda ? 'accepted' : 'pending',
+        ndaTerms: getDealRoomNdaTerms(room),
+      },
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -323,11 +561,37 @@ export const getDealRoomById = async (req: Request, res: Response): Promise<void
       .populate('deal')
       .populate('dueDiligenceChecklist');
 
-    // If deal exists but room not yet created, auto-init
+    // If deal exists but room not yet created, verify authorization BEFORE auto-initializing
     if (!room && id.match(/^[0-9a-fA-F]{24}$/)) {
       const deal = await BrokerageDeal.findById(id);
       if (deal) {
-        room = await getOrCreateDealRoomForDeal(deal._id.toString());
+        const preliminaryAccess = checkDealRoomAccess(user, {
+          investor: deal.investor,
+          businessOwner: deal.businessOwner,
+          franchisor: deal.businessOwner,
+          assignedBroker: deal.assignedBroker,
+          broker: deal.assignedBroker,
+        });
+        if (!preliminaryAccess.allowed) {
+          res.status(403).json({
+            success: false,
+            message: 'Forbidden. You do not have permission to access this private Deal Room.',
+          });
+          return;
+        }
+        try {
+          room = await getOrCreateDealRoomForDeal(deal._id.toString());
+        } catch (creationErr: any) {
+          if (creationErr?.statusCode === 403 || creationErr?.code === 'MUTUAL_CONSENT_REQUIRED') {
+            res.status(403).json({
+              success: false,
+              code: 'MUTUAL_CONSENT_REQUIRED',
+              message: creationErr.message,
+            });
+            return;
+          }
+          throw creationErr;
+        }
         if (room) {
           room = await DealRoom.findById(room._id)
             .populate('franchiseListing')
@@ -441,10 +705,15 @@ export const getDealRoomById = async (req: Request, res: Response): Promise<void
       ).length;
     }
 
+    const verifiedNda = hasVerifiedNdaAcceptance(room);
+
     res.json({
       success: true,
       data: {
         ...room.toObject(),
+        hasVerifiedNda: verifiedNda,
+        ndaStatus: verifiedNda ? 'accepted' : 'pending',
+        ndaTerms: getDealRoomNdaTerms(room),
         completionPercentage,
         outstandingCount,
         rejectedOrClarificationCount,
@@ -483,13 +752,38 @@ export const getDealRoomDocuments = async (req: Request, res: Response): Promise
       return;
     }
 
+    if (user.role === 'investor') {
+      if (room.introduction) {
+        const intro = await IntroductionRequest.findById(room.introduction);
+        if (!intro || !isMutuallyConsentedIntroduction(intro)) {
+          res.status(403).json({
+            success: false,
+            code: 'MUTUAL_CONSENT_REQUIRED',
+            message: 'Mutual introduction consent is required before accessing deal room documents.',
+          });
+          return;
+        }
+      }
+      if (!hasVerifiedNdaAcceptance(room)) {
+        res.status(403).json({
+          success: false,
+          code: 'NDA_REQUIRED',
+          message: 'Explicit Confidentiality NDA acceptance is required before viewing deal room documents.',
+        });
+        return;
+      }
+    }
+
     const filter: any = { dealRoom: room._id };
 
-    // Investors and brand owners cannot see internal documents
+    // Investors and brand owners cannot see internal documents or role-restricted files
     if (!access.isInternalPrivileged) {
       filter.isInternalOnly = false;
-      const roleKey = user.role === 'business_owner' ? 'business_owner' : user.role;
-      filter.allowedRoles = { $in: [roleKey, 'investor', 'brand_owner', 'business_owner'] };
+      const allowedRoleMatches =
+        user.role === 'business_owner' || user.role === 'brand_owner'
+          ? ['business_owner', 'brand_owner']
+          : [user.role];
+      filter.allowedRoles = { $in: allowedRoleMatches };
     }
 
     const documents = await DealDocument.find(filter)
@@ -913,6 +1207,28 @@ export const downloadDealDocument = async (req: Request, res: Response): Promise
       return;
     }
 
+    if (user.role === 'investor') {
+      if (room.introduction) {
+        const intro = await IntroductionRequest.findById(room.introduction);
+        if (!intro || !isMutuallyConsentedIntroduction(intro)) {
+          res.status(403).json({
+            success: false,
+            code: 'MUTUAL_CONSENT_REQUIRED',
+            message: 'Mutual introduction consent is required before downloading deal room documents.',
+          });
+          return;
+        }
+      }
+      if (!hasVerifiedNdaAcceptance(room)) {
+        res.status(403).json({
+          success: false,
+          code: 'NDA_REQUIRED',
+          message: 'Explicit Confidentiality NDA acceptance is required before downloading deal room documents.',
+        });
+        return;
+      }
+    }
+
     const doc = await DealDocument.findOne({ _id: docId, dealRoom: room._id });
     if (!doc) {
       res.status(404).json({ success: false, message: 'Document not found' });
@@ -930,11 +1246,11 @@ export const downloadDealDocument = async (req: Request, res: Response): Promise
 
     // Role permission check
     const userRoleKey = user.role === 'business_owner' ? 'business_owner' : user.role;
-    if (
-      !access.isInternalPrivileged &&
-      !doc.allowedRoles.includes(userRoleKey as any) &&
-      !doc.allowedRoles.includes('brand_owner')
-    ) {
+    const isRolePermitted =
+      userRoleKey === 'business_owner' || userRoleKey === 'brand_owner'
+        ? doc.allowedRoles.includes('business_owner' as any) || doc.allowedRoles.includes('brand_owner' as any)
+        : doc.allowedRoles.includes(userRoleKey as any);
+    if (!access.isInternalPrivileged && !isRolePermitted) {
       res.status(403).json({
         success: false,
         message: 'Access denied. Your role is not authorized to download this file.',
@@ -968,7 +1284,7 @@ export const downloadDealDocument = async (req: Request, res: Response): Promise
 
     // Check if client requested a presigned download URL (15-min expiration)
     if (req.query.format === 'presigned' || req.query.presigned === 'true') {
-      if (!env.ALLOW_PRESIGNED_URLS && storage.name !== 's3') {
+      if (!env.ALLOW_PRESIGNED_URLS) {
         res.status(403).json({
           success: false,
           message: 'Presigned download URLs are disabled by security policy. Use direct authenticated download streaming.',
@@ -1212,10 +1528,14 @@ export const getDealRoomDueDiligence = async (req: Request, res: Response): Prom
       await room.save();
     }
 
-    // Filter evidence documents for non-privileged users
+    const investorNdaVerified = user.role !== 'investor' || hasVerifiedNdaAcceptance(room);
+
+    // Filter evidence documents for non-privileged users & pre-NDA investors
     const sanitizedItems = checklist.items.map((item) => {
       const itemObj = (item as any).toObject ? (item as any).toObject() : { ...item };
-      if (!access.isInternalPrivileged && itemObj.evidenceDocuments) {
+      if (!investorNdaVerified) {
+        itemObj.evidenceDocuments = [];
+      } else if (!access.isInternalPrivileged && itemObj.evidenceDocuments) {
         itemObj.evidenceDocuments = itemObj.evidenceDocuments.filter(
           (doc: any) => !doc.isInternalOnly
         );

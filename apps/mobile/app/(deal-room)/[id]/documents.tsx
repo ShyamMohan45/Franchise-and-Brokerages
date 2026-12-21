@@ -58,6 +58,7 @@ export default function DealRoomDocumentsScreen() {
     downloadDocument,
     updateStatus,
     deleteDocument,
+    error,
   } = useDocuments(id || '');
 
   const isBrokerOrAdmin =
@@ -206,6 +207,16 @@ export default function DealRoomDocumentsScreen() {
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color={colors.accent.teal} />
             <Text style={styles.loadingText}>Loading private documents...</Text>
+          </View>
+        ) : error ? (
+          <View style={styles.loadingContainer}>
+            <EmptyState
+              icon="lock-closed-outline"
+              title="Document Vault Restricted"
+              description={error}
+              actionLabel="Back to Deal Room"
+              onAction={() => router.back()}
+            />
           </View>
         ) : (
           <FlatList

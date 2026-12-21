@@ -8,6 +8,7 @@ import { Notification } from '../models/Notification';
 import { User } from '../models/User';
 import { CommissionAgreement } from '../models/CommissionAgreement';
 import { recalculateAgreementLedger } from '../services/commissionService';
+import { isVerifiedAgreementConfirmation } from './privacyAndAuth';
 
 export interface DiligenceOutstandingItem {
   itemId: string;
@@ -350,11 +351,7 @@ export function hasAllRequiredConfirmations(room: IDealRoom): boolean {
   const isConfirmed = (uid?: string) => {
     if (!uid) return false;
     const match = sig.participants.find((p) => p.userId?.toString() === uid);
-    return Boolean(
-      match &&
-        match.status === 'signed' &&
-        (match.signedVersion || 1) === currentVersion
-    );
+    return isVerifiedAgreementConfirmation(match, currentVersion);
   };
 
   if (!isConfirmed(investorId) || !isConfirmed(franchisorId)) {

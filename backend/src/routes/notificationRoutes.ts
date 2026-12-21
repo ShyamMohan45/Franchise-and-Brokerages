@@ -9,6 +9,7 @@ import {
   createInAppNotification,
 } from '../controllers/notificationController';
 import { requireAuth } from '../middleware/auth';
+import { requireRole } from '../middleware/rbac';
 
 const router = Router();
 
@@ -18,7 +19,7 @@ router.get('/preferences', getNotificationPreferences);
 router.put('/preferences', updateNotificationPreferences);
 router.get('/reminders', getReminders);
 router.get('/', getMyNotifications);
-router.post('/', createInAppNotification);
+router.post('/', requireRole('admin', 'super_admin'), createInAppNotification);
 router.patch('/:id/read', markNotificationAsRead);
 router.post('/read-all', markAllNotificationsAsRead);
 

@@ -7,9 +7,63 @@ import { AuditLog } from '../models/AuditLog';
 import mongoose from 'mongoose';
 import { User } from '../models/User';
 import { sendSuccess, sendError } from '../utils/response';
+import {
+  getValidInvestorUserIds,
+  hasMutualConsentBetweenParties,
+  redactContactPII,
+} from '../utils/privacyAndAuth';
+
+function sanitizeApplicationForOwner(app: any, isMutuallyConsented: boolean): any {
+  const obj = typeof app.toObject === 'function' ? app.toObject() : JSON.parse(JSON.stringify(app));
+  delete obj.internalNotes;
+
+  if (isMutuallyConsented) {
+    return obj;
+  }
+
+  const rawProfileId = (obj.investorProfile?._id || obj.investorProfile || obj._id)?.toString() || 'INVESTOR';
+  const rawUserId = (obj.investorUser?._id || obj.investorUser)?.toString() || 'USER';
+  const anonId = `INV-${rawProfileId.slice(-6).toUpperCase()}`;
+
+  const sensitiveNames = [
+    obj.investorProfile?.fullName,
+    obj.investorProfile?.email,
+    obj.investorProfile?.phone,
+    obj.investorUser?.fullName,
+    obj.investorUser?.email,
+    obj.investorUser?.phone,
+  ];
+
+  obj.businessBackgroundSummary = redactContactPII(obj.businessBackgroundSummary, sensitiveNames);
+  if (obj.additionalMessage) {
+    obj.additionalMessage = redactContactPII(obj.additionalMessage, sensitiveNames);
+  }
+
+  obj.investorUser = {
+    _id: rawUserId,
+    anonymizedId: anonId,
+    role: 'investor',
+    isMasked: true,
+  };
+
+  if (obj.investorProfile && typeof obj.investorProfile === 'object') {
+    delete obj.investorProfile.fullName;
+    delete obj.investorProfile.email;
+    delete obj.investorProfile.phone;
+    delete obj.investorProfile.companyName;
+    obj.investorProfile.anonymizedId = anonId;
+    obj.investorProfile.isMasked = true;
+  }
+
+  return obj;
+}
 
 export async function submitApplication(req: Request, res: Response): Promise<any> {
-  const userId = req.user!._id;
+  if (!req.user || req.user.role !== 'investor') {
+    return sendError(res, 'Forbidden: Only authorized investor accounts may submit franchise applications.', 403);
+  }
+
+  const userId = req.user._id;
   const { franchiseId, ...data } = req.body;
 
   const franchise = await FranchiseListing.findById(franchiseId);
@@ -72,6 +126,8 @@ export async function submitApplication(req: Request, res: Response): Promise<an
     businessBackgroundSummary: data.businessBackgroundSummary || 'Vetted Investor Profile',
     additionalMessage: data.additionalMessage || '',
     privacyConsentGiven: Boolean(data.privacyConsentGiven),
+    privacyConsentAt: data.privacyConsentGiven ? new Date() : undefined,
+    privacyConsentActor: userId,
     status: 'NEW',
     statusHistory: [
       {
@@ -87,23 +143,25 @@ export async function submitApplication(req: Request, res: Response): Promise<an
   franchise.inquiriesCount = (franchise.inquiriesCount || 0) + 1;
   await franchise.save();
 
-  // Create in-app notification for brand owner
+  const anonCandidateId = `INV-${investorProfile._id.toString().slice(-6).toUpperCase()}`;
+
+  // Create in-app notification for brand owner WITHOUT revealing unconsented investor identity
   await Notification.create({
     recipient: franchise.ownerUser,
     type: 'application_received',
     title: `New Investor Enquiry: ${franchise.brandName} (${referenceNumber})`,
-    message: `A new enquiry for ${data.unitsInterested} unit(s) in ${data.proposedLocationCity} was submitted by ${req.user!.fullName}.`,
+    message: `Anonymized candidate ${anonCandidateId} submitted an enquiry for ${data.unitsInterested} unit(s) in ${data.proposedLocationCity}.`,
     actionUrl: `/dashboard/business`,
   });
 
-  // Notify brokerage operations team / admins
-  const admins = await User.find({ role: { $in: ['admin', 'super_admin', 'broker'] } }).limit(5);
+  // Notify brokerage operations team / admins (also avoids leaking unconsented full names in alert text)
+  const admins = await User.find({ role: { $in: ['admin', 'super_admin'] } }).limit(5);
   for (const admin of admins) {
     await Notification.create({
       recipient: admin._id,
       type: 'application',
       title: `New Franchise Enquiry: ${referenceNumber}`,
-      message: `Investor ${req.user!.fullName} enquired about ${franchise.brandName}.`,
+      message: `Candidate ${anonCandidateId} enquired about ${franchise.brandName} (${data.proposedLocationCity}).`,
       actionUrl: `/dashboard/brokerage`,
     });
   }
@@ -134,7 +192,15 @@ export async function getMyApplications(req: Request, res: Response): Promise<an
 
 export async function getBrokerApplications(req: Request, res: Response): Promise<any> {
   const { status, search } = req.query;
-  const filter: any = {};
+  const validInvestorIds = await getValidInvestorUserIds();
+  const filter: any = {
+    investorUser: { $in: validInvestorIds },
+  };
+
+  // Least privilege: brokers only see enquiries assigned to them; admins see all valid investor enquiries
+  if (req.user!.role === 'broker') {
+    filter.assignedBroker = req.user!._id;
+  }
 
   if (status && status !== 'ALL' && status !== 'all') {
     filter.status = status;
@@ -151,7 +217,7 @@ export async function getBrokerApplications(req: Request, res: Response): Promis
   const applications = await FranchiseApplication.find(filter)
     .populate('franchise', 'brandName logoUrl category industry totalInvestmentMin totalInvestmentMax')
     .populate('investorProfile')
-    .populate('investorUser', 'fullName email phone')
+    .populate('investorUser', 'fullName email phone role')
     .populate('assignedBroker', 'fullName email phone')
     .sort({ createdAt: -1 });
 
@@ -159,16 +225,36 @@ export async function getBrokerApplications(req: Request, res: Response): Promis
 }
 
 export async function getBusinessApplications(req: Request, res: Response): Promise<any> {
-  const applications = await FranchiseApplication.find({ businessOwnerUser: req.user!._id })
+  const validInvestorIds = await getValidInvestorUserIds();
+  const applications = await FranchiseApplication.find({
+    businessOwnerUser: req.user!._id,
+    investorUser: { $in: validInvestorIds },
+  })
     .select('-internalNotes')
     .populate('franchise', 'brandName logoUrl')
+    .populate('investorUser', 'fullName email phone role')
     .populate({
       path: 'investorProfile',
-      select: 'fullName city investmentBudgetMin investmentBudgetMax interestType proposedOutlets businessExperienceYears liquidCapital',
+      select: 'fullName email phone companyName city investmentBudgetMin investmentBudgetMax interestType proposedOutlets businessExperienceYears liquidCapital',
     })
     .sort({ createdAt: -1 });
 
-  return sendSuccess(res, applications);
+  const sanitized = await Promise.all(
+    applications.map(async (app) => {
+      const investorUserId = (app.investorUser?._id || app.investorUser)?.toString();
+      const franchiseId = (app.franchise?._id || app.franchise)?.toString();
+      const isMutual = investorUserId
+        ? await hasMutualConsentBetweenParties({
+            franchiseId,
+            investorUserId,
+            businessOwnerUserId: req.user!._id,
+          })
+        : false;
+      return sanitizeApplicationForOwner(app, isMutual);
+    })
+  );
+
+  return sendSuccess(res, sanitized);
 }
 
 export async function getApplicationById(req: Request, res: Response): Promise<any> {
@@ -180,7 +266,7 @@ export async function getApplicationById(req: Request, res: Response): Promise<a
   const application = await FranchiseApplication.findById(id)
     .populate('franchise')
     .populate('investorProfile')
-    .populate('investorUser', 'fullName email phone')
+    .populate('investorUser', 'fullName email phone role')
     .populate('assignedBroker', 'fullName email phone');
 
   if (!application) {
@@ -188,19 +274,31 @@ export async function getApplicationById(req: Request, res: Response): Promise<a
   }
 
   // Access check
+  const userId = req.user!._id.toString();
   const investorId = (application.investorUser?._id || application.investorUser)?.toString();
   const ownerId = (application.businessOwnerUser?._id || application.businessOwnerUser)?.toString();
-  const isInvestor = investorId === req.user!._id.toString();
-  const isOwner = ownerId === req.user!._id.toString();
-  const isBrokerOrAdmin = req.user!.role === 'broker' || req.user!.role === 'admin' || req.user!.role === 'super_admin';
+  const assignedBrokerId = (application.assignedBroker?._id || application.assignedBroker)?.toString();
+  const isInvestor = investorId === userId;
+  const isOwner = ownerId === userId;
+  const isAdmin = req.user!.role === 'admin' || req.user!.role === 'super_admin';
+  const isAssignedBroker = req.user!.role === 'broker' && assignedBrokerId === userId;
 
-  if (!isInvestor && !isOwner && !isBrokerOrAdmin) {
+  if (!isInvestor && !isOwner && !isAdmin && !isAssignedBroker) {
     return sendError(res, 'Unauthorized to view this enquiry', 403);
+  }
+
+  if (isOwner && !isAdmin && !isAssignedBroker && investorId) {
+    const isMutual = await hasMutualConsentBetweenParties({
+      franchiseId: (application.franchise?._id || application.franchise)?.toString(),
+      investorUserId: investorId,
+      businessOwnerUserId: ownerId,
+    });
+    return sendSuccess(res, sanitizeApplicationForOwner(application, isMutual));
   }
 
   // Strict Security Check: Strip internalNotes if user is an investor or unauthorized
   const appObj = application.toObject();
-  if (!isBrokerOrAdmin) {
+  if (!isAdmin && !isAssignedBroker) {
     delete appObj.internalNotes;
   }
 
@@ -220,9 +318,13 @@ export async function updateApplicationStatus(req: Request, res: Response): Prom
     return sendError(res, 'Enquiry not found', 404);
   }
 
-  const isBrokerOrAdmin = req.user!.role === 'broker' || req.user!.role === 'admin' || req.user!.role === 'super_admin';
+  const userId = req.user!._id.toString();
+  const isAdmin = req.user!.role === 'admin' || req.user!.role === 'super_admin';
+  const isAssignedBroker =
+    req.user!.role === 'broker' && application.assignedBroker?.toString() === userId;
+  const isBrokerOrAdmin = isAdmin || isAssignedBroker;
   const ownerId = (application.businessOwnerUser?._id || application.businessOwnerUser)?.toString();
-  const isOwner = ownerId === req.user!._id.toString();
+  const isOwner = ownerId === userId;
 
   if (!isBrokerOrAdmin && !isOwner) {
     return sendError(res, 'Unauthorized to update enquiry status', 403);

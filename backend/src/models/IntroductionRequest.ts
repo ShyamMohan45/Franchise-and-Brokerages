@@ -14,7 +14,9 @@ export type IntroductionInitiator = 'investor' | 'franchisor' | 'admin';
 
 export interface IIntroductionPartyConsent {
   consented: boolean;
+  consentedBy?: Types.ObjectId;
   consentedAt?: Date;
+  consentVersion?: number;
   notes?: string;
   ipAddress?: string;
 }
@@ -72,7 +74,9 @@ export interface IIntroductionRequest extends Document {
 const partyConsentSchema = new Schema<IIntroductionPartyConsent>(
   {
     consented: { type: Boolean, default: false },
+    consentedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     consentedAt: { type: Date },
+    consentVersion: { type: Number, default: 1 },
     notes: { type: String, trim: true },
     ipAddress: { type: String, trim: true },
   },

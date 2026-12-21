@@ -76,6 +76,7 @@ describe('Phase A Critical Security & Business Workflow Fixes', () => {
             status: 'signed',
             signedVersion: 1,
             signedAt: new Date(),
+            confirmationMethod: 'platform_acknowledgement',
           },
           {
             role: 'brand_owner',
@@ -98,6 +99,8 @@ describe('Phase A Critical Security & Business Workflow Fixes', () => {
       const room = makeRoom();
       room.signatureRequest.participants[1].status = 'signed';
       room.signatureRequest.participants[1].signedVersion = 1;
+      room.signatureRequest.participants[1].signedAt = new Date();
+      room.signatureRequest.participants[1].confirmationMethod = 'platform_acknowledgement';
       expect(hasAllRequiredConfirmations(room)).toBe(true);
     });
 
@@ -106,6 +109,8 @@ describe('Phase A Critical Security & Business Workflow Fixes', () => {
       room.signatureRequest.requireBrokerApproval = true;
       room.signatureRequest.participants[1].status = 'signed';
       room.signatureRequest.participants[1].signedVersion = 1;
+      room.signatureRequest.participants[1].signedAt = new Date();
+      room.signatureRequest.participants[1].confirmationMethod = 'platform_acknowledgement';
       room.signatureRequest.participants.push({
         role: 'broker',
         userId: brokerId,
@@ -117,6 +122,8 @@ describe('Phase A Critical Security & Business Workflow Fixes', () => {
 
       room.signatureRequest.participants[2].status = 'signed';
       room.signatureRequest.participants[2].signedVersion = 1;
+      room.signatureRequest.participants[2].signedAt = new Date();
+      room.signatureRequest.participants[2].confirmationMethod = 'platform_acknowledgement';
       expect(hasAllRequiredConfirmations(room)).toBe(true);
     });
 

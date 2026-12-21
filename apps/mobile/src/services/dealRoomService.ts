@@ -56,6 +56,20 @@ export class DealRoomService {
   }
 
   /**
+   * 2B. Explicitly accept Confidentiality NDA for a deal room
+   */
+  public static async acceptNda(id: string, ndaVersion = 1): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/nda/accept`, {
+      accepted: true,
+      ndaVersion,
+    });
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to record Confidentiality NDA acceptance');
+    }
+    return response.data;
+  }
+
+  /**
    * 3. Fetch documents for a deal room
    */
   public static async getDealRoomDocuments(id: string): Promise<DealDocument[]> {

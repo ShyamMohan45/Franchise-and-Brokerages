@@ -15,6 +15,8 @@ import {
   signDealRoomDocument,
   getDealRoomMeetings,
   scheduleDealRoomMeeting,
+  acceptDealRoomNda,
+  getDealRoomNdaTermsHandler,
 } from '../controllers/dealRoomController';
 import { requireAuth } from '../middleware/auth';
 import { privateDocumentUpload } from '../middleware/privateUpload';
@@ -31,6 +33,8 @@ const router = Router();
 // Deal Room Workspaces
 router.get('/', requireAuth, getDealRooms);
 router.get('/:id', requireAuth, getDealRoomById);
+router.get('/:id/nda/terms', requireAuth, getDealRoomNdaTermsHandler);
+router.post('/:id/nda/accept', requireAuth, acceptDealRoomNda);
 
 // Documents & Private Storage
 router.get('/:id/documents', requireAuth, getDealRoomDocuments);

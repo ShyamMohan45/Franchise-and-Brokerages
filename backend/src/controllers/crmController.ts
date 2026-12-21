@@ -22,6 +22,7 @@ import {
   isClosedLostStage,
   isClosedWonStage,
 } from '../services/commissionService';
+import { getValidInvestorUserIds } from '../utils/privacyAndAuth';
 import { sendSuccess, sendError } from '../utils/response';
 
 // -----------------------------------------------------------------------------
@@ -1109,6 +1110,15 @@ export async function getCrmMetrics(req: Request, res: Response): Promise<any> {
   const now = new Date();
   const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
+  const validInvestorIds = await getValidInvestorUserIds();
+  const appCountFilter: any = {
+    status: 'NEW',
+    investorUser: { $in: validInvestorIds },
+  };
+  if (user.role === 'broker') {
+    appCountFilter.assignedBroker = user._id;
+  }
+
   const [
     totalLeads,
     brandLeads,
@@ -1124,7 +1134,7 @@ export async function getCrmMetrics(req: Request, res: Response): Promise<any> {
     Lead.countDocuments({ ...filter, leadType: { $in: ['brand_owner', 'brand_partnership'] } }),
     Lead.countDocuments({ ...filter, leadType: { $in: ['franchise_investor', 'multi_unit_operator', 'investor'] } }),
     Lead.countDocuments({ ...filter, qualificationStatus: 'QUALIFIED' }),
-    FranchiseApplication.countDocuments({ status: 'NEW' }),
+    FranchiseApplication.countDocuments(appCountFilter),
     BrokerageDeal.find(filter),
     Meeting.countDocuments(user.role === 'broker' ? { participants: user._id, status: 'scheduled' } : { status: 'scheduled' }),
     Task.countDocuments({

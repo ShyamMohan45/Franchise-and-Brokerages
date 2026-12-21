@@ -24,6 +24,7 @@ import {
   hasAllRequiredConfirmations,
   syncDealRoomAndCrmClosure,
 } from '../utils/dealCompliance';
+import { getValidInvestorUserIds } from '../utils/privacyAndAuth';
 import { getFinancialSummaryAggregation } from '../services/commissionService';
 
 // ----------------------------------------------------------------------------
@@ -61,7 +62,9 @@ export async function getDashboardMetrics(req: Request, res: Response): Promise<
     BusinessProfile.countDocuments({
       approvalStatus: { $in: ['under_review', 'SUBMITTED', 'revision_requested', 'DRAFT'] },
     }),
-    InvestorProfile.countDocuments({ isVerified: false }),
+    getValidInvestorUserIds().then((ids) =>
+      InvestorProfile.countDocuments({ isVerified: false, user: { $in: ids } })
+    ),
     FranchiseListing.countDocuments({
       status: { $in: ['under_review', 'pending_approval', 'submitted', 'SUBMITTED', 'UNDER_REVIEW'] },
     }),
@@ -233,7 +236,8 @@ export async function getAdminInvestors(req: Request, res: Response): Promise<an
   const verification = req.query.verification as string;
   const search = req.query.search as string;
 
-  const filter: any = {};
+  const validInvestorIds = await getValidInvestorUserIds();
+  const filter: any = { user: { $in: validInvestorIds } };
   if (verification === 'verified') filter.isVerified = true;
   if (verification === 'unverified') filter.isVerified = false;
   if (verification && ['pending', 'rejected', 'needs_clarification'].includes(verification)) {
@@ -639,13 +643,14 @@ export async function updateFranchiseListingStatus(req: Request, res: Response):
 // ----------------------------------------------------------------------------
 export async function getAdminMatchmaking(req: Request, res: Response): Promise<any> {
   const { franchiseId, investorId } = req.query;
+  const validInvestorIds = await getValidInvestorUserIds();
 
   // Case A: Specific Franchise -> Rank Compatible Investors
   if (franchiseId && mongoose.Types.ObjectId.isValid(franchiseId as string)) {
     const franchise = await FranchiseListing.findById(franchiseId);
     if (!franchise) return sendError(res, 'Franchise listing not found', 404);
 
-    const investors = await InvestorProfile.find()
+    const investors = await InvestorProfile.find({ user: { $in: validInvestorIds } })
       .populate('user', 'status createdAt')
       .limit(50);
 
@@ -731,7 +736,7 @@ export async function getAdminMatchmaking(req: Request, res: Response): Promise<
   const activeFranchises = await FranchiseListing.find({
     status: { $in: ['published', 'PUBLISHED'] },
   }).limit(10);
-  const activeInvestors = await InvestorProfile.find().limit(10);
+  const activeInvestors = await InvestorProfile.find({ user: { $in: validInvestorIds } }).limit(10);
 
   return sendSuccess(res, {
     totalFranchisesForMatching: activeFranchises.length,
@@ -760,6 +765,11 @@ export async function recommendAdminMatch(req: Request, res: Response): Promise<
 
   if (!franchise || !investor) {
     return sendError(res, 'Franchise or investor profile not found.', 404);
+  }
+
+  const investorUserRole = (investor.user as any)?.role;
+  if (investorUserRole && investorUserRole !== 'investor') {
+    return sendError(res, 'Target profile does not belong to an authorized investor account.', 400);
   }
 
   // Check if introduction already exists

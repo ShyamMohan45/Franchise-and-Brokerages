@@ -50,6 +50,8 @@ export interface IFranchiseApplication extends Document {
   assignedBroker?: Types.ObjectId;
   ownerFeedbackNotes?: string;
   privacyConsentGiven: boolean;
+  privacyConsentAt?: Date;
+  privacyConsentActor?: Types.ObjectId;
   ndaSigned: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -172,6 +174,8 @@ const franchiseApplicationSchema = new Schema<IFranchiseApplication>(
     assignedBroker: { type: Schema.Types.ObjectId, ref: 'User', index: true },
     ownerFeedbackNotes: { type: String },
     privacyConsentGiven: { type: Boolean, default: true },
+    privacyConsentAt: { type: Date },
+    privacyConsentActor: { type: Schema.Types.ObjectId, ref: 'User' },
     ndaSigned: { type: Boolean, default: false },
   },
   {
