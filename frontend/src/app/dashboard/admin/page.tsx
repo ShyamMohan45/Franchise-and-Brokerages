@@ -23,20 +23,45 @@ import {
   ExternalLink,
   Mail,
   MessageSquare,
+  Search,
+  Send,
+  Star,
+  Eye,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
 import { api, API_V1_URL } from "@/lib/api";
 import { downloadAuthorizedPdf } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
+import { DashboardTabs } from "@/components/ui/DashboardTabs";
 
 export default function AdminDashboardPage() {
   const { user, isLoading } = useAuth();
   const router = useRouter();
 
   const [activeTab, setActiveTab] = useState<
-    "metrics" | "revenue" | "pipeline" | "introductions" | "leads" | "businesses" | "enquiries" | "users" | "audit" | "settings"
+    "metrics" | "revenue" | "pipeline" | "introductions" | "leads" | "businesses" | "franchises" | "enquiries" | "users" | "audit" | "settings"
   >("metrics");
+  const [franchisesList, setFranchisesList] = useState<any[]>([]);
+  const [franchisesMeta, setFranchisesMeta] = useState<{
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    pendingCount: number;
+  }>({ page: 1, limit: 10, total: 0, totalPages: 1, pendingCount: 0 });
+  const [franchiseStatusFilter, setFranchiseStatusFilter] = useState<string>("All");
+  const [franchiseSearch, setFranchiseSearch] = useState<string>("");
+  const [franchiseSearchApplied, setFranchiseSearchApplied] = useState<string>("");
+  const [franchisePage, setFranchisePage] = useState<number>(1);
+  const [franchisesLoading, setFranchisesLoading] = useState<boolean>(false);
+  const [franchiseReviewModal, setFranchiseReviewModal] = useState<{
+    listing: any;
+    mode: "APPROVE_ONLY" | "APPROVE_PUBLISH" | "PUBLISH_NOW" | "REQUEST_CORRECTIONS" | "REJECT";
+  } | null>(null);
+  const [franchiseReviewReason, setFranchiseReviewReason] = useState<string>("");
+  const [franchiseReviewError, setFranchiseReviewError] = useState<string | null>(null);
+  const [franchiseReviewSubmitting, setFranchiseReviewSubmitting] = useState<boolean>(false);
   const [metrics, setMetrics] = useState<any | null>(null);
   const [revenueMetrics, setRevenueMetrics] = useState<any | null>(null);
   const [deals, setDeals] = useState<any[]>([]);
@@ -111,6 +136,7 @@ export default function AdminDashboardPage() {
     if (typeof window !== "undefined") {
       const urlTab = new URLSearchParams(window.location.search).get("tab");
       if (urlTab === "enquiries") setActiveTab("enquiries");
+      if (urlTab === "franchises") setActiveTab("franchises");
     }
 
     if (user && (user.role === "admin" || user.role === "super_admin")) {
@@ -295,6 +321,153 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const fetchAdminFranchises = async (
+    page = franchisePage,
+    status = franchiseStatusFilter,
+    search = franchiseSearchApplied
+  ) => {
+    try {
+      setFranchisesLoading(true);
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: "10",
+      });
+      if (status && status !== "All") params.set("status", status);
+      if (search.trim()) params.set("search", search.trim());
+
+      const res = await api.get<any>(`/admin/franchises?${params.toString()}`);
+      if (res.success) {
+        setFranchisesList(Array.isArray(res.data) ? res.data : []);
+        if (res.meta) {
+          setFranchisesMeta({
+            page: res.meta.page ?? page,
+            limit: res.meta.limit ?? 10,
+            total: res.meta.total ?? 0,
+            totalPages: Math.max(1, res.meta.totalPages ?? 1),
+            pendingCount: res.meta.pendingCount ?? 0,
+          });
+        }
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to load franchise listings review queue." });
+    } finally {
+      setFranchisesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (user && (user.role === "admin" || user.role === "super_admin")) {
+      fetchAdminFranchises(franchisePage, franchiseStatusFilter, franchiseSearchApplied);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, franchisePage, franchiseStatusFilter, franchiseSearchApplied]);
+
+  const refreshAdminSummaryMetrics = async () => {
+    try {
+      const metRes = await api.get<any>("/admin/dashboard");
+      if (metRes.success) setMetrics(metRes.data);
+    } catch {
+      // Non-blocking refresh
+    }
+  };
+
+  const openFranchiseReviewModal = (
+    listing: any,
+    mode: "APPROVE_ONLY" | "APPROVE_PUBLISH" | "PUBLISH_NOW" | "REQUEST_CORRECTIONS" | "REJECT"
+  ) => {
+    setFranchiseReviewModal({ listing, mode });
+    setFranchiseReviewReason("");
+    setFranchiseReviewError(null);
+  };
+
+  const handleConfirmFranchiseAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!franchiseReviewModal) return;
+
+    const { listing, mode } = franchiseReviewModal;
+    const trimmedReason = franchiseReviewReason.trim();
+
+    if ((mode === "REJECT" || mode === "REQUEST_CORRECTIONS") && !trimmedReason) {
+      setFranchiseReviewError(
+        mode === "REJECT"
+          ? "Please enter a rejection reason before submitting."
+          : "Please provide correction notes for the franchisor."
+      );
+      return;
+    }
+
+    setFranchiseReviewSubmitting(true);
+    setFranchiseReviewError(null);
+    try {
+      let res: any;
+      if (mode === "APPROVE_ONLY") {
+        res = await api.post(`/franchises/${listing._id}/review`, {
+          action: "APPROVE",
+          publishImmediately: false,
+        });
+      } else if (mode === "APPROVE_PUBLISH") {
+        res = await api.post(`/franchises/${listing._id}/review`, {
+          action: "APPROVE",
+          publishImmediately: true,
+        });
+      } else if (mode === "PUBLISH_NOW") {
+        res = await api.post(`/franchises/${listing._id}/publish`, {});
+      } else if (mode === "REQUEST_CORRECTIONS") {
+        res = await api.post(`/franchises/${listing._id}/review`, {
+          action: "REQUEST_CORRECTIONS",
+          correctionNotes: trimmedReason,
+        });
+      } else {
+        res = await api.post(`/franchises/${listing._id}/review`, {
+          action: "REJECT",
+          rejectionReason: trimmedReason,
+        });
+      }
+
+      if (res?.success) {
+        const successText =
+          mode === "APPROVE_ONLY"
+            ? `"${listing.opportunityTitle || listing.brandName}" approved (ready for franchisor or admin publish).`
+            : mode === "APPROVE_PUBLISH" || mode === "PUBLISH_NOW"
+            ? `"${listing.opportunityTitle || listing.brandName}" is now published on the live marketplace.`
+            : mode === "REQUEST_CORRECTIONS"
+            ? `Correction notes sent to "${listing.brandName}".`
+            : `"${listing.opportunityTitle || listing.brandName}" has been rejected.`;
+        setFeedback({ type: "success", text: successText });
+        setFranchiseReviewModal(null);
+        await Promise.all([
+          fetchAdminFranchises(franchisePage, franchiseStatusFilter, franchiseSearchApplied),
+          refreshAdminSummaryMetrics(),
+        ]);
+      }
+    } catch (err: any) {
+      setFranchiseReviewError(err.message || "Failed to process franchise listing review action.");
+    } finally {
+      setFranchiseReviewSubmitting(false);
+    }
+  };
+
+  const handleQuickFranchisePatch = async (listing: any, payload: { status?: string; isFeatured?: boolean }) => {
+    try {
+      const res = await api.patch(`/admin/franchises/${listing._id}/status`, payload);
+      if (res.success) {
+        setFeedback({
+          type: "success",
+          text:
+            typeof payload.isFeatured === "boolean"
+              ? `"${listing.brandName}" ${payload.isFeatured ? "marked as featured" : "removed from featured"}.`
+              : `Franchise listing status updated.`,
+        });
+        await Promise.all([
+          fetchAdminFranchises(franchisePage, franchiseStatusFilter, franchiseSearchApplied),
+          refreshAdminSummaryMetrics(),
+        ]);
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to update listing." });
+    }
+  };
+
   const handleUpdateEnquiry = async (enquiryId: string, status: string) => {
     try {
       const res = await api.patch<any>(`/admin/enquiries/${enquiryId}`, {
@@ -324,19 +497,32 @@ export default function AdminDashboardPage() {
       {/* Top Banner */}
       <div className="bg-[#0B1220] text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-900/60 border border-blue-700/50 text-blue-300 text-xs font-semibold">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-900/60 border border-blue-700/50 text-blue-200 text-xs font-semibold">
             <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-            Executive Brokerage CRM & Operations Control Hub
+            Executive Brokerage CRM &amp; Operations Control Hub
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
             Brokerage Central: {user?.fullName}
           </h1>
-          <p className="text-slate-300 text-xs sm:text-sm max-w-xl">
+          <p className="text-slate-200 text-xs sm:text-sm max-w-xl">
             Real-time pipeline analytics, franchisee matching, FDD compliance reviews, and deal commission management.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {franchisesMeta.pendingCount > 0 && (
+            <button
+              onClick={() => {
+                setFranchiseStatusFilter("PENDING");
+                setFranchisePage(1);
+                setActiveTab("franchises");
+              }}
+              className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-4 py-2.5 rounded-xl text-xs shadow transition-all flex items-center gap-1.5"
+            >
+              <Clock className="w-4 h-4 text-amber-300" />
+              Review Pending Listings ({franchisesMeta.pendingCount})
+            </button>
+          )}
           <button
             onClick={() => setIsLeadModalOpen(true)}
             className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-xs shadow transition-all flex items-center gap-1.5"
@@ -348,8 +534,10 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 overflow-x-auto gap-2 text-xs font-semibold">
-        {[
+      <DashboardTabs
+        activeTab={activeTab}
+        onChange={(id) => setActiveTab(id as any)}
+        tabs={[
           { id: "metrics", label: "Executive Analytics", icon: TrendingUp },
           { id: "revenue", label: "Monetization & Revenue", icon: DollarSign },
           { id: "pipeline", label: `Deal Pipeline (${deals.length})`, icon: DollarSign },
@@ -357,27 +545,18 @@ export default function AdminDashboardPage() {
           { id: "leads", label: `CRM Leads (${leads.length})`, icon: Briefcase },
           { id: "enquiries", label: `Contact Queries (${contactEnquiries.length})`, icon: MessageSquare },
           { id: "businesses", label: `Brands Review (${businesses.length})`, icon: Building2 },
+          {
+            id: "franchises",
+            label: "Franchise Listings Review",
+            icon: FileCheck2,
+            badge: franchisesMeta.pendingCount,
+            badgeTone: "amber",
+          },
           { id: "users", label: `Users & Roles (${usersList.length})`, icon: Users },
           { id: "audit", label: `Audit Trail (${auditLogs.length})`, icon: ListOrdered },
           { id: "settings", label: "Brokerage Policies", icon: Settings },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 py-3 px-4 border-b-2 transition-all whitespace-nowrap ${
-                activeTab === tab.id
-                  ? "border-blue-600 text-blue-600 bg-blue-50/50 rounded-t-lg"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+        ]}
+      />
 
       {/* TAB 1: EXECUTIVE ANALYTICS */}
       {activeTab === "metrics" && (
@@ -1033,7 +1212,7 @@ export default function AdminDashboardPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <StatusBadge status={biz.approvalStatus} />
-                    {biz.approvalStatus !== "approved" && (
+                    {!["approved", "APPROVED"].includes(String(biz.approvalStatus || "")) && (
                       <button
                         onClick={() => handleUpdateBusinessStatus(biz._id, "approved")}
                         className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg"
@@ -1048,6 +1227,331 @@ export default function AdminDashboardPage() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* TAB: FRANCHISE LISTINGS REVIEW */}
+      {activeTab === "franchises" && (
+        <div className="space-y-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+            <div>
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-lg font-bold text-navy-900">Franchise Listings Compliance Review</h3>
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                  {franchisesMeta.pendingCount} Pending Review
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Review submitted franchise opportunities, verify associated brand approval, and control marketplace publication.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setFranchisePage(1);
+                  setFranchiseSearchApplied(franchiseSearch);
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Search brand, title..."
+                    value={franchiseSearch}
+                    onChange={(e) => setFranchiseSearch(e.target.value)}
+                    className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-white w-48 sm:w-56"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
+                >
+                  Search
+                </button>
+              </form>
+
+              <button
+                type="button"
+                onClick={() => fetchAdminFranchises(franchisePage, franchiseStatusFilter, franchiseSearchApplied)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${franchisesLoading ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          {/* Status Filter Strip */}
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              { id: "All", label: "All Listings" },
+              { id: "PENDING", label: `Pending Review (${franchisesMeta.pendingCount})` },
+              { id: "SUBMITTED", label: "Submitted" },
+              { id: "UNDER_REVIEW", label: "Under Review / Corrections" },
+              { id: "APPROVED", label: "Approved (Unpublished)" },
+              { id: "PUBLISHED", label: "Published Live" },
+              { id: "REJECTED", label: "Rejected" },
+              { id: "DRAFT", label: "Draft" },
+            ].map((filterOpt) => (
+              <button
+                key={filterOpt.id}
+                type="button"
+                onClick={() => {
+                  setFranchiseStatusFilter(filterOpt.id);
+                  setFranchisePage(1);
+                }}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
+                  franchiseStatusFilter === filterOpt.id
+                    ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                    : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                {filterOpt.label}
+              </button>
+            ))}
+          </div>
+
+          {franchisesLoading ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-500 font-medium">
+              Loading franchise listings...
+            </div>
+          ) : franchisesList.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-2">
+              <FileCheck2 className="w-8 h-8 text-slate-400 mx-auto" />
+              <h4 className="text-sm font-bold text-navy-900">No franchise listings match this filter</h4>
+              <p className="text-xs text-slate-500">Try clearing search terms or switching to All Listings.</p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {franchisesList.map((item) => {
+                const statusUpper = String(item.status || "DRAFT").toUpperCase();
+                const isPublished = statusUpper === "PUBLISHED";
+                const isApproved = statusUpper === "APPROVED";
+                const isRejected = statusUpper === "REJECTED";
+                const isDraft = statusUpper === "DRAFT";
+                const isArchived = statusUpper === "ARCHIVED";
+                const brandStatus = String(item.business?.approvalStatus || "unknown");
+                const isBrandApproved = ["approved", "APPROVED"].includes(brandStatus);
+                const canApproveOrReject = !isDraft && !isArchived && !isPublished;
+
+                return (
+                  <div
+                    key={item._id}
+                    className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-sm"
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600">
+                            {item.brandName} • {item.category}
+                          </span>
+                          {item.isFeatured && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                              <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
+                              Featured
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="text-base font-extrabold text-navy-900">
+                          {item.opportunityTitle || item.tagline || `${item.brandName} Franchise Opportunity`}
+                        </h4>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                          <span>
+                            Brand Entity:{" "}
+                            <strong className="text-slate-700">
+                              {item.business?.businessName || item.business?.legalBusinessName || item.brandName}
+                            </strong>
+                          </span>
+                          <span>•</span>
+                          <span className="inline-flex items-center gap-1">
+                            Brand KYC:{" "}
+                            <StatusBadge status={brandStatus} showDot={false} />
+                          </span>
+                          <span>•</span>
+                          <span>
+                            Owner: {item.ownerUser?.fullName || "Franchisor"} ({item.ownerUser?.email || "—"})
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <StatusBadge status={item.status} />
+                      </div>
+                    </div>
+
+                    {!isBrandApproved && (
+                      <div className="bg-amber-50 border border-amber-200 text-amber-900 px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
+                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>
+                          Associated Brand Profile is currently <strong>{brandStatus}</strong>. Brand approval is required before this listing can be approved or published.
+                        </span>
+                      </div>
+                    )}
+
+                    {item.summary && (
+                      <p className="text-xs text-slate-600 leading-relaxed">{item.summary}</p>
+                    )}
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 p-3.5 rounded-xl border border-slate-100">
+                      <div>
+                        <span className="text-[11px] text-slate-400 block">Investment Range</span>
+                        <span className="font-bold text-navy-900">
+                          {formatCurrency(item.totalInvestmentMin || 0)} – {formatCurrency(item.totalInvestmentMax || 0)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-400 block">Franchise Fee</span>
+                        <span className="font-bold text-navy-900">{formatCurrency(item.initialFranchiseFee || 0)}</span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-400 block">Model &amp; Royalty</span>
+                        <span className="font-bold text-navy-900">
+                          {item.businessModel || item.franchiseModelType || "FOFO"} • {item.royaltyPercentage ?? 0}%
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-400 block">Locations / Space</span>
+                        <span className="font-bold text-navy-900 truncate block">
+                          {(item.availableTerritories?.length ? item.availableTerritories : item.targetLocations)?.join(", ") || "Pan-India"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {item.rejectionReason && (
+                      <div className="bg-rose-50 border border-rose-200 text-rose-800 p-3 rounded-xl text-xs">
+                        <strong>Rejection Reason:</strong> {item.rejectionReason}
+                      </div>
+                    )}
+
+                    {item.correctionNotes && (
+                      <div className="bg-amber-50 border border-amber-200 text-amber-800 p-3 rounded-xl text-xs">
+                        <strong>Correction Notes:</strong> {item.correctionNotes}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                      <span className="text-[11px] text-slate-400">
+                        Listing ID: <span className="font-mono">{item._id}</span>
+                        {item.publishedAt ? ` • Published ${formatDate(item.publishedAt)}` : ""}
+                      </span>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canApproveOrReject && !isApproved && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openFranchiseReviewModal(item, "APPROVE_ONLY")}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Approve Only
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openFranchiseReviewModal(item, "APPROVE_PUBLISH")}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              Approve &amp; Publish
+                            </button>
+                          </>
+                        )}
+
+                        {isApproved && (
+                          <button
+                            type="button"
+                            onClick={() => openFranchiseReviewModal(item, "PUBLISH_NOW")}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            Publish Now
+                          </button>
+                        )}
+
+                        {canApproveOrReject && (
+                          <button
+                            type="button"
+                            onClick={() => openFranchiseReviewModal(item, "REQUEST_CORRECTIONS")}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-semibold"
+                          >
+                            Request Corrections
+                          </button>
+                        )}
+
+                        {canApproveOrReject && !isRejected && (
+                          <button
+                            type="button"
+                            onClick={() => openFranchiseReviewModal(item, "REJECT")}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            Reject
+                          </button>
+                        )}
+
+                        {isPublished && (
+                          <>
+                            <Link
+                              href={`/franchises/${item._id}`}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Marketplace
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickFranchisePatch(item, { isFeatured: !item.isFeatured })}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold"
+                            >
+                              <Star className="w-3.5 h-3.5" />
+                              {item.isFeatured ? "Unfeature" : "Feature"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickFranchisePatch(item, { status: "archived" })}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-xs font-semibold"
+                            >
+                              Archive
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Pagination */}
+          {franchisesMeta.totalPages > 1 && (
+            <div className="flex items-center justify-between pt-2 text-xs text-slate-600">
+              <span>
+                Showing page {franchisesMeta.page} of {franchisesMeta.totalPages} ({franchisesMeta.total} total listings)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={franchisesMeta.page <= 1}
+                  onClick={() => setFranchisePage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-50 font-semibold"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={franchisesMeta.page >= franchisesMeta.totalPages}
+                  onClick={() => setFranchisePage((p) => Math.min(franchisesMeta.totalPages, p + 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-50 font-semibold"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1348,6 +1852,125 @@ export default function AdminDashboardPage() {
                   className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold"
                 >
                   Save Lead
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Franchise Listing Review / Confirmation Modal */}
+      {franchiseReviewModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-7 shadow-2xl border border-slate-200 space-y-5">
+            <div className="flex justify-between items-start border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-navy-900">
+                  {franchiseReviewModal.mode === "APPROVE_ONLY"
+                    ? "Confirm Listing Approval"
+                    : franchiseReviewModal.mode === "APPROVE_PUBLISH"
+                    ? "Confirm Approval & Marketplace Publication"
+                    : franchiseReviewModal.mode === "PUBLISH_NOW"
+                    ? "Publish Approved Listing"
+                    : franchiseReviewModal.mode === "REQUEST_CORRECTIONS"
+                    ? "Request Listing Corrections"
+                    : "Reject Franchise Listing"}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {franchiseReviewModal.listing.brandName} —{" "}
+                  {franchiseReviewModal.listing.opportunityTitle || "Franchise Opportunity"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFranchiseReviewModal(null)}
+                className="text-slate-400 hover:text-slate-600 text-lg font-bold"
+              >
+                &times;
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmFranchiseAction} className="space-y-4 text-xs">
+              {(franchiseReviewModal.mode === "APPROVE_ONLY" ||
+                franchiseReviewModal.mode === "APPROVE_PUBLISH" ||
+                franchiseReviewModal.mode === "PUBLISH_NOW") && (
+                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1.5">
+                  <p className="font-bold">
+                    {franchiseReviewModal.mode === "APPROVE_ONLY"
+                      ? "Approve listing without publishing yet?"
+                      : "Approve and make this opportunity visible to investors?"}
+                  </p>
+                  <p className="text-emerald-800">
+                    {franchiseReviewModal.mode === "APPROVE_ONLY"
+                      ? "The listing will move to APPROVED status. Either the brand owner or an admin can publish it to the marketplace afterward."
+                      : "The listing will immediately enter PUBLISHED status, appear in the public Franchise Marketplace, and become eligible for investor matching."}
+                  </p>
+                </div>
+              )}
+
+              {(franchiseReviewModal.mode === "REQUEST_CORRECTIONS" ||
+                franchiseReviewModal.mode === "REJECT") && (
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1.5">
+                    {franchiseReviewModal.mode === "REJECT"
+                      ? "Rejection Reason (Required) *"
+                      : "Required Correction Notes (Required) *"}
+                  </label>
+                  <textarea
+                    rows={4}
+                    required
+                    placeholder={
+                      franchiseReviewModal.mode === "REJECT"
+                        ? "Explain why this franchise listing does not meet compliance or platform requirements..."
+                        : "Specify exact updates needed (e.g., franchise fee breakdown, FDD disclosures, territory clarity)..."
+                    }
+                    value={franchiseReviewReason}
+                    onChange={(e) => {
+                      setFranchiseReviewReason(e.target.value);
+                      if (franchiseReviewError) setFranchiseReviewError(null);
+                    }}
+                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              )}
+
+              {franchiseReviewError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                  {franchiseReviewError}
+                </div>
+              )}
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={franchiseReviewSubmitting}
+                  onClick={() => setFranchiseReviewModal(null)}
+                  className="px-4 py-2 rounded-lg bg-slate-100 text-slate-600 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={franchiseReviewSubmitting}
+                  className={`px-5 py-2 rounded-lg text-white font-semibold disabled:opacity-60 ${
+                    franchiseReviewModal.mode === "REJECT"
+                      ? "bg-rose-600 hover:bg-rose-700"
+                      : franchiseReviewModal.mode === "REQUEST_CORRECTIONS"
+                      ? "bg-amber-600 hover:bg-amber-700"
+                      : "bg-emerald-600 hover:bg-emerald-700"
+                  }`}
+                >
+                  {franchiseReviewSubmitting
+                    ? "Processing..."
+                    : franchiseReviewModal.mode === "APPROVE_ONLY"
+                    ? "Confirm Approve Only"
+                    : franchiseReviewModal.mode === "APPROVE_PUBLISH"
+                    ? "Confirm Approve & Publish"
+                    : franchiseReviewModal.mode === "PUBLISH_NOW"
+                    ? "Confirm Publish Now"
+                    : franchiseReviewModal.mode === "REQUEST_CORRECTIONS"
+                    ? "Send Correction Request"
+                    : "Confirm Reject"}
                 </button>
               </div>
             </form>

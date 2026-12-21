@@ -7,6 +7,7 @@ export type FranchiseListingStatus =
   | 'APPROVED'
   | 'REJECTED'
   | 'PUBLISHED'
+  | 'ARCHIVED'
   | 'draft'
   | 'pending_approval'
   | 'submitted'
@@ -290,10 +291,12 @@ const franchiseListingSchema = new Schema<IFranchiseListing>(
         'APPROVED',
         'REJECTED',
         'PUBLISHED',
+        'ARCHIVED',
         'draft',
         'pending_approval',
         'submitted',
         'under_review',
+        'changes_requested',
         'approved',
         'rejected',
         'published',

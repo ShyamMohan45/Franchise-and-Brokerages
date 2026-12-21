@@ -38,6 +38,7 @@ import { api, resolveAssetUrl } from "@/lib/api";
 import { executeRazorpayCheckout } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
+import { DashboardTabs } from "@/components/ui/DashboardTabs";
 
 export default function InvestorDashboardPage() {
   const { user, isLoading } = useAuth();
@@ -304,16 +305,16 @@ export default function InvestorDashboardPage() {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
       {/* Top Banner */}
-      <div className="bg-gradient-to-r from-navy-950 via-slate-900 to-amber-950 text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <div className="bg-gradient-to-r from-[#0B1220] via-slate-900 to-amber-950 text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-950/80 border border-amber-700/50 text-amber-300 text-xs font-semibold">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-950/80 border border-amber-700/50 text-amber-200 text-xs font-semibold">
             <Briefcase className="w-3.5 h-3.5 text-amber-400" />
             Franchise Investor Portal
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
             Welcome, {profile?.fullName || user?.fullName || "Investor"}
           </h1>
-          <p className="text-slate-300 text-xs sm:text-sm max-w-xl">
+          <p className="text-slate-200 text-xs sm:text-sm max-w-xl">
             Track your multi-unit franchise enquiries, calibrate investment criteria, and access verified brand disclosures.
           </p>
         </div>
@@ -396,8 +397,11 @@ export default function InvestorDashboardPage() {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex border-b border-slate-200 overflow-x-auto gap-2 text-xs font-semibold">
-        {[
+      <DashboardTabs
+        activeTab={activeTab}
+        accent="amber"
+        onChange={(id) => setActiveTab(id as any)}
+        tabs={[
           { id: "recommendations", label: `Recommended (${recommendations.length})`, icon: Sparkles },
           { id: "matching", label: `Smart Weighted Matching (${smartMatches.length})`, icon: Target },
           { id: "due_diligence", label: "Due Diligence Checklist (13 Pillars)", icon: CheckSquare },
@@ -407,24 +411,8 @@ export default function InvestorDashboardPage() {
           { id: "profile", label: "Investment Criteria", icon: UserCheck },
           { id: "meetings", label: `Meetings (${meetings.length})`, icon: Calendar },
           { id: "membership", label: "Pro Membership & Billing", icon: CreditCard },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 py-3 px-4 border-b-2 transition-all whitespace-nowrap ${
-                activeTab === tab.id
-                  ? "border-amber-500 text-amber-600 bg-amber-50/50 rounded-t-lg"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+        ]}
+      />
 
       {/* TAB 1: RECOMMENDATIONS & MULTI-UNIT MATCHER */}
       {activeTab === "recommendations" && (

@@ -135,6 +135,15 @@ export default function BrandListingsScreen() {
           </View>
         )}
 
+        {item.correctionNotes && (
+          <View style={styles.rejectionNotice}>
+            <Ionicons name="information-circle" size={16} color={colors.warning.DEFAULT} />
+            <Text style={styles.rejectionText}>
+              Corrections Requested: {item.correctionNotes}
+            </Text>
+          </View>
+        )}
+
         {/* Action Buttons Row */}
         <View style={styles.actionsRow}>
           <Button
@@ -145,9 +154,9 @@ export default function BrandListingsScreen() {
             style={{ flexGrow: 1, minWidth: 96 }}
           />
 
-          {s === 'DRAFT' && (
+          {(s === 'DRAFT' || s === 'REJECTED' || (s === 'UNDER_REVIEW' && Boolean(item.correctionNotes))) && (
             <Button
-              title="Submit for Review"
+              title={s === 'DRAFT' ? 'Submit for Review' : 'Resubmit for Review'}
               onPress={() => handleSubmitForReview(item._id)}
               loading={isActionLoading}
               variant="primary"

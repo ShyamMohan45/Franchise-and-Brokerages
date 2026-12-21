@@ -255,14 +255,50 @@ export async function updateFranchiseListing(req: Request, res: Response): Promi
     return sendError(res, "Access denied. You cannot modify another brand's franchise opportunity.", 403);
   }
 
-  // If brand owner tries to set status to PUBLISHED directly without admin approval, prevent it
-  if (!isAdmin && req.body.status && (req.body.status === 'PUBLISHED' || req.body.status === 'published')) {
-    if (listing.status !== 'APPROVED' && listing.status !== 'approved') {
-      return sendError(res, 'Opportunities must be approved by an administrator before publishing.', 400);
+  // Prevent non-admin users from bypassing review/approval workflow or overwriting governance fields
+  const protectedAdminFields = [
+    'ownerUser',
+    'business',
+    'approvedBy',
+    'reviewedBy',
+    'reviewedAt',
+    'publishedAt',
+    'isFeatured',
+    'featuredPackageId',
+    'featuredUntil',
+    'featuredApprovedBy',
+    'featuredPaymentId',
+    'rejectionReason',
+    'correctionNotes',
+  ];
+
+  const payload = { ...req.body };
+  if (!isAdmin) {
+    for (const field of protectedAdminFields) {
+      delete payload[field];
+    }
+
+    if (payload.status !== undefined) {
+      const requestedStatus = String(payload.status).toUpperCase();
+      const currentStatus = String(listing.status || '').toUpperCase();
+
+      if (requestedStatus === 'PUBLISHED') {
+        if (currentStatus !== 'APPROVED') {
+          return sendError(res, 'Opportunities must be approved by an administrator before publishing.', 400);
+        }
+        const business = await BusinessProfile.findById(listing.business);
+        if (!business || !['approved', 'APPROVED'].includes(String(business.approvalStatus))) {
+          return sendError(res, 'Associated brand profile must be approved before publishing.', 400);
+        }
+        payload.status = 'PUBLISHED';
+        payload.publishedAt = new Date();
+      } else if (['APPROVED', 'UNDER_REVIEW', 'REJECTED'].includes(requestedStatus) && requestedStatus !== currentStatus) {
+        return sendError(res, 'Only administrators can set approval or review statuses.', 403);
+      }
     }
   }
 
-  Object.assign(listing, req.body);
+  Object.assign(listing, payload);
   await listing.save();
 
   await AuditLog.create({
@@ -285,12 +321,29 @@ export async function submitFranchiseOpportunity(req: Request, res: Response): P
     return sendError(res, 'Franchise opportunity not found', 404);
   }
 
-  // Security Check: Only the owner can submit
-  if (listing.ownerUser.toString() !== req.user!._id.toString() && req.user!.role !== 'admin') {
+  // Security Check: Only the owner or platform admins can submit
+  const isOwner = listing.ownerUser.toString() === req.user!._id.toString();
+  const isAdmin = req.user!.role === 'admin' || req.user!.role === 'super_admin';
+  if (!isOwner && !isAdmin) {
     return sendError(res, "Access denied. You cannot submit another brand's opportunity.", 403);
   }
 
+  const currentStatus = String(listing.status || '');
+  const canSubmit =
+    ['DRAFT', 'draft', 'REJECTED', 'rejected', 'changes_requested'].includes(currentStatus) ||
+    (['UNDER_REVIEW', 'under_review'].includes(currentStatus) && Boolean(listing.correctionNotes));
+
+  if (!canSubmit) {
+    return sendError(
+      res,
+      `Cannot submit a listing currently in ${currentStatus} status.`,
+      400
+    );
+  }
+
   listing.status = 'SUBMITTED';
+  listing.rejectionReason = undefined;
+  listing.correctionNotes = undefined;
   await listing.save();
 
   // Notify admins
@@ -319,12 +372,71 @@ export async function submitFranchiseOpportunity(req: Request, res: Response): P
 
 // Administrator Review Endpoint
 export async function reviewFranchiseOpportunity(req: Request, res: Response): Promise<any> {
+  if (!req.user || !['admin', 'super_admin'].includes(req.user.role)) {
+    return sendError(res, 'Forbidden: Only administrators can review franchise opportunities.', 403);
+  }
+
   const { id } = req.params;
   const { action, rejectionReason, correctionNotes, publishImmediately } = req.body;
+
+  if (!['APPROVE', 'REJECT', 'REQUEST_CORRECTIONS'].includes(action)) {
+    return sendError(res, 'Invalid action. Must be APPROVE, REJECT, or REQUEST_CORRECTIONS', 400);
+  }
+
+  const trimmedRejectionReason = typeof rejectionReason === 'string' ? rejectionReason.trim() : '';
+  const trimmedCorrectionNotes = typeof correctionNotes === 'string' ? correctionNotes.trim() : '';
+
+  if (action === 'REJECT' && !trimmedRejectionReason) {
+    return sendError(res, 'A rejection reason is required when rejecting a franchise listing.', 400);
+  }
+  if (action === 'REQUEST_CORRECTIONS' && !trimmedCorrectionNotes) {
+    return sendError(res, 'Correction notes are required when requesting revisions.', 400);
+  }
 
   const listing = await FranchiseListing.findById(id);
   if (!listing) {
     return sendError(res, 'Franchise opportunity not found', 404);
+  }
+
+  const currentStatus = String(listing.status || '');
+  if (['ARCHIVED', 'archived'].includes(currentStatus)) {
+    return sendError(res, 'Archived listings cannot be reviewed or reopened here.', 400);
+  }
+
+  if (action === 'APPROVE') {
+    if (['PUBLISHED', 'published'].includes(currentStatus)) {
+      return sendError(res, 'This franchise listing is already published.', 400);
+    }
+    if (!publishImmediately && ['APPROVED', 'approved'].includes(currentStatus)) {
+      return sendError(res, 'This franchise listing is already approved.', 400);
+    }
+    if (!['SUBMITTED', 'submitted', 'pending_approval', 'UNDER_REVIEW', 'under_review', 'changes_requested', 'APPROVED', 'approved'].includes(currentStatus)) {
+      return sendError(
+        res,
+        `Listing in ${currentStatus} status must be submitted before approval.`,
+        400
+      );
+    }
+
+    const business = await BusinessProfile.findById(listing.business);
+    if (!business || !['approved', 'APPROVED'].includes(String(business.approvalStatus))) {
+      return sendError(
+        res,
+        'Associated brand profile must be approved before approving or publishing this franchise listing.',
+        400
+      );
+    }
+  } else if (action === 'REJECT') {
+    if (['REJECTED', 'rejected'].includes(currentStatus)) {
+      return sendError(res, 'This franchise listing is already rejected.', 400);
+    }
+    if (['DRAFT', 'draft'].includes(currentStatus)) {
+      return sendError(res, 'Draft listings must be submitted before they can be rejected.', 400);
+    }
+  } else if (action === 'REQUEST_CORRECTIONS') {
+    if (['DRAFT', 'draft'].includes(currentStatus)) {
+      return sendError(res, 'Draft listings must be submitted before requesting corrections.', 400);
+    }
   }
 
   listing.reviewedBy = req.user!._id;
@@ -337,17 +449,19 @@ export async function reviewFranchiseOpportunity(req: Request, res: Response): P
       listing.publishedAt = new Date();
     }
     listing.rejectionReason = undefined;
+    listing.correctionNotes = undefined;
 
     await NotificationService.createNotification({
       recipient: listing.ownerUser,
-      title: 'Franchise Opportunity Approved',
-      message: `Congratulations! Your franchise opportunity "${listing.opportunityTitle || listing.tagline}" has been approved${publishImmediately ? ' and published to the investor marketplace' : ''}.`,
+      title: publishImmediately ? 'Franchise Opportunity Approved & Published' : 'Franchise Opportunity Approved',
+      message: `Congratulations! Your franchise opportunity "${listing.opportunityTitle || listing.tagline}" has been approved${publishImmediately ? ' and published to the investor marketplace' : '. You can now publish it to the marketplace from your dashboard'}.`,
       type: 'document_approved',
       actionUrl: `/dashboard/business`,
     });
   } else if (action === 'REJECT') {
     listing.status = 'REJECTED';
-    listing.rejectionReason = rejectionReason || 'Does not meet current platform criteria.';
+    listing.rejectionReason = trimmedRejectionReason;
+    listing.correctionNotes = undefined;
 
     await NotificationService.createNotification({
       recipient: listing.ownerUser,
@@ -358,7 +472,8 @@ export async function reviewFranchiseOpportunity(req: Request, res: Response): P
     });
   } else if (action === 'REQUEST_CORRECTIONS') {
     listing.status = 'UNDER_REVIEW';
-    listing.correctionNotes = correctionNotes || 'Please update the requested details.';
+    listing.correctionNotes = trimmedCorrectionNotes;
+    listing.rejectionReason = undefined;
 
     await NotificationService.createNotification({
       recipient: listing.ownerUser,
@@ -380,7 +495,12 @@ export async function reviewFranchiseOpportunity(req: Request, res: Response): P
     action: `FRANCHISE_OPPORTUNITY_${action}`,
     entityType: 'FranchiseListing',
     entityId: listing._id.toString(),
-    details: { action, rejectionReason, correctionNotes, status: listing.status },
+    details: {
+      action,
+      rejectionReason: trimmedRejectionReason || undefined,
+      correctionNotes: trimmedCorrectionNotes || undefined,
+      status: listing.status,
+    },
   });
 
   return sendSuccess(res, listing, `Opportunity review complete: ${listing.status}`);
@@ -401,9 +521,19 @@ export async function publishFranchiseOpportunity(req: Request, res: Response): 
     return sendError(res, 'Unauthorized to publish this opportunity', 403);
   }
 
-  const isApproved = listing.status === 'APPROVED' || listing.status === 'approved';
-  if (!isApproved && !isAdmin) {
+  const currentStatus = String(listing.status || '');
+  if (currentStatus === 'PUBLISHED' || currentStatus === 'published') {
+    return sendError(res, 'This opportunity is already published to the marketplace.', 400);
+  }
+
+  const isApproved = currentStatus === 'APPROVED' || currentStatus === 'approved';
+  if (!isApproved) {
     return sendError(res, 'Opportunity must be approved by an administrator before it can be published.', 400);
+  }
+
+  const business = await BusinessProfile.findById(listing.business);
+  if (!business || !['approved', 'APPROVED'].includes(String(business.approvalStatus))) {
+    return sendError(res, 'Associated brand profile must be approved before this listing can be published.', 400);
   }
 
   listing.status = 'PUBLISHED';
@@ -418,6 +548,16 @@ export async function publishFranchiseOpportunity(req: Request, res: Response): 
     entityType: 'FranchiseListing',
     entityId: listing._id.toString(),
   });
+
+  if (isAdmin && !isOwner) {
+    await NotificationService.createNotification({
+      recipient: listing.ownerUser,
+      title: 'Franchise Opportunity Published',
+      message: `Your approved franchise opportunity "${listing.opportunityTitle || listing.brandName}" is now live on the FranchiseBridge marketplace.`,
+      type: 'document_approved',
+      actionUrl: '/dashboard/business',
+    });
+  }
 
   return sendSuccess(res, listing, 'Opportunity published to investor marketplace successfully');
 }

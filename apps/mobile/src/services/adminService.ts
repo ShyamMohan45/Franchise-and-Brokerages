@@ -3,6 +3,7 @@ import {
   AdminDashboardMetrics,
   AdminUserItem,
   AdminBusinessItem,
+  AdminFranchiseItem,
   AuditLogItem,
   BusinessAnalytics,
 } from '../types/admin';
@@ -98,11 +99,76 @@ export class AdminService {
   }
 
   /**
-   * 6. Update franchise listing status (publish, draft, under_review, reject)
+   * 6. Fetch paginated franchise listings for admin compliance review
+   */
+  public static async getFranchises(params: {
+    page?: number;
+    limit?: number;
+    status?: string;
+    search?: string;
+  } = {}): Promise<{
+    listings: AdminFranchiseItem[];
+    meta: { page: number; limit: number; total: number; totalPages: number; pendingCount: number };
+  }> {
+    const query = new URLSearchParams();
+    if (params.page) query.append('page', String(params.page));
+    if (params.limit) query.append('limit', String(params.limit));
+    if (params.status && params.status !== 'All') query.append('status', params.status);
+    if (params.search && params.search.trim()) query.append('search', params.search.trim());
+
+    const qs = query.toString();
+    const response = await apiClient.get<AdminFranchiseItem[]>(
+      `/admin/franchises${qs ? `?${qs}` : ''}`
+    );
+
+    return {
+      listings: response.data || [],
+      meta: {
+        page: response.meta?.page || 1,
+        limit: response.meta?.limit || 15,
+        total: response.meta?.total || 0,
+        totalPages: response.meta?.totalPages || 1,
+        pendingCount: (response.meta as any)?.pendingCount || 0,
+      },
+    };
+  }
+
+  /**
+   * 6b. Review franchise listing using canonical workflow endpoint
+   */
+  public static async reviewFranchiseOpportunity(
+    id: string,
+    payload: {
+      action: 'APPROVE' | 'REJECT' | 'REQUEST_CORRECTIONS';
+      publishImmediately?: boolean;
+      rejectionReason?: string;
+      correctionNotes?: string;
+    }
+  ): Promise<AdminFranchiseItem> {
+    const response = await apiClient.post<AdminFranchiseItem>(`/franchises/${id}/review`, payload);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to review franchise listing');
+    }
+    return response.data;
+  }
+
+  /**
+   * 6c. Publish an already approved franchise listing
+   */
+  public static async publishFranchiseOpportunity(id: string): Promise<AdminFranchiseItem> {
+    const response = await apiClient.post<AdminFranchiseItem>(`/franchises/${id}/publish`, {});
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to publish franchise listing');
+    }
+    return response.data;
+  }
+
+  /**
+   * 6d. Update franchise listing status or featured flag
    */
   public static async updateFranchiseListingStatus(
     id: string,
-    status: string,
+    status?: string,
     isFeatured?: boolean
   ): Promise<any> {
     const response = await apiClient.patch<any>(`/admin/franchises/${id}/status`, {

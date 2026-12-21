@@ -46,6 +46,7 @@ import { api, resolveAssetUrl } from "@/lib/api";
 import { executeRazorpayCheckout, downloadAuthorizedPdf } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
+import { DashboardTabs } from "@/components/ui/DashboardTabs";
 
 export default function BusinessDashboardPage() {
   const { user, isLoading } = useAuth();
@@ -152,6 +153,7 @@ export default function BusinessDashboardPage() {
   const [isEditingOpp, setIsEditingOpp] = useState(false);
   const [selectedOppId, setSelectedOppId] = useState<string | null>(null);
   const [oppSubmitting, setOppSubmitting] = useState(false);
+  const [publishingOppId, setPublishingOppId] = useState<string | null>(null);
 
   const defaultOppForm = {
     opportunityTitle: "",
@@ -682,6 +684,21 @@ export default function BusinessDashboardPage() {
     }
   };
 
+  const handlePublishOpportunity = async (oppId: string) => {
+    setPublishingOppId(oppId);
+    try {
+      const res = await api.post<any>(`/franchises/${oppId}/publish`);
+      if (res.success && res.data) {
+        setOpportunities((prev) => prev.map((o) => (o._id === oppId ? res.data : o)));
+        showFeedback("success", "Franchise opportunity published to the live investor marketplace!");
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to publish franchise opportunity");
+    } finally {
+      setPublishingOppId(null);
+    }
+  };
+
   const handleCreateSop = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!businessData) {
@@ -832,16 +849,16 @@ export default function BusinessDashboardPage() {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
       {/* Top Welcome Card */}
-      <div className="bg-gradient-to-r from-navy-950 via-navy-900 to-blue-950 text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <div className="bg-gradient-to-r from-[#0B1220] via-slate-900 to-blue-950 text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-900/60 border border-blue-700/50 text-blue-300 text-xs font-semibold">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-900/60 border border-blue-700/50 text-blue-200 text-xs font-semibold">
             <Building2 className="w-3.5 h-3.5 text-amber-400" />
             Franchisor Expansion Headquarters
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
             {businessData?.brandName || businessData?.businessName || "Welcome to Your Business Portal"}
           </h1>
-          <p className="text-slate-300 text-xs sm:text-sm max-w-xl">
+          <p className="text-slate-200 text-xs sm:text-sm max-w-xl">
             Package operational SOPs, maintain FDD legal disclosures, benchmark franchise readiness, and launch vetted franchise expansion opportunities.
           </p>
         </div>
@@ -890,8 +907,10 @@ export default function BusinessDashboardPage() {
       )}
 
       {/* Navigation Tabs */}
-      <div className="flex border-b border-slate-200 overflow-x-auto gap-2 text-xs font-semibold">
-        {[
+      <DashboardTabs
+        activeTab={activeTab}
+        onChange={(id) => setActiveTab(id as any)}
+        tabs={[
           { id: "overview", label: "Executive Overview", icon: TrendingUp },
           { id: "opportunities", label: `Franchise Opportunities (${opportunities.length})`, icon: Briefcase },
           { id: "matching", label: `Investor Matches (${matches.length})`, icon: Sparkles },
@@ -903,24 +922,8 @@ export default function BusinessDashboardPage() {
           { id: "legal", label: `Legal FDD (${legalDocs.length})`, icon: Scale },
           { id: "applications", label: `Investor Enquiries (${applications.length})`, icon: Users },
           { id: "meetings", label: `Advisory Meetings (${meetings.length})`, icon: Calendar },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 py-3 px-4 border-b-2 transition-all whitespace-nowrap ${
-                activeTab === tab.id
-                  ? "border-blue-600 text-blue-600 bg-blue-50/50 rounded-t-lg"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+        ]}
+      />
 
       {/* TAB 1: EXECUTIVE OVERVIEW */}
       {activeTab === "overview" && (
@@ -1544,9 +1547,17 @@ export default function BusinessDashboardPage() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {opportunities.map((opp) => {
-                const isDraftOrRejected = ["DRAFT", "draft", "REJECTED", "rejected"].includes(opp.status);
-                const isPublished = ["PUBLISHED", "published"].includes(opp.status);
-                const isUnderReview = ["SUBMITTED", "submitted", "UNDER_REVIEW", "under_review"].includes(opp.status);
+                const normalizedOppStatus = String(opp.status || "DRAFT").toUpperCase();
+                const isDraft = normalizedOppStatus === "DRAFT";
+                const isRejected = normalizedOppStatus === "REJECTED";
+                const isSubmitted = normalizedOppStatus === "SUBMITTED" || normalizedOppStatus === "PENDING_APPROVAL";
+                const isCorrectionsRequested =
+                  (normalizedOppStatus === "UNDER_REVIEW" || normalizedOppStatus === "CHANGES_REQUESTED") &&
+                  Boolean(opp.correctionNotes);
+                const isUnderReview = normalizedOppStatus === "UNDER_REVIEW" && !opp.correctionNotes;
+                const isApproved = normalizedOppStatus === "APPROVED";
+                const isPublished = normalizedOppStatus === "PUBLISHED";
+                const canSubmitOrResubmit = isDraft || isRejected || isCorrectionsRequested;
 
                 return (
                   <div
@@ -1646,42 +1657,87 @@ export default function BusinessDashboardPage() {
                       </div>
                     </div>
 
-                    {/* Bottom Actions */}
-                    <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => handleOpenEditOppModal(opp)}
-                          className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3 py-1.5 rounded-lg text-xs transition-all flex items-center gap-1"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Edit Opportunity
-                        </button>
+                      {/* Bottom Actions */}
+                    <div className="pt-4 border-t border-slate-100 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        {isDraft && (
+                          <span className="font-semibold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-md border border-slate-200">
+                            Draft — Complete details &amp; submit for compliance review
+                          </span>
+                        )}
+                        {isSubmitted && (
+                          <span className="font-semibold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-md border border-blue-200">
+                            Submitted — Queued for Brokerage Admin Approval
+                          </span>
+                        )}
+                        {isUnderReview && (
+                          <span className="font-semibold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
+                            Under Compliance Review
+                          </span>
+                        )}
+                        {isCorrectionsRequested && (
+                          <span className="font-semibold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-300">
+                            Corrections Requested — Edit listing &amp; resubmit
+                          </span>
+                        )}
+                        {isRejected && (
+                          <span className="font-semibold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-md border border-rose-200">
+                            Rejected — Update listing details &amp; resubmit
+                          </span>
+                        )}
+                        {isApproved && (
+                          <span className="font-semibold text-teal-800 bg-teal-50 px-2.5 py-1 rounded-md border border-teal-200">
+                            Compliance Approved — Ready to Publish to Marketplace
+                          </span>
+                        )}
                         {isPublished && (
-                          <Link
-                            href={`/franchises/${opp._id}`}
-                            className="text-blue-600 hover:text-blue-800 font-bold text-xs inline-flex items-center gap-1"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            Marketplace View
-                          </Link>
+                          <span className="font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200">
+                            Live on Investor Marketplace
+                          </span>
                         )}
                       </div>
 
-                      {isDraftOrRejected && (
-                        <button
-                          onClick={() => handleSubmitOpportunityForReview(opp._id)}
-                          className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-4 py-1.5 rounded-lg text-xs shadow-sm transition-all flex items-center gap-1.5"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          Submit for Review
-                        </button>
-                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handleOpenEditOppModal(opp)}
+                            className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3 py-1.5 rounded-lg text-xs transition-all flex items-center gap-1"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            {isCorrectionsRequested || isRejected ? "Edit & Fix Details" : "Edit Opportunity"}
+                          </button>
+                          {isPublished && (
+                            <Link
+                              href={`/franchises/${opp._id}`}
+                              className="text-blue-600 hover:text-blue-800 font-bold text-xs inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Marketplace View
+                            </Link>
+                          )}
+                        </div>
 
-                      {isUnderReview && (
-                        <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
-                          ⏳ Under Compliance Review
-                        </span>
-                      )}
+                        {canSubmitOrResubmit && (
+                          <button
+                            onClick={() => handleSubmitOpportunityForReview(opp._id)}
+                            className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-4 py-1.5 rounded-lg text-xs shadow-sm transition-all flex items-center gap-1.5"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            {isRejected || isCorrectionsRequested ? "Resubmit for Review" : "Submit for Review"}
+                          </button>
+                        )}
+
+                        {isApproved && (
+                          <button
+                            onClick={() => handlePublishOpportunity(opp._id)}
+                            disabled={publishingOppId === opp._id}
+                            className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold px-4 py-1.5 rounded-lg text-xs shadow-sm transition-all flex items-center gap-1.5"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            {publishingOppId === opp._id ? "Publishing..." : "Publish to Marketplace"}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );

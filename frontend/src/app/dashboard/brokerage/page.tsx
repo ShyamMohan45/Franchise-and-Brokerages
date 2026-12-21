@@ -44,6 +44,7 @@ import { api, API_V1_URL } from "@/lib/api";
 import { executeRazorpayCheckout, downloadAuthorizedPdf } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
+import { DashboardTabs } from "@/components/ui/DashboardTabs";
 
 const STAGES = [
   { key: "NEW_ENQUIRY", label: "New Enquiry", color: "border-l-blue-500 bg-blue-50/30" },
@@ -742,14 +743,14 @@ export default function BrokerageDashboardPage() {
         {/* Executive Banner */}
         <div className="bg-[#14243A] text-white rounded-3xl p-8 border border-[#1C2A3E] shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#315EFB]/20 text-[#6092FB] border border-[#315EFB]/30 text-xs font-semibold">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#315EFB]/25 text-blue-200 border border-[#315EFB]/40 text-xs font-semibold">
               <Briefcase className="w-3.5 h-3.5" />
-              Brokerage CRM & Deal Execution Desk
+              Brokerage CRM &amp; Deal Execution Desk
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-              Investor Enquiries, Deal Pipeline & Brokerage Desk
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+              Investor Enquiries, Deal Pipeline &amp; Brokerage Desk
             </h1>
-            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl">
+            <p className="text-xs sm:text-sm text-slate-200 max-w-2xl">
               Unified institutional CRM for franchise leads, broker assignment, multi-stage transaction progression, task reminders, and scheduled diligence calls.
             </p>
           </div>
@@ -835,40 +836,24 @@ export default function BrokerageDashboardPage() {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-slate-200 space-x-1 sm:space-x-3 overflow-x-auto">
-          {[
-            { id: "leads", label: "Leads & Enquiries Desk", count: leads.length },
-            { id: "pipeline", label: "10-Stage Deal Pipeline", count: pipelineDeals.length },
-            { id: "tasks", label: "Follow-Up Tasks", count: tasks.length },
-            { id: "meetings", label: "Scheduled Meetings", count: meetings.length },
-            { id: "analytics", label: "Operations & Analytics", count: metrics?.brokerPerformance?.length || 0 },
-            { id: "commissions", label: "Commission Agreements", count: agreements.length },
+        <DashboardTabs
+          activeTab={activeTab}
+          onChange={(id) => setActiveTab(id as any)}
+          tabs={[
+            { id: "leads", label: "Leads & Enquiries Desk", badge: leads.length },
+            { id: "pipeline", label: "10-Stage Deal Pipeline", badge: pipelineDeals.length },
+            { id: "tasks", label: "Follow-Up Tasks", badge: tasks.length },
+            { id: "meetings", label: "Scheduled Meetings", badge: meetings.length },
+            { id: "analytics", label: "Operations & Analytics", badge: metrics?.brokerPerformance?.length || 0 },
+            { id: "commissions", label: "Commission Agreements", badge: agreements.length },
             {
               id: "reminders",
               label: "Reminders & Alerts",
-              count: (reminders?.upcomingFollowUps?.length || 0) + (reminders?.tasks?.length || 0),
+              badge: (reminders?.upcomingFollowUps?.length || 0) + (reminders?.tasks?.length || 0),
+              badgeTone: "amber",
             },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`pb-3 px-3 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 whitespace-nowrap ${
-                activeTab === tab.id
-                  ? "border-blue-600 text-blue-600"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <span>{tab.label}</span>
-              <span
-                className={`px-1.5 py-0.5 rounded-full text-[10px] ${
-                  activeTab === tab.id ? "bg-blue-100 text-blue-800" : "bg-slate-100 text-slate-600"
-                }`}
-              >
-                {tab.count}
-              </span>
-            </button>
-          ))}
-        </div>
+          ]}
+        />
 
         {/* TAB 1: LEADS & ENQUIRIES DESK */}
         {activeTab === "leads" && (

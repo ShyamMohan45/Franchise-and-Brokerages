@@ -432,7 +432,30 @@ export async function getAdminFranchises(req: Request, res: Response): Promise<a
   const search = req.query.search as string;
 
   const filter: any = {};
-  if (status && status !== 'All') filter.status = status;
+  if (status && status !== 'All') {
+    const normalized = String(status).trim().toUpperCase();
+    if (normalized === 'PENDING' || normalized === 'PENDING_REVIEW') {
+      filter.status = {
+        $in: ['SUBMITTED', 'submitted', 'UNDER_REVIEW', 'under_review', 'pending_approval', 'changes_requested'],
+      };
+    } else if (normalized === 'DRAFT') {
+      filter.status = { $in: ['DRAFT', 'draft'] };
+    } else if (normalized === 'SUBMITTED') {
+      filter.status = { $in: ['SUBMITTED', 'submitted', 'pending_approval'] };
+    } else if (normalized === 'UNDER_REVIEW') {
+      filter.status = { $in: ['UNDER_REVIEW', 'under_review', 'changes_requested'] };
+    } else if (normalized === 'APPROVED') {
+      filter.status = { $in: ['APPROVED', 'approved'] };
+    } else if (normalized === 'PUBLISHED') {
+      filter.status = { $in: ['PUBLISHED', 'published'] };
+    } else if (normalized === 'REJECTED') {
+      filter.status = { $in: ['REJECTED', 'rejected'] };
+    } else if (normalized === 'ARCHIVED') {
+      filter.status = { $in: ['ARCHIVED', 'archived'] };
+    } else {
+      filter.status = { $in: [status, status.toUpperCase(), status.toLowerCase()] };
+    }
+  }
   if (industry && industry !== 'All') filter.industry = industry;
   if (search) {
     filter.$or = [
@@ -442,28 +465,54 @@ export async function getAdminFranchises(req: Request, res: Response): Promise<a
     ];
   }
 
-  const total = await FranchiseListing.countDocuments(filter);
-  const listings = await FranchiseListing.find(filter)
-    .populate('business', 'businessName legalBusinessName numberOfOutlets')
-    .populate('ownerUser', 'fullName email phone')
-    .sort({ createdAt: -1 })
-    .skip((page - 1) * limit)
-    .limit(limit);
+  const [total, pendingCount, listings] = await Promise.all([
+    FranchiseListing.countDocuments(filter),
+    FranchiseListing.countDocuments({
+      status: {
+        $in: ['SUBMITTED', 'submitted', 'UNDER_REVIEW', 'under_review', 'pending_approval', 'changes_requested'],
+      },
+    }),
+    FranchiseListing.find(filter)
+      .populate('business', 'businessName legalBusinessName brandName category approvalStatus headquarters numberOfOutlets')
+      .populate('ownerUser', 'fullName email phone')
+      .populate('reviewedBy', 'fullName email')
+      .populate('approvedBy', 'fullName email')
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit),
+  ]);
 
   return sendSuccess(res, listings, 'Franchise listings retrieved', 200, {
     page,
     limit,
     total,
     totalPages: Math.ceil(total / limit),
+    pendingCount,
   });
 }
 
+const CANONICAL_LISTING_STATUS: Record<string, string> = {
+  draft: 'DRAFT',
+  submitted: 'SUBMITTED',
+  pending_approval: 'SUBMITTED',
+  under_review: 'UNDER_REVIEW',
+  changes_requested: 'UNDER_REVIEW',
+  approved: 'APPROVED',
+  rejected: 'REJECTED',
+  published: 'PUBLISHED',
+  archived: 'ARCHIVED',
+};
+
 export async function updateFranchiseListingStatus(req: Request, res: Response): Promise<any> {
+  if (!req.user || !['admin', 'super_admin'].includes(req.user.role)) {
+    return sendError(res, 'Forbidden: Only administrators can update franchise listing status.', 403);
+  }
+
   const { id } = req.params;
   const { status, isFeatured, rejectionReason, correctionNotes } = req.body;
 
-  const validStatuses = ['draft', 'under_review', 'changes_requested', 'published', 'rejected', 'archived'];
-  if (status && !validStatuses.includes(status.toLowerCase())) {
+  const validStatuses = Object.keys(CANONICAL_LISTING_STATUS);
+  if (status && !validStatuses.includes(String(status).toLowerCase())) {
     return sendError(res, `Invalid listing status. Must be one of: [${validStatuses.join(', ')}]`, 400);
   }
 
@@ -473,20 +522,80 @@ export async function updateFranchiseListingStatus(req: Request, res: Response):
   }
 
   const previousStatus = listing.status;
+  const previousCanonical = CANONICAL_LISTING_STATUS[String(previousStatus || '').toLowerCase()] || String(previousStatus || '').toUpperCase();
+  const canonicalTarget = status ? CANONICAL_LISTING_STATUS[String(status).toLowerCase()] : undefined;
 
-  if (status) {
-    listing.status = status;
+  const trimmedRejectionReason = typeof rejectionReason === 'string' ? rejectionReason.trim() : '';
+  const trimmedCorrectionNotes = typeof correctionNotes === 'string' ? correctionNotes.trim() : '';
+
+  const statusChanged = Boolean(canonicalTarget && canonicalTarget !== previousCanonical);
+  if (canonicalTarget && !statusChanged && typeof isFeatured !== 'boolean') {
+    return sendError(res, `Listing is already in ${canonicalTarget} status.`, 400);
+  }
+
+  if (canonicalTarget && statusChanged) {
+    if (previousCanonical === 'ARCHIVED' && canonicalTarget !== 'DRAFT') {
+      return sendError(res, 'Archived listings can only be restored to DRAFT before review.', 400);
+    }
+
+    if (canonicalTarget === 'PUBLISHED' && previousCanonical !== 'APPROVED') {
+      return sendError(
+        res,
+        'Unapproved listings cannot be published directly. Approve the listing first through the compliance review workflow.',
+        400
+      );
+    }
+
+    if (canonicalTarget === 'APPROVED') {
+      if (!['SUBMITTED', 'UNDER_REVIEW'].includes(previousCanonical)) {
+        return sendError(res, 'Listing must be submitted or under review before approval.', 400);
+      }
+    }
+
+    if (canonicalTarget === 'APPROVED' || canonicalTarget === 'PUBLISHED') {
+      const business = await BusinessProfile.findById(listing.business);
+      if (!business || !['approved', 'APPROVED'].includes(String(business.approvalStatus))) {
+        return sendError(
+          res,
+          'Associated brand profile must be approved before approving or publishing this listing.',
+          400
+        );
+      }
+    }
+
+    if (canonicalTarget === 'REJECTED' && !trimmedRejectionReason) {
+      return sendError(res, 'A rejection reason is required when rejecting a franchise listing.', 400);
+    }
+
+    if (canonicalTarget === 'UNDER_REVIEW' && !trimmedCorrectionNotes) {
+      return sendError(res, 'Correction notes are required when requesting revisions.', 400);
+    }
+
+    listing.status = canonicalTarget as any;
     listing.reviewedBy = req.user!._id;
     listing.reviewedAt = new Date();
 
-    if ((status === 'published' || status === 'PUBLISHED') && !listing.publishedAt) {
-      listing.publishedAt = new Date();
+    if (canonicalTarget === 'APPROVED') {
       listing.approvedBy = req.user!._id;
+      listing.rejectionReason = undefined;
+      listing.correctionNotes = undefined;
+    } else if (canonicalTarget === 'PUBLISHED') {
+      listing.approvedBy = listing.approvedBy || req.user!._id;
+      if (!listing.publishedAt) listing.publishedAt = new Date();
+      listing.rejectionReason = undefined;
+      listing.correctionNotes = undefined;
+    } else if (canonicalTarget === 'REJECTED') {
+      listing.rejectionReason = trimmedRejectionReason;
+      listing.correctionNotes = undefined;
+    } else if (canonicalTarget === 'UNDER_REVIEW') {
+      listing.correctionNotes = trimmedCorrectionNotes;
+      listing.rejectionReason = undefined;
     }
+  } else {
+    if (rejectionReason !== undefined) listing.rejectionReason = rejectionReason;
+    if (correctionNotes !== undefined) listing.correctionNotes = correctionNotes;
   }
 
-  if (rejectionReason !== undefined) listing.rejectionReason = rejectionReason;
-  if (correctionNotes !== undefined) listing.correctionNotes = correctionNotes;
   if (typeof isFeatured === 'boolean') listing.isFeatured = isFeatured;
 
   await listing.save();
@@ -501,21 +610,21 @@ export async function updateFranchiseListingStatus(req: Request, res: Response):
     details: {
       brandName: listing.brandName,
       previousStatus,
-      newStatus: status,
+      newStatus: canonicalTarget || previousStatus,
       isFeatured,
-      rejectionReason,
-      correctionNotes,
+      rejectionReason: trimmedRejectionReason || undefined,
+      correctionNotes: trimmedCorrectionNotes || undefined,
     },
   });
 
-  // Notify Brand Owner
+  // Notify Brand Owner only when status actually transitions (prevents duplicate notifications)
   const owner: any = listing.ownerUser;
-  if (owner) {
+  if (owner && statusChanged && canonicalTarget) {
     await NotificationService.createNotification({
       recipient: owner._id || owner,
       title: `Franchise Listing Update: ${listing.brandName}`,
-      message: `Your opportunity listing for ${listing.brandName} is now ${status}.${
-        rejectionReason ? ' Notes: ' + rejectionReason : ''
+      message: `Your opportunity listing for ${listing.brandName} is now ${canonicalTarget}.${
+        trimmedRejectionReason ? ' Reason: ' + trimmedRejectionReason : trimmedCorrectionNotes ? ' Notes: ' + trimmedCorrectionNotes : ''
       }`,
       type: 'system',
       actionUrl: '/dashboard/business',
