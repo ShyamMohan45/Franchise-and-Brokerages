@@ -60,9 +60,12 @@ export interface IIntroductionRequest extends Document {
   isRecommendedByAdmin: boolean;
   adminDispatchedAt?: Date;
 
-  // Linked Deal Room
+  // Linked Deal Room & Originating Records
   dealRoom?: Types.ObjectId;
   dealRoomCreatedAt?: Date;
+  relatedApplication?: Types.ObjectId;
+  relatedLead?: Types.ObjectId;
+  brokerageDeal?: Types.ObjectId;
 
   // Full Audit Trail
   history: IIntroductionAuditEntry[];
@@ -238,6 +241,20 @@ const introductionRequestSchema = new Schema<IIntroductionRequest>(
     dealRoomCreatedAt: {
       type: Date,
     },
+    relatedApplication: {
+      type: Schema.Types.ObjectId,
+      ref: 'FranchiseApplication',
+    },
+    relatedLead: {
+      type: Schema.Types.ObjectId,
+      ref: 'Lead',
+      index: true,
+    },
+    brokerageDeal: {
+      type: Schema.Types.ObjectId,
+      ref: 'BrokerageDeal',
+      index: true,
+    },
     history: [auditEntrySchema],
   },
   {
@@ -249,6 +266,14 @@ const introductionRequestSchema = new Schema<IIntroductionRequest>(
 introductionRequestSchema.index(
   { franchise: 1, investorUser: 1, status: 1 },
   { name: 'idx_unique_active_intro' }
+);
+introductionRequestSchema.index(
+  { relatedApplication: 1 },
+  {
+    name: 'uniq_intro_related_application',
+    unique: true,
+    partialFilterExpression: { relatedApplication: { $type: 'objectId' } },
+  }
 );
 
 export const IntroductionRequest = model<IIntroductionRequest>(

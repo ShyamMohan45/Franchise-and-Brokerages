@@ -69,6 +69,10 @@ export interface ILead extends Document {
   followUpDate?: Date;
   convertedToUser?: Types.ObjectId;
   convertedToDeal?: Types.ObjectId;
+  relatedApplication?: Types.ObjectId;
+  franchiseListing?: Types.ObjectId;
+  investorUser?: Types.ObjectId;
+  relatedIntroduction?: Types.ObjectId;
   activities: ILeadActivityRecord[];
   createdAt: Date;
   updatedAt: Date;
@@ -219,6 +223,25 @@ const leadSchema = new Schema<ILead>(
       type: Schema.Types.ObjectId,
       ref: 'BrokerageDeal',
     },
+    relatedApplication: {
+      type: Schema.Types.ObjectId,
+      ref: 'FranchiseApplication',
+    },
+    franchiseListing: {
+      type: Schema.Types.ObjectId,
+      ref: 'FranchiseListing',
+      index: true,
+    },
+    investorUser: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      index: true,
+    },
+    relatedIntroduction: {
+      type: Schema.Types.ObjectId,
+      ref: 'IntroductionRequest',
+      index: true,
+    },
     activities: [
       {
         type: {
@@ -254,5 +277,14 @@ leadSchema.pre('save', function (next) {
 
 leadSchema.index({ assignedBroker: 1, qualificationStatus: 1 });
 leadSchema.index({ preferredCity: 1, targetIndustry: 1 });
+leadSchema.index(
+  { relatedApplication: 1 },
+  {
+    name: 'uniq_lead_related_application',
+    unique: true,
+    partialFilterExpression: { relatedApplication: { $type: 'objectId' } },
+  }
+);
+leadSchema.index({ investorUser: 1, franchiseListing: 1 });
 
 export const Lead = model<ILead>('Lead', leadSchema);

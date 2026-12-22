@@ -21,6 +21,7 @@ import {
   hasVerifiedNdaAcceptance,
   isMutuallyConsentedIntroduction,
 } from '../utils/privacyAndAuth';
+import { validateActiveBroker } from '../services/workflowOrchestrationService';
 import {
   validateMandatoryDueDiligence,
   validateEvidenceDocumentsForRoom,
@@ -211,6 +212,15 @@ export async function getOrCreateDealRoomForDeal(dealId: string): Promise<any> {
         err.statusCode = 403;
         throw err;
       }
+    }
+
+    // Require a valid active licensed broker before opening a Deal Room
+    const validBroker = await validateActiveBroker((deal.assignedBroker as any)?._id || deal.assignedBroker);
+    if (!validBroker) {
+      const err: any = new Error('An active licensed broker must be assigned by Administration before opening a Deal Room.');
+      err.code = 'BROKER_ASSIGNMENT_REQUIRED';
+      err.statusCode = 400;
+      throw err;
     }
 
     // Create new DealRoom safely under potential concurrency (NDA must be explicitly accepted, never auto-signed)
@@ -582,6 +592,14 @@ export const getDealRoomById = async (req: Request, res: Response): Promise<void
         try {
           room = await getOrCreateDealRoomForDeal(deal._id.toString());
         } catch (creationErr: any) {
+          if (creationErr?.statusCode === 400 || creationErr?.code === 'BROKER_ASSIGNMENT_REQUIRED') {
+            res.status(400).json({
+              success: false,
+              code: creationErr.code || 'BROKER_ASSIGNMENT_REQUIRED',
+              message: creationErr.message,
+            });
+            return;
+          }
           if (creationErr?.statusCode === 403 || creationErr?.code === 'MUTUAL_CONSENT_REQUIRED') {
             res.status(403).json({
               success: false,

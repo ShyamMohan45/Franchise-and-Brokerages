@@ -67,6 +67,8 @@ export default function BrokerageDashboardPage() {
   const [metrics, setMetrics] = useState<any>(null);
   const [leads, setLeads] = useState<any[]>([]);
   const [enquiries, setEnquiries] = useState<any[]>([]);
+  const [activeBrokers, setActiveBrokers] = useState<any[]>([]);
+  const [selectedAppBroker, setSelectedAppBroker] = useState<Record<string, string>>({});
   const [pipelineDeals, setPipelineDeals] = useState<any[]>([]);
   const [tasks, setTasks] = useState<any[]>([]);
   const [meetings, setMeetings] = useState<any[]>([]);
@@ -182,6 +184,7 @@ export default function BrokerageDashboardPage() {
         tasksRes,
         meetingsRes,
         enqRes,
+        brokersRes,
         commsRes,
         commConfigRes,
         remRes,
@@ -194,6 +197,9 @@ export default function BrokerageDashboardPage() {
         api.get<any>("/crm/tasks"),
         api.get<any>("/crm/meetings"),
         api.get<any>("/applications/broker"),
+        user?.role === "admin" || user?.role === "super_admin"
+          ? api.get<any[]>("/admin/brokers").catch(() => ({ success: false, data: [] }))
+          : Promise.resolve({ success: false, data: [] }),
         api.get<any>("/commissions/agreements").catch(() => ({ success: false, data: [] })),
         api.get<any>("/commissions/config").catch(() => ({ success: false, data: null })),
         api.get<any>("/notifications/reminders").catch(() => ({ success: false, data: null })),
@@ -216,6 +222,9 @@ export default function BrokerageDashboardPage() {
       }
       if (enqRes.success && enqRes.data) {
         setEnquiries(Array.isArray(enqRes.data) ? enqRes.data : []);
+      }
+      if (brokersRes?.success && Array.isArray(brokersRes.data)) {
+        setActiveBrokers(brokersRes.data);
       }
       if (commsRes.success && commsRes.data) {
         setAgreements(Array.isArray(commsRes.data) ? commsRes.data : commsRes.data.data || []);
@@ -560,6 +569,71 @@ export default function BrokerageDashboardPage() {
     }
   };
 
+  const isAdminUser = user?.role === "admin" || user?.role === "super_admin";
+
+  const handleAssignBrokerForRecord = async (
+    entityType: "lead" | "application",
+    entityId: string,
+    brokerId: string
+  ) => {
+    if (!brokerId) return;
+    try {
+      setIsUpdating(true);
+      const res = await api.post<any>("/admin/assign-broker", {
+        entityType,
+        entityId,
+        brokerId,
+      });
+      if (res.success) {
+        showFeedback("success", res.message || "Broker assigned across workflow.");
+        await loadData();
+      } else {
+        showFeedback("error", res.message || "Failed to assign broker");
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to assign broker");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleBrokerUpdateEnquiryStatus = async (appId: string, status: string) => {
+    try {
+      setIsUpdating(true);
+      const res = await api.patch<any>(`/applications/${appId}/status`, {
+        status,
+        note: `Updated from Brokerage Desk to ${status.replace(/_/g, " ")}`,
+      });
+      if (res.success) {
+        showFeedback("success", "Enquiry status updated.");
+        await loadData();
+      } else {
+        showFeedback("error", res.message || "Failed to update enquiry status");
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to update enquiry status");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleOpenDealRoomFromBrokerage = async (introId: string) => {
+    try {
+      setIsUpdating(true);
+      const res = await api.post<any>(`/introductions/${introId}/deal-room`, {});
+      if (res.success && res.data?.dealRoom?._id) {
+        showFeedback("success", "Deal Room ready.");
+        await loadData();
+      } else {
+        showFeedback("error", res.message || "Unable to open Deal Room.");
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Unable to open Deal Room.");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
   const handleOpenQualifyModal = (lead: any) => {
     setQualifyModalLead(lead);
     setQualBudgetMin(lead.budgetMin || 5000000);
@@ -840,7 +914,7 @@ export default function BrokerageDashboardPage() {
           activeTab={activeTab}
           onChange={(id) => setActiveTab(id as any)}
           tabs={[
-            { id: "leads", label: "Leads & Enquiries Desk", badge: leads.length },
+            { id: "leads", label: "Leads & Enquiries Desk", badge: leads.length + enquiries.length },
             { id: "pipeline", label: "10-Stage Deal Pipeline", badge: pipelineDeals.length },
             { id: "tasks", label: "Follow-Up Tasks", badge: tasks.length },
             { id: "meetings", label: "Scheduled Meetings", badge: meetings.length },
@@ -994,13 +1068,25 @@ export default function BrokerageDashboardPage() {
                               <UserCheck className="w-3.5 h-3.5 text-blue-600" />
                               <span>{lead.assignedBroker.fullName || lead.assignedBroker.email}</span>
                             </div>
-                          ) : (
-                            <button
-                              onClick={() => handleAssignToMe(lead._id)}
-                              className="text-[11px] text-blue-600 font-bold bg-blue-50 hover:bg-blue-100 px-2 py-0.5 rounded-lg border border-blue-200 transition-colors"
+                          ) : isAdminUser ? (
+                            <select
+                              defaultValue=""
+                              onChange={(e) => {
+                                if (e.target.value) handleAssignBrokerForRecord("lead", lead._id, e.target.value);
+                              }}
+                              className="text-[11px] border border-slate-200 rounded-lg px-2 py-1 bg-white font-semibold"
                             >
-                              Assign to Me
-                            </button>
+                              <option value="">Assign Active Broker...</option>
+                              {activeBrokers.map((b) => (
+                                <option key={b._id} value={b._id}>
+                                  {b.fullName}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="text-[11px] text-amber-700 font-semibold bg-amber-50 px-2 py-0.5 rounded-lg border border-amber-200">
+                              Unassigned (Pending Admin)
+                            </span>
                           )}
                         </td>
 
@@ -1029,6 +1115,164 @@ export default function BrokerageDashboardPage() {
                   )}
                 </tbody>
               </table>
+            </div>
+
+            {/* Assigned Marketplace Applications & Linked Workflow Queue */}
+            <div className="pt-6 border-t border-slate-100 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-base font-extrabold text-navy-900">
+                    Assigned Investor Enquiries ({enquiries.length})
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    Marketplace franchise applications synchronized with CRM Leads, Introductions, Deals, and Deal Rooms.
+                  </p>
+                </div>
+              </div>
+
+              {enquiries.length === 0 ? (
+                <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+                  No franchise enquiries are currently assigned to your desk.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {enquiries
+                    .filter((app) => {
+                      const q = searchLead.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        app.referenceNumber?.toLowerCase().includes(q) ||
+                        app.franchise?.brandName?.toLowerCase().includes(q) ||
+                        app.proposedLocationCity?.toLowerCase().includes(q) ||
+                        app.investorUser?.fullName?.toLowerCase().includes(q)
+                      );
+                    })
+                    .map((app) => {
+                      const introSummary = app.introductionSummary;
+                      const roomSummary = app.dealRoomSummary;
+                      const dealSummary = app.dealSummary;
+
+                      return (
+                        <div
+                          key={app._id}
+                          className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 text-xs"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
+                                  {app.referenceNumber}
+                                </span>
+                                <span className="font-bold text-navy-900 text-sm">
+                                  {app.franchise?.brandName || app.brandName || "Franchise"}
+                                </span>
+                                {app.unifiedStatus && (
+                                  <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[11px]">
+                                    {app.unifiedStatus}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-slate-500 mt-1">
+                                Candidate:{" "}
+                                <strong className="text-slate-800">
+                                  {app.investorUser?.isMasked
+                                    ? app.investorUser?.anonymizedId || "Masked Pending Mutual Consent"
+                                    : app.investorUser?.fullName || "Investor"}
+                                </strong>{" "}
+                                • City: <strong className="text-slate-700">{app.proposedLocationCity}</strong> • Budget:{" "}
+                                <strong className="text-slate-700">{formatCurrency(app.investmentBudget || 0)}</strong>
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {introSummary && (
+                                <span className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-semibold">
+                                  Intro: {introSummary.status}
+                                </span>
+                              )}
+                              {dealSummary && (
+                                <span className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-blue-700 font-semibold">
+                                  Deal: {dealSummary.stage}
+                                </span>
+                              )}
+                              {roomSummary?._id && (
+                                <Link
+                                  href={`/deal-room/${roomSummary._id}`}
+                                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold inline-flex items-center gap-1"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  Enter Deal Room
+                                </Link>
+                              )}
+                              {app.dealRoomEligible && !roomSummary?._id && introSummary?._id && (
+                                <button
+                                  type="button"
+                                  disabled={isUpdating}
+                                  onClick={() => handleOpenDealRoomFromBrokerage(introSummary._id)}
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+                                >
+                                  Open Deal Room
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                            <div className="text-slate-600">
+                              Broker:{" "}
+                              <strong>{app.assignedBroker?.fullName || "Unassigned"}</strong>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {isAdminUser && (
+                                <div className="flex items-center gap-1.5">
+                                  <select
+                                    value={selectedAppBroker[app._id] ?? app.assignedBroker?._id ?? ""}
+                                    onChange={(e) =>
+                                      setSelectedAppBroker((prev) => ({ ...prev, [app._id]: e.target.value }))
+                                    }
+                                    className="px-2 py-1 rounded-lg border border-slate-200 bg-white font-semibold"
+                                  >
+                                    <option value="">Select Broker...</option>
+                                    {activeBrokers.map((b) => (
+                                      <option key={b._id} value={b._id}>
+                                        {b.fullName}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    disabled={isUpdating || !(selectedAppBroker[app._id] ?? app.assignedBroker?._id)}
+                                    onClick={() =>
+                                      handleAssignBrokerForRecord(
+                                        "application",
+                                        app._id,
+                                        selectedAppBroker[app._id] ?? app.assignedBroker?._id
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-bold disabled:opacity-50"
+                                  >
+                                    Assign
+                                  </button>
+                                </div>
+                              )}
+
+                              <select
+                                value={app.status}
+                                disabled={isUpdating}
+                                onChange={(e) => handleBrokerUpdateEnquiryStatus(app._id, e.target.value)}
+                                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white font-semibold"
+                              >
+                                <option value={app.status}>{app.status?.replace(/_/g, " ")}</option>
+                                <option value="under_review">Under Review</option>
+                                <option value="vetted_by_broker">Vetted by Broker</option>
+                              </select>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
             </div>
           </div>
         )}

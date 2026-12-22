@@ -397,8 +397,37 @@ describe('Milestone 2: Authorized Introduction Workflow & Mutual Privacy Consent
       expect(investorNotif).toBeDefined();
     });
 
-    it('5. Deal Room Creation: Mutually accepted introduction opens Deal Room', async () => {
+    it('5. Deal Room Creation: Requires active broker before opening Deal Room for mutually accepted intro', async () => {
       if (!dbAvailable) return;
+
+      // Without an assigned active broker, Deal Room creation must fail safely (never fall back to franchisor/admin)
+      const unassignedRes = await request(app)
+        .post(`/api/v1/introductions/${createdIntroId}/deal-room`)
+        .set('Authorization', `Bearer ${franchisorToken}`)
+        .send();
+
+      expect(unassignedRes.status).toBe(400);
+      expect(unassignedRes.body.code).toBe('BROKER_ASSIGNMENT_REQUIRED');
+
+      const testBrokerUser = await User.create({
+        email: `test.broker.${Date.now()}@franchisebridge.com`,
+        passwordHash: 'dummy_hash',
+        fullName: 'Assigned Licensed Broker',
+        phone: '+91 98111 33333',
+        role: 'broker',
+        status: 'active',
+        emailVerified: true,
+      });
+
+      const assignRes = await request(app)
+        .patch(`/api/v1/introductions/admin/${createdIntroId}/mediate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          assignedBrokerId: testBrokerUser._id.toString(),
+          adminMediationNotes: 'Assigned licensed broker for Deal Room progression.',
+        });
+
+      expect(assignRes.status).toBe(200);
 
       const res = await request(app)
         .post(`/api/v1/introductions/${createdIntroId}/deal-room`)

@@ -156,26 +156,36 @@ export default function InvestorDashboardPage() {
     if (user) loadData();
   }, [user, isLoading, router]);
 
-  const fetchMyIntroductions = async () => {
+  const fetchMyIntroductionsAndApplications = async () => {
     try {
-      const res = await api.get<any[]>("/introductions/my");
-      if (res.success && res.data) {
-        setIntroductions(res.data);
+      const [introRes, appRes] = await Promise.all([
+        api.get<any[]>("/introductions/my"),
+        api.get<any[]>("/applications/my"),
+      ]);
+      if (introRes.success && introRes.data) {
+        setIntroductions(introRes.data);
+      }
+      if (appRes.success && appRes.data) {
+        setApplications(appRes.data);
       }
     } catch (err) {
-      console.error("Failed to fetch introductions", err);
+      console.error("Failed to fetch introductions/applications", err);
     }
   };
 
   const handleRespondIntro = async (introId: string, action: "ACCEPT" | "REJECT") => {
     try {
-      const res = await api.post<any>(`/introductions/${introId}/respond`, { action });
+      const notes =
+        action === "REJECT"
+          ? prompt("Optional: share a reason for declining this introduction:") || "Declined by investor"
+          : undefined;
+      const res = await api.post<any>(`/introductions/${introId}/respond`, { action, notes });
       if (res.success) {
         setFeedback({
           type: "success",
           text: `Introduction request ${action === "ACCEPT" ? "accepted" : "declined"}.`,
         });
-        fetchMyIntroductions();
+        await fetchMyIntroductionsAndApplications();
       } else {
         setFeedback({ type: "error", text: res.message || "Failed to update response." });
       }
@@ -189,6 +199,7 @@ export default function InvestorDashboardPage() {
       const res = await api.post<any>(`/introductions/${introId}/deal-room`, {});
       if (res.success && res.data?.dealRoom) {
         setFeedback({ type: "success", text: "Deal Room established! Opening room..." });
+        await fetchMyIntroductionsAndApplications();
         router.push(`/deal-room/${res.data.dealRoom._id}`);
       } else {
         setFeedback({ type: "error", text: res.message || "Failed to initialize Deal Room." });
@@ -638,12 +649,60 @@ export default function InvestorDashboardPage() {
                       >
                         Brand Details
                       </Link>
-                      <Link
-                        href="/deal-room"
-                        className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 transition shadow-sm flex items-center gap-1.5"
-                      >
-                        Enter Deal Room <ArrowRight className="w-3.5 h-3.5" />
-                      </Link>
+                      {(() => {
+                        const fId = f?._id?.toString();
+                        const linkedApp = applications.find(
+                          (a) => (a.franchise?._id || a.franchise)?.toString() === fId
+                        );
+                        const linkedIntro = introductions.find(
+                          (i) => (i.franchise?._id || i.franchise)?.toString() === fId
+                        );
+                        const roomId =
+                          linkedApp?.dealRoomSummary?._id ||
+                          linkedIntro?.dealRoom?._id ||
+                          linkedIntro?.dealRoom;
+
+                        if (roomId) {
+                          return (
+                            <Link
+                              href={`/deal-room/${roomId}`}
+                              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 transition shadow-sm flex items-center gap-1.5"
+                            >
+                              Enter Deal Room <ArrowRight className="w-3.5 h-3.5" />
+                            </Link>
+                          );
+                        }
+                        if (linkedApp?.dealRoomEligible && linkedIntro?._id) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleCreateDealRoom(linkedIntro._id)}
+                              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 transition shadow-sm flex items-center gap-1.5"
+                            >
+                              Open Deal Room <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          );
+                        }
+                        if (linkedApp || linkedIntro) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab("applications")}
+                              className="px-4 py-2 rounded-xl text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition flex items-center gap-1.5"
+                            >
+                              {linkedApp?.unifiedStatus || "Track Application"}
+                            </button>
+                          );
+                        }
+                        return (
+                          <Link
+                            href={`/franchises/${f?.slug}`}
+                            className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 transition shadow-sm flex items-center gap-1.5"
+                          >
+                            Apply Now <ArrowRight className="w-3.5 h-3.5" />
+                          </Link>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -914,7 +973,15 @@ export default function InvestorDashboardPage() {
                 You haven't submitted any franchise applications yet. Explore the marketplace to begin.
               </div>
             ) : (
-              applications.map((app) => (
+              applications.map((app) => {
+                const introSummary = app.introductionSummary;
+                const roomSummary = app.dealRoomSummary;
+                const awaitsInvestorIntroConsent =
+                  Boolean(introSummary?.franchisorConsent?.consented) &&
+                  !introSummary?.investorConsent?.consented &&
+                  !["REJECTED", "CANCELLED"].includes(introSummary?.status);
+
+                return (
                 <div key={app._id} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-sm hover:border-slate-300 transition-all">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
                     <div>
@@ -927,22 +994,39 @@ export default function InvestorDashboardPage() {
                             Ref: {app.referenceNumber}
                           </span>
                         )}
+                        {app.unifiedStatus && (
+                          <span
+                            className={`text-[11px] px-2.5 py-0.5 rounded-full font-bold border ${
+                              app.unifiedStatus === "Rejected" || app.unifiedStatus === "Withdrawn"
+                                ? "bg-rose-50 text-rose-700 border-rose-200"
+                                : app.unifiedStatus === "Deal Room Available"
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : app.unifiedStatus === "Broker Assigned" || app.unifiedStatus === "Introduction Accepted"
+                                ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                : "bg-amber-50 text-amber-800 border-amber-200"
+                            }`}
+                          >
+                            {app.unifiedStatus}
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-slate-500">
                         <span>Target: <strong className="text-slate-700">{app.proposedLocationCity || "Unspecified"}</strong></span>
                         <span>•</span>
                         <span>{app.unitsInterested || 1} Unit(s)</span>
-                        {app.assignedBroker && (
-                          <>
-                            <span>•</span>
-                            <span className="text-blue-700 font-medium">
-                              Assigned Advisor: {app.assignedBroker.name || app.assignedBroker.email}
-                            </span>
-                          </>
+                        <span>•</span>
+                        {app.assignedBroker ? (
+                          <span className="text-blue-700 font-semibold">
+                            Assigned Broker: {app.assignedBroker.fullName || app.assignedBroker.name || app.assignedBroker.email}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">
+                            Broker: <strong>Unassigned (Pending Brokerage Assignment)</strong>
+                          </span>
                         )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
                       <StatusBadge status={app.status} />
                       {(app.franchise?.slug || app.franchise?._id) && (
                         <Link
@@ -980,6 +1064,73 @@ export default function InvestorDashboardPage() {
                     </div>
                   </div>
 
+                  {app.rejectionReason && (
+                    <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800">
+                      <strong>Decision Note:</strong> {app.rejectionReason}
+                    </div>
+                  )}
+
+                  {/* Context-Aware Workflow Actions */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
+                    <div className="text-slate-500">
+                      {introSummary ? (
+                        <span>
+                          Introduction Ref: <strong className="font-mono text-slate-700">{introSummary.referenceNumber}</strong>{" "}
+                          ({introSummary.status?.replace(/_/g, " ")})
+                        </span>
+                      ) : (
+                        <span>Direct listing enquiry — awaiting brand review &amp; introduction request</span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {awaitsInvestorIntroConsent && introSummary?._id && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleRespondIntro(introSummary._id, "REJECT")}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 font-bold"
+                          >
+                            Decline Intro
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRespondIntro(introSummary._id, "ACCEPT")}
+                            className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-sm"
+                          >
+                            Accept Introduction &amp; Unlock Contacts
+                          </button>
+                        </>
+                      )}
+
+                      {app.isMutuallyConsented && !app.assignedBroker && !roomSummary?._id && (
+                        <span className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                          Awaiting Broker Assignment to Open Deal Room
+                        </span>
+                      )}
+
+                      {app.dealRoomEligible && !roomSummary?._id && introSummary?._id && (
+                        <button
+                          type="button"
+                          onClick={() => handleCreateDealRoom(introSummary._id)}
+                          className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-sm"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Initialize Deal Room
+                        </button>
+                      )}
+
+                      {roomSummary?._id && (
+                        <Link
+                          href={`/deal-room/${roomSummary._id}`}
+                          className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1.5 shadow-sm"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Enter Active Deal Room
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+
                   {/* Status Timeline */}
                   <div className="bg-slate-50 p-4 rounded-xl space-y-2 border border-slate-100 text-xs">
                     <span className="font-bold text-slate-700 block uppercase tracking-wider text-[11px]">
@@ -1004,7 +1155,8 @@ export default function InvestorDashboardPage() {
                     </div>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

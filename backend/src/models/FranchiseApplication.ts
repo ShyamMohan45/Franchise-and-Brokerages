@@ -10,6 +10,7 @@ export type ApplicationStatus =
   | 'CLOSED'
   | 'submitted'
   | 'under_review'
+  | 'shortlisted'
   | 'vetted_by_broker'
   | 'introduced_to_owner'
   | 'in_discussion'
@@ -49,10 +50,22 @@ export interface IFranchiseApplication extends Document {
   internalNotes?: string;
   assignedBroker?: Types.ObjectId;
   ownerFeedbackNotes?: string;
+  relatedLead?: Types.ObjectId;
+  introductionRequest?: Types.ObjectId;
+  brokerageDeal?: Types.ObjectId;
+  dealRoom?: Types.ObjectId;
+  rejectionReason?: string;
+  rejectedAt?: Date;
+  rejectedBy?: Types.ObjectId;
+  shortlistedAt?: Date;
+  shortlistedBy?: Types.ObjectId;
+  acceptedAt?: Date;
+  acceptedBy?: Types.ObjectId;
   privacyConsentGiven: boolean;
   privacyConsentAt?: Date;
   privacyConsentActor?: Types.ObjectId;
   ndaSigned: boolean;
+  activeApplicationKey?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -148,6 +161,7 @@ const franchiseApplicationSchema = new Schema<IFranchiseApplication>(
         'CLOSED',
         'submitted',
         'under_review',
+        'shortlisted',
         'vetted_by_broker',
         'introduced_to_owner',
         'in_discussion',
@@ -173,10 +187,22 @@ const franchiseApplicationSchema = new Schema<IFranchiseApplication>(
     internalNotes: { type: String },
     assignedBroker: { type: Schema.Types.ObjectId, ref: 'User', index: true },
     ownerFeedbackNotes: { type: String },
+    relatedLead: { type: Schema.Types.ObjectId, ref: 'Lead', index: true },
+    introductionRequest: { type: Schema.Types.ObjectId, ref: 'IntroductionRequest', index: true },
+    brokerageDeal: { type: Schema.Types.ObjectId, ref: 'BrokerageDeal', index: true },
+    dealRoom: { type: Schema.Types.ObjectId, ref: 'DealRoom', index: true },
+    rejectionReason: { type: String, trim: true },
+    rejectedAt: { type: Date },
+    rejectedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    shortlistedAt: { type: Date },
+    shortlistedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    acceptedAt: { type: Date },
+    acceptedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     privacyConsentGiven: { type: Boolean, default: true },
     privacyConsentAt: { type: Date },
     privacyConsentActor: { type: Schema.Types.ObjectId, ref: 'User' },
     ndaSigned: { type: Boolean, default: false },
+    activeApplicationKey: { type: String },
   },
   {
     timestamps: true,
@@ -184,6 +210,14 @@ const franchiseApplicationSchema = new Schema<IFranchiseApplication>(
 );
 
 franchiseApplicationSchema.index({ franchise: 1, investorUser: 1 });
+franchiseApplicationSchema.index(
+  { activeApplicationKey: 1 },
+  {
+    name: 'uniq_active_application_pair',
+    unique: true,
+    partialFilterExpression: { activeApplicationKey: { $type: 'string' } },
+  }
+);
 
 franchiseApplicationSchema.pre('save', function (next) {
   if (!this.referenceNumber) {

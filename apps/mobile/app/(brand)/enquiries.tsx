@@ -1,10 +1,15 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   FlatList,
   ActivityIndicator,
+  TouchableOpacity,
+  Modal,
+  TextInput,
+  ScrollView,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -12,18 +17,29 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../src/theme';
 import { Header, Card, Badge, EmptyState, RoleGuard } from '../../src/components';
 import { useEnquiries } from '../../src/hooks/useEnquiries';
+import { EnquiryService } from '../../src/services/enquiryService';
+import { IntroductionService } from '../../src/services/introductionService';
 import { formatCurrencyINR } from '../../src/components/marketplace';
 import { FranchiseApplication } from '../../src/types/enquiry';
 
 export default function BrandEnquiriesScreen() {
   const router = useRouter();
   const { enquiries, isLoading, isRefreshing, error, refresh } = useEnquiries('brand');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [selectedApp, setSelectedApp] = useState<FranchiseApplication | null>(null);
+  const [rejectModalApp, setRejectModalApp] = useState<FranchiseApplication | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [meetingModalApp, setMeetingModalApp] = useState<FranchiseApplication | null>(null);
+  const [meetingTitle, setMeetingTitle] = useState('');
+  const [meetingDate, setMeetingDate] = useState('');
+  const [meetingLink, setMeetingLink] = useState('');
 
   const getStatusBadgeVariant = (status: string) => {
     switch (status.toUpperCase()) {
       case 'NEW':
       case 'SUBMITTED':
         return 'primary';
+      case 'SHORTLISTED':
       case 'QUALIFIED':
       case 'APPROVED_FOR_DEAL':
       case 'CONVERTED':
@@ -40,6 +56,109 @@ export default function BrandEnquiriesScreen() {
     }
   };
 
+  const handleShortlist = async (item: FranchiseApplication) => {
+    try {
+      setBusyId(item._id);
+      await EnquiryService.shortlistEnquiry(item._id);
+      Alert.alert('Shortlisted', `Enquiry ${item.referenceNumber} has been shortlisted.`);
+      await refresh();
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to shortlist enquiry.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAcceptAndIntroduce = (item: FranchiseApplication) => {
+    Alert.alert(
+      'Accept & Request Introduction',
+      `Dispatch an authorized introduction invitation for ${item.referenceNumber}? Investor identity remains masked until the investor explicitly consents.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Confirm',
+          onPress: async () => {
+            try {
+              setBusyId(item._id);
+              await EnquiryService.acceptAndIntroduce(item._id);
+              Alert.alert('Introduction Requested', 'Consent recorded and invitation sent to candidate.');
+              await refresh();
+            } catch (err: any) {
+              Alert.alert('Error', err.message || 'Failed to request introduction.');
+            } finally {
+              setBusyId(null);
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleConfirmReject = async () => {
+    if (!rejectModalApp) return;
+    if (rejectReason.trim().length < 5) {
+      Alert.alert('Reason Required', 'Please provide a rejection reason (at least 5 characters).');
+      return;
+    }
+    try {
+      setBusyId(rejectModalApp._id);
+      await EnquiryService.rejectEnquiry(rejectModalApp._id, rejectReason.trim());
+      setRejectModalApp(null);
+      setRejectReason('');
+      await refresh();
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to decline enquiry.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmMeeting = async () => {
+    if (!meetingModalApp) return;
+    try {
+      setBusyId(meetingModalApp._id);
+      const parsedDate = meetingDate.trim() ? new Date(meetingDate.trim()) : new Date(Date.now() + 86400000);
+      if (isNaN(parsedDate.getTime())) {
+        Alert.alert('Invalid Date', 'Enter date/time as YYYY-MM-DD HH:mm (or leave blank for tomorrow).');
+        setBusyId(null);
+        return;
+      }
+      await EnquiryService.scheduleEnquiryMeeting(meetingModalApp._id, {
+        title: meetingTitle.trim() || `Intro Call - ${meetingModalApp.referenceNumber}`,
+        scheduledStartTime: parsedDate.toISOString(),
+        scheduledEndTime: new Date(parsedDate.getTime() + 60 * 60 * 1000).toISOString(),
+        meetingUrl: meetingLink.trim() || undefined,
+        agenda: `Introductory discovery session for ${meetingModalApp.referenceNumber}`,
+      });
+      setMeetingModalApp(null);
+      setMeetingTitle('');
+      setMeetingDate('');
+      setMeetingLink('');
+      Alert.alert('Scheduled', 'Introductory meeting scheduled.');
+      await refresh();
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to schedule meeting.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOpenDealRoom = async (introId: string) => {
+    try {
+      setBusyId(introId);
+      const res = await IntroductionService.createDealRoom(introId);
+      const roomId = res.dealRoom?._id;
+      await refresh();
+      if (roomId) {
+        router.push(`/(deal-room)/${roomId}` as any);
+      }
+    } catch (err: any) {
+      Alert.alert('Deal Room Gate', err.message || 'Unable to open Deal Room.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const renderEnquiryCard = ({ item }: { item: FranchiseApplication }) => {
     const investorName =
       typeof item.investorUser === 'object'
@@ -47,6 +166,13 @@ export default function BrandEnquiriesScreen() {
           ? item.investorUser.anonymizedId || 'Confidential Candidate (Masked)'
           : item.investorUser?.fullName || 'Qualified Investor'
         : 'Qualified Investor';
+
+    const intro = item.introductionSummary;
+    const room = item.dealRoomSummary;
+    const isBusy = busyId === item._id || (intro?._id ? busyId === intro._id : false);
+    const isTerminal = item.status === 'rejected' || item.status === 'withdrawn';
+    const canShortlist = !isTerminal && !['shortlisted', 'approved_for_deal'].includes(item.status);
+    const canAcceptIntro = !isTerminal && (!intro || ['REJECTED', 'CANCELLED'].includes(intro.status));
 
     return (
       <Card style={styles.card} padding="md">
@@ -59,7 +185,7 @@ export default function BrandEnquiriesScreen() {
             <Text style={styles.refNumber}>{item.referenceNumber}</Text>
           </View>
           <Badge
-            label={item.status.replace('_', ' ').toUpperCase()}
+            label={(item.unifiedStatus || item.status.replace('_', ' ')).toUpperCase()}
             variant={getStatusBadgeVariant(item.status)}
             size="sm"
           />
@@ -87,9 +213,9 @@ export default function BrandEnquiriesScreen() {
           </View>
 
           <View style={styles.detailRow}>
-            <Text style={styles.detailLabel}>Liquid Capital:</Text>
+            <Text style={styles.detailLabel}>Assigned Broker:</Text>
             <Text style={styles.detailValue}>
-              {formatCurrencyINR(item.availableLiquidCapital)}
+              {item.assignedBroker?.fullName || 'Unassigned (Pending Admin)'}
             </Text>
           </View>
 
@@ -105,12 +231,96 @@ export default function BrandEnquiriesScreen() {
           </View>
         </View>
 
+        {item.rejectionReason ? (
+          <View style={[styles.messageBox, { backgroundColor: '#FEF2F2' }]}>
+            <Text style={[styles.messageLabel, { color: '#991B1B' }]}>Rejection Reason:</Text>
+            <Text style={[styles.messageText, { color: '#991B1B' }]}>{item.rejectionReason}</Text>
+          </View>
+        ) : null}
+
         {item.additionalMessage ? (
           <View style={styles.messageBox}>
             <Text style={styles.messageLabel}>Investor Note:</Text>
             <Text style={styles.messageText}>{item.additionalMessage}</Text>
           </View>
         ) : null}
+
+        <View style={styles.actionsWrap}>
+          <TouchableOpacity
+            style={[styles.actionBtn, styles.actionNeutral]}
+            onPress={() => setSelectedApp(item)}
+            disabled={isBusy}
+          >
+            <Text style={styles.actionNeutralText}>View Details</Text>
+          </TouchableOpacity>
+
+          {canShortlist && (
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.actionAmber]}
+              onPress={() => handleShortlist(item)}
+              disabled={isBusy}
+            >
+              <Text style={styles.actionAmberText}>Shortlist</Text>
+            </TouchableOpacity>
+          )}
+
+          {canAcceptIntro && (
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.actionPrimary]}
+              onPress={() => handleAcceptAndIntroduce(item)}
+              disabled={isBusy}
+            >
+              <Text style={styles.actionPrimaryText}>Accept & Intro</Text>
+            </TouchableOpacity>
+          )}
+
+          {!isTerminal && !item.isMutuallyConsented && (
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.actionDanger]}
+              onPress={() => {
+                setRejectReason('');
+                setRejectModalApp(item);
+              }}
+              disabled={isBusy}
+            >
+              <Text style={styles.actionDangerText}>Reject</Text>
+            </TouchableOpacity>
+          )}
+
+          {!isTerminal && (
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.actionIndigo]}
+              onPress={() => {
+                setMeetingTitle(`Intro Call - ${item.referenceNumber}`);
+                setMeetingDate('');
+                setMeetingLink('');
+                setMeetingModalApp(item);
+              }}
+              disabled={isBusy}
+            >
+              <Text style={styles.actionIndigoText}>Meeting</Text>
+            </TouchableOpacity>
+          )}
+
+          {item.dealRoomEligible && !room?._id && intro?._id && (
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.actionPrimary]}
+              onPress={() => handleOpenDealRoom(intro._id)}
+              disabled={isBusy}
+            >
+              <Text style={styles.actionPrimaryText}>Open Deal Room</Text>
+            </TouchableOpacity>
+          )}
+
+          {room?._id && (
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.actionIndigo]}
+              onPress={() => router.push(`/(deal-room)/${room._id}` as any)}
+            >
+              <Text style={styles.actionIndigoText}>Enter Deal Room</Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </Card>
     );
   };
@@ -153,6 +363,106 @@ export default function BrandEnquiriesScreen() {
             showsVerticalScrollIndicator={false}
           />
         )}
+
+        {/* View Enquiry Details Modal */}
+        <Modal visible={Boolean(selectedApp)} transparent animationType="slide" onRequestClose={() => setSelectedApp(null)}>
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>Enquiry {selectedApp?.referenceNumber}</Text>
+                <TouchableOpacity onPress={() => setSelectedApp(null)}>
+                  <Ionicons name="close" size={22} color={colors.slate[500]} />
+                </TouchableOpacity>
+              </View>
+              <ScrollView style={{ maxHeight: 380 }}>
+                <Text style={styles.detailLabel}>Unified Stage</Text>
+                <Text style={[styles.detailValue, { marginBottom: spacing.sm }]}>
+                  {selectedApp?.unifiedStatus || selectedApp?.status}
+                </Text>
+                <Text style={styles.detailLabel}>Assigned Broker</Text>
+                <Text style={[styles.detailValue, { marginBottom: spacing.sm }]}>
+                  {selectedApp?.assignedBroker?.fullName || 'Unassigned (Pending Admin)'}
+                </Text>
+                {selectedApp?.businessBackgroundSummary ? (
+                  <>
+                    <Text style={styles.detailLabel}>Operating Background</Text>
+                    <Text style={[styles.detailValue, { marginBottom: spacing.sm }]}>
+                      {selectedApp.businessBackgroundSummary}
+                    </Text>
+                  </>
+                ) : null}
+                <Text style={styles.detailLabel}>Progress History</Text>
+                {(selectedApp?.statusHistory || []).map((h, i) => (
+                  <Text key={i} style={[styles.messageText, { marginTop: 4 }]}>
+                    • {h.status}: {h.note || 'Updated'}
+                  </Text>
+                ))}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Reject Reason Modal */}
+        <Modal visible={Boolean(rejectModalApp)} transparent animationType="fade" onRequestClose={() => setRejectModalApp(null)}>
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle}>Decline Enquiry {rejectModalApp?.referenceNumber}</Text>
+              <Text style={[styles.detailLabel, { marginTop: 4, marginBottom: spacing.sm }]}>
+                Provide a mandatory reason for declining this enquiry (min 5 chars):
+              </Text>
+              <TextInput
+                value={rejectReason}
+                onChangeText={setRejectReason}
+                placeholder="Reason for rejection..."
+                multiline
+                style={styles.textInput}
+              />
+              <View style={styles.modalActions}>
+                <TouchableOpacity style={[styles.actionBtn, styles.actionNeutral]} onPress={() => setRejectModalApp(null)}>
+                  <Text style={styles.actionNeutralText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[styles.actionBtn, styles.actionDanger]} onPress={handleConfirmReject}>
+                  <Text style={styles.actionDangerText}>Confirm Reject</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Schedule Meeting Modal */}
+        <Modal visible={Boolean(meetingModalApp)} transparent animationType="fade" onRequestClose={() => setMeetingModalApp(null)}>
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle}>Schedule Meeting</Text>
+              <TextInput
+                value={meetingTitle}
+                onChangeText={setMeetingTitle}
+                placeholder="Meeting Title"
+                style={[styles.textInput, { marginTop: spacing.sm }]}
+              />
+              <TextInput
+                value={meetingDate}
+                onChangeText={setMeetingDate}
+                placeholder="Date/Time (YYYY-MM-DD HH:mm) or leave blank for +24h"
+                style={[styles.textInput, { marginTop: spacing.xs }]}
+              />
+              <TextInput
+                value={meetingLink}
+                onChangeText={setMeetingLink}
+                placeholder="Video Link (optional)"
+                style={[styles.textInput, { marginTop: spacing.xs }]}
+              />
+              <View style={styles.modalActions}>
+                <TouchableOpacity style={[styles.actionBtn, styles.actionNeutral]} onPress={() => setMeetingModalApp(null)}>
+                  <Text style={styles.actionNeutralText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[styles.actionBtn, styles.actionPrimary]} onPress={handleConfirmMeeting}>
+                  <Text style={styles.actionPrimaryText}>Schedule</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
       </SafeAreaView>
     </RoleGuard>
   );
@@ -245,5 +555,102 @@ const styles = StyleSheet.create({
     ...typography.caption,
     color: colors.slate[700],
     marginTop: 2,
+  },
+  actionsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+    marginTop: spacing.sm,
+    paddingTop: spacing.xs,
+    borderTopWidth: 1,
+    borderTopColor: colors.slate[100],
+  },
+  actionBtn: {
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 6,
+    borderRadius: borderRadius.sm,
+    borderWidth: 1,
+  },
+  actionNeutral: {
+    backgroundColor: colors.slate[100],
+    borderColor: colors.slate[200],
+  },
+  actionNeutralText: {
+    ...typography.caption,
+    fontWeight: '700',
+    color: colors.slate[700],
+  },
+  actionAmber: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+  },
+  actionAmberText: {
+    ...typography.caption,
+    fontWeight: '700',
+    color: '#92400E',
+  },
+  actionPrimary: {
+    backgroundColor: '#059669',
+    borderColor: '#059669',
+  },
+  actionPrimaryText: {
+    ...typography.caption,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  actionDanger: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+  },
+  actionDangerText: {
+    ...typography.caption,
+    fontWeight: '700',
+    color: '#B91C1C',
+  },
+  actionIndigo: {
+    backgroundColor: '#EEF2FF',
+    borderColor: '#C7D2FE',
+  },
+  actionIndigoText: {
+    ...typography.caption,
+    fontWeight: '700',
+    color: '#3730A3',
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    padding: spacing.lg,
+  },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: borderRadius.lg,
+    padding: spacing.lg,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing.sm,
+  },
+  modalTitle: {
+    ...typography.bodyBold,
+    fontSize: 17,
+    color: colors.navy[900],
+  },
+  textInput: {
+    borderWidth: 1,
+    borderColor: colors.slate[200],
+    borderRadius: borderRadius.sm,
+    padding: spacing.sm,
+    fontSize: 13,
+    color: colors.navy[900],
+    minHeight: 42,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: spacing.sm,
+    marginTop: spacing.md,
   },
 });

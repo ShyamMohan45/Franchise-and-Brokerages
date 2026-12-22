@@ -26,6 +26,7 @@ import {
 } from '../utils/dealCompliance';
 import { getValidInvestorUserIds } from '../utils/privacyAndAuth';
 import { getFinancialSummaryAggregation } from '../services/commissionService';
+import { synchronizeBrokerAssignment } from '../services/workflowOrchestrationService';
 
 // ----------------------------------------------------------------------------
 // 1. Operational Dashboard Metrics
@@ -953,74 +954,47 @@ export async function assignBroker(req: Request, res: Response): Promise<any> {
     return sendError(res, 'entityType, entityId, and brokerId are required.', 400);
   }
 
-  const broker = await User.findOne({ _id: brokerId, role: 'broker' });
-  if (!broker) {
-    return sendError(res, 'Authorized broker not found.', 404);
-  }
-
-  let entityTitle = '';
-
-  if (entityType === 'introduction') {
-    const intro = await IntroductionRequest.findById(entityId);
-    if (!intro) return sendError(res, 'Introduction request not found', 404);
-    intro.assignedBroker = broker._id;
-    intro.history.push({
-      status: intro.status,
-      changedBy: req.user!._id,
-      changedByRole: req.user!.role,
-      note: `Assigned to broker ${broker.fullName}. ${note || ''}`,
-      timestamp: new Date(),
-    });
-    await intro.save();
-    entityTitle = `Introduction ${intro.referenceNumber}`;
-  } else if (entityType === 'deal_room') {
-    const room = await DealRoom.findById(entityId);
-    if (!room) return sendError(res, 'Deal room not found', 404);
-    room.assignedBroker = broker._id;
-    room.broker = broker._id;
-    await room.save();
-    entityTitle = `Deal Room: ${room.roomName}`;
-  } else if (entityType === 'deal') {
-    const deal = await BrokerageDeal.findById(entityId);
-    if (!deal) return sendError(res, 'Deal not found', 404);
-    deal.assignedBroker = broker._id;
-    await deal.save();
-    entityTitle = `Deal: ${deal.dealTitle}`;
-  } else if (entityType === 'lead') {
-    const lead = await Lead.findById(entityId);
-    if (!lead) return sendError(res, 'Lead not found', 404);
-    lead.assignedBroker = broker._id;
-    await lead.save();
-    entityTitle = `Lead: ${lead.fullName}`;
-  } else {
+  const supportedTypes = ['application', 'introduction', 'deal_room', 'deal', 'lead'];
+  if (!supportedTypes.includes(entityType)) {
     return sendError(res, `Unsupported entityType: ${entityType}`, 400);
   }
 
-  // Notify Broker
-  await NotificationService.createNotification({
-    recipient: broker._id,
-    title: 'New Brokerage Assignment',
-    message: `You have been assigned to mediate ${entityTitle}. ${note || ''}`,
-    type: 'lead_assigned',
-    actionUrl: '/dashboard/brokerage',
-  });
-
-  await AuditLog.create({
-    actor: req.user!._id,
-    actorRole: req.user!.role,
-    actorEmail: req.user!.email,
-    action: 'BROKER_ASSIGNED',
-    entityType,
-    entityId,
-    details: {
-      brokerId: broker._id,
-      brokerName: broker.fullName,
-      brokerEmail: broker.email,
+  try {
+    const syncParams: any = {
+      brokerId,
+      actor: {
+        _id: req.user!._id,
+        role: req.user!.role,
+        email: req.user!.email,
+        fullName: req.user!.fullName,
+      },
       note,
-    },
-  });
+    };
+    if (entityType === 'application') syncParams.applicationId = entityId;
+    if (entityType === 'introduction') syncParams.introductionId = entityId;
+    if (entityType === 'deal_room') syncParams.dealRoomId = entityId;
+    if (entityType === 'deal') syncParams.dealId = entityId;
+    if (entityType === 'lead') syncParams.leadId = entityId;
 
-  return sendSuccess(res, { entityType, entityId, brokerId, brokerName: broker.fullName }, 'Broker assigned successfully');
+    const result = await synchronizeBrokerAssignment(syncParams);
+    if (!result.application && !result.introduction && !result.dealRoom && !result.deal && !result.lead) {
+      return sendError(res, `${entityType} record not found`, 404);
+    }
+
+    return sendSuccess(
+      res,
+      {
+        entityType,
+        entityId,
+        brokerId: result.broker._id,
+        brokerName: result.broker.fullName,
+        isReassignment: result.isReassignment,
+      },
+      result.isReassignment ? 'Broker reassigned successfully across workflow records' : 'Broker assigned successfully'
+    );
+  } catch (err: any) {
+    return sendError(res, err.message || 'Failed to assign broker', err.statusCode || 500);
+  }
 }
 
 // ----------------------------------------------------------------------------

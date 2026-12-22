@@ -40,8 +40,26 @@ export default function AdminDashboardPage() {
   const router = useRouter();
 
   const [activeTab, setActiveTab] = useState<
-    "metrics" | "revenue" | "pipeline" | "introductions" | "leads" | "businesses" | "franchises" | "enquiries" | "users" | "audit" | "settings"
+    "metrics" | "revenue" | "pipeline" | "applications" | "introductions" | "leads" | "businesses" | "franchises" | "enquiries" | "users" | "audit" | "settings"
   >("metrics");
+  const [adminApplications, setAdminApplications] = useState<any[]>([]);
+  const [applicationsMeta, setApplicationsMeta] = useState<{
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  }>({ page: 1, limit: 15, total: 0, totalPages: 1 });
+  const [appStatusFilter, setAppStatusFilter] = useState<string>("All");
+  const [appAssignedFilter, setAppAssignedFilter] = useState<string>("all");
+  const [appSearch, setAppSearch] = useState<string>("");
+  const [appSearchApplied, setAppSearchApplied] = useState<string>("");
+  const [appPage, setAppPage] = useState<number>(1);
+  const [applicationsLoading, setApplicationsLoading] = useState<boolean>(false);
+  const [activeBrokers, setActiveBrokers] = useState<any[]>([]);
+  const [selectedAppBroker, setSelectedAppBroker] = useState<Record<string, string>>({});
+  const [brokerAssignNote, setBrokerAssignNote] = useState<Record<string, string>>({});
+  const [selectedIntroBroker, setSelectedIntroBroker] = useState<Record<string, string>>({});
+  const [adminAppActionLoadingId, setAdminAppActionLoadingId] = useState<string | null>(null);
   const [franchisesList, setFranchisesList] = useState<any[]>([]);
   const [franchisesMeta, setFranchisesMeta] = useState<{
     page: number;
@@ -103,7 +121,7 @@ export default function AdminDashboardPage() {
     async function loadAdminData() {
       try {
         setLoading(true);
-        const [metRes, dealRes, leadRes, bizRes, userRes, auditRes, setRes, introRes, revRes, enqRes] = await Promise.all([
+        const [metRes, dealRes, leadRes, bizRes, userRes, auditRes, setRes, introRes, revRes, enqRes, brokerRes] = await Promise.all([
           api.get<any>("/admin/dashboard"),
           api.get<any[]>("/admin/deals"),
           api.get<any[]>("/admin/leads"),
@@ -114,6 +132,7 @@ export default function AdminDashboardPage() {
           api.get<any[]>("/introductions/admin/all"),
           api.get<any>("/admin/revenue/dashboard"),
           api.get<any[]>("/admin/enquiries", { limit: 100 }),
+          api.get<any[]>("/admin/brokers").catch(() => ({ success: false, data: [] })),
         ]);
 
         if (metRes.success && metRes.data) setMetrics(metRes.data);
@@ -126,6 +145,7 @@ export default function AdminDashboardPage() {
         if (introRes.success && introRes.data) setAdminIntroductions(introRes.data);
         if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
         if (enqRes.success && enqRes.data) setContactEnquiries(enqRes.data);
+        if (brokerRes?.success && Array.isArray(brokerRes.data)) setActiveBrokers(brokerRes.data);
       } catch (err) {
         console.error("Admin data load error:", err);
       } finally {
@@ -233,6 +253,83 @@ export default function AdminDashboardPage() {
       }
     } catch (err: any) {
       setFeedback({ type: "error", text: err.message || "Failed to initialize Deal Room." });
+    }
+  };
+
+  const fetchAdminApplications = async (
+    page = appPage,
+    status = appStatusFilter,
+    assigned = appAssignedFilter,
+    search = appSearchApplied
+  ) => {
+    try {
+      setApplicationsLoading(true);
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: "15",
+      });
+      if (status && status !== "All") params.set("status", status);
+      if (assigned && assigned !== "all") params.set("assigned", assigned);
+      if (search.trim()) params.set("search", search.trim());
+
+      const res = await api.get<any>(`/applications/admin/all?${params.toString()}`);
+      if (res.success) {
+        setAdminApplications(Array.isArray(res.data) ? res.data : []);
+        if (res.meta) {
+          setApplicationsMeta({
+            page: res.meta.page ?? page,
+            limit: res.meta.limit ?? 15,
+            total: res.meta.total ?? 0,
+            totalPages: Math.max(1, res.meta.totalPages ?? 1),
+          });
+        }
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to load applications pipeline." });
+    } finally {
+      setApplicationsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (user && (user.role === "admin" || user.role === "super_admin")) {
+      fetchAdminApplications(appPage, appStatusFilter, appAssignedFilter, appSearchApplied);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, appPage, appStatusFilter, appAssignedFilter, appSearchApplied]);
+
+  const handleAdminAssignBroker = async (
+    entityType: "application" | "introduction",
+    entityId: string,
+    brokerId: string,
+    note?: string
+  ) => {
+    if (!brokerId) {
+      setFeedback({ type: "error", text: "Please select an active licensed broker first." });
+      return;
+    }
+    try {
+      setAdminAppActionLoadingId(entityId);
+      const res = await api.post<any>("/admin/assign-broker", {
+        entityType,
+        entityId,
+        brokerId,
+        note: note?.trim() || undefined,
+      });
+      if (res.success) {
+        setFeedback({ type: "success", text: res.message || "Broker assigned across linked workflow records." });
+        await Promise.all([
+          fetchAdminApplications(appPage, appStatusFilter, appAssignedFilter, appSearchApplied),
+          fetchAdminIntroductions(),
+          refreshAdminSummaryMetrics(),
+        ]);
+      } else {
+        setFeedback({ type: "error", text: res.message || "Failed to assign broker." });
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to assign broker." });
+    } finally {
+      setAdminAppActionLoadingId(null);
     }
   };
 
@@ -541,6 +638,13 @@ export default function AdminDashboardPage() {
           { id: "metrics", label: "Executive Analytics", icon: TrendingUp },
           { id: "revenue", label: "Monetization & Revenue", icon: DollarSign },
           { id: "pipeline", label: `Deal Pipeline (${deals.length})`, icon: DollarSign },
+          {
+            id: "applications",
+            label: "Applications Pipeline",
+            icon: Briefcase,
+            badge: applicationsMeta.total,
+            badgeTone: "amber",
+          },
           { id: "introductions", label: `Introduction Desk (${adminIntroductions.length})`, icon: ShieldCheck },
           { id: "leads", label: `CRM Leads (${leads.length})`, icon: Briefcase },
           { id: "enquiries", label: `Contact Queries (${contactEnquiries.length})`, icon: MessageSquare },
@@ -989,6 +1093,297 @@ export default function AdminDashboardPage() {
         </div>
       )}
 
+      {/* TAB: APPLICATIONS PIPELINE & BROKER ASSIGNMENT */}
+      {activeTab === "applications" && (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-lg font-bold text-navy-900">
+                Investor Applications &amp; Broker Assignment Pipeline
+              </h3>
+              <p className="text-xs text-slate-500">
+                Monitor marketplace enquiries, linked CRM leads, mutual consent introductions, and active broker assignments.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => fetchAdminApplications(appPage, appStatusFilter, appAssignedFilter, appSearchApplied)}
+              className="px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 self-start sm:self-auto"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh Queue
+            </button>
+          </div>
+
+          {/* Search & Filters */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setAppPage(1);
+                setAppSearchApplied(appSearch);
+              }}
+              className="flex flex-1 gap-2"
+            >
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={appSearch}
+                  onChange={(e) => setAppSearch(e.target.value)}
+                  placeholder="Search reference #, city, or brand..."
+                  className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200"
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-slate-900 text-white text-xs font-bold rounded-xl"
+              >
+                Search
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={appStatusFilter}
+                onChange={(e) => {
+                  setAppPage(1);
+                  setAppStatusFilter(e.target.value);
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
+              >
+                <option value="All">All Statuses</option>
+                <option value="submitted">Submitted</option>
+                <option value="NEW">New</option>
+                <option value="shortlisted">Shortlisted</option>
+                <option value="ASSIGNED">Assigned</option>
+                <option value="under_review">Under Review</option>
+                <option value="approved_for_deal">Approved for Deal</option>
+                <option value="rejected">Rejected</option>
+              </select>
+
+              <select
+                value={appAssignedFilter}
+                onChange={(e) => {
+                  setAppPage(1);
+                  setAppAssignedFilter(e.target.value);
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
+              >
+                <option value="all">All Assignments</option>
+                <option value="unassigned">Unassigned Only</option>
+                <option value="assigned">Assigned Only</option>
+              </select>
+            </div>
+          </div>
+
+          {applicationsLoading ? (
+            <div className="bg-white p-10 rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
+              Loading applications workflow...
+            </div>
+          ) : adminApplications.length === 0 ? (
+            <div className="bg-white p-10 rounded-2xl border border-slate-200 text-center text-sm text-slate-500">
+              No franchise applications match the current filters.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {adminApplications.map((app) => {
+                const currentBrokerId =
+                  selectedAppBroker[app._id] ?? app.assignedBroker?._id ?? "";
+                const leadSummary = app.leadSummary;
+                const introSummary = app.introductionSummary;
+                const dealSummary = app.dealSummary;
+                const roomSummary = app.dealRoomSummary;
+                const isBusy = adminAppActionLoadingId === app._id;
+
+                return (
+                  <div
+                    key={app._id}
+                    className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200">
+                            {app.referenceNumber}
+                          </span>
+                          <h4 className="text-base font-bold text-navy-900">
+                            {app.franchise?.brandName || app.brandName || "Franchise Opportunity"}
+                          </h4>
+                          <span className="text-xs font-semibold text-slate-500">
+                            • City: {app.proposedLocationCity}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Investor: <strong className="text-slate-800">{app.investorUser?.fullName || app.investorProfile?.fullName || "Investor"}</strong>{" "}
+                          ({app.investorUser?.email || "N/A"}) • Budget:{" "}
+                          <strong className="text-slate-800">{formatCurrency(app.investmentBudget || 0)}</strong>
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {app.unifiedStatus && (
+                          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            {app.unifiedStatus}
+                          </span>
+                        )}
+                        <StatusBadge status={app.status} />
+                      </div>
+                    </div>
+
+                    {/* Linked Lifecycle Entities */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                      <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">CRM Lead</span>
+                        {leadSummary ? (
+                          <span className="font-semibold text-emerald-700">
+                            Linked ({leadSummary.qualificationStatus || leadSummary.status})
+                          </span>
+                        ) : (
+                          <span className="text-amber-700 font-semibold">Pending Link</span>
+                        )}
+                      </div>
+
+                      <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">Introduction</span>
+                        {introSummary ? (
+                          <span className="font-semibold text-slate-800">
+                            {introSummary.referenceNumber} ({introSummary.status})
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">Not Initiated</span>
+                        )}
+                      </div>
+
+                      <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">Brokerage Deal</span>
+                        {dealSummary ? (
+                          <span className="font-semibold text-blue-700">
+                            {dealSummary.stage} ({formatCurrency(dealSummary.dealValue || 0)})
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">Not Converted Yet</span>
+                        )}
+                      </div>
+
+                      <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">Deal Room</span>
+                        {roomSummary ? (
+                          <Link
+                            href={`/deal-room/${roomSummary._id}`}
+                            className="font-bold text-emerald-700 hover:underline inline-flex items-center gap-1"
+                          >
+                            Active ({roomSummary.ndaStatus || "pending"} NDA) <ExternalLink className="w-3 h-3" />
+                          </Link>
+                        ) : (
+                          <span className="text-slate-500">
+                            {app.dealRoomEligible ? "Eligible to Open" : "Gated on Consent & Broker"}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Active Broker Assignment Control */}
+                    <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+                      <div className="space-y-0.5">
+                        <span className="font-bold text-slate-800 block">
+                          Assigned Licensed Broker:{" "}
+                          <span className={app.assignedBroker ? "text-blue-700" : "text-amber-700"}>
+                            {app.assignedBroker?.fullName || "Unassigned"}
+                          </span>
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          Only active users with role <code>broker</code> appear here. Assigning syncs Lead, Intro, Deal &amp; Deal Room.
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={currentBrokerId}
+                          onChange={(e) =>
+                            setSelectedAppBroker((prev) => ({ ...prev, [app._id]: e.target.value }))
+                          }
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-semibold"
+                        >
+                          <option value="">-- Select Active Broker --</option>
+                          {activeBrokers.map((b) => (
+                            <option key={b._id} value={b._id}>
+                              {b.fullName} ({b.email})
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          value={brokerAssignNote[app._id] || ""}
+                          onChange={(e) =>
+                            setBrokerAssignNote((prev) => ({ ...prev, [app._id]: e.target.value }))
+                          }
+                          placeholder="Assignment / reassignment note..."
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={isBusy || !currentBrokerId}
+                          onClick={() =>
+                            handleAdminAssignBroker(
+                              "application",
+                              app._id,
+                              currentBrokerId,
+                              brokerAssignNote[app._id]
+                            )
+                          }
+                          className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl disabled:opacity-50"
+                        >
+                          {isBusy ? "Saving..." : app.assignedBroker ? "Reassign Broker" : "Assign Broker"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {app.dealRoomEligible && !roomSummary?._id && introSummary?._id && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleAdminCreateDealRoom(introSummary._id)}
+                          className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-sm"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Initialize Authorized Deal Room
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {applicationsMeta.totalPages > 1 && (
+                <div className="flex items-center justify-between pt-2 text-xs text-slate-600">
+                  <span>
+                    Page {applicationsMeta.page} of {applicationsMeta.totalPages} ({applicationsMeta.total} total)
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={appPage <= 1}
+                      onClick={() => setAppPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-bold disabled:opacity-50"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      disabled={appPage >= applicationsMeta.totalPages}
+                      onClick={() => setAppPage((p) => p + 1)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-bold disabled:opacity-50"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* TAB: INTRODUCTION DESK (MILESTONE 2) */}
       {activeTab === "introductions" && (
         <div className="space-y-6">
@@ -1100,10 +1495,52 @@ export default function AdminDashboardPage() {
                       </div>
                     </div>
 
-                    {/* Admin Mediation Notes Form */}
-                    <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2 text-xs">
+                    {/* Assigned Broker Control & Admin Mediation Notes Form */}
+                    <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-700">
+                          Assigned Broker:{" "}
+                          <span className={intro.assignedBroker ? "text-blue-700" : "text-amber-700"}>
+                            {intro.assignedBroker?.fullName || "Unassigned"}
+                          </span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={selectedIntroBroker[intro._id] ?? intro.assignedBroker?._id ?? intro.assignedBroker ?? ""}
+                            onChange={(e) =>
+                              setSelectedIntroBroker((prev) => ({ ...prev, [intro._id]: e.target.value }))
+                            }
+                            className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                          >
+                            <option value="">-- Select Active Broker --</option>
+                            {activeBrokers.map((b) => (
+                              <option key={b._id} value={b._id}>
+                                {b.fullName}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={
+                              adminAppActionLoadingId === intro._id ||
+                              !(selectedIntroBroker[intro._id] ?? intro.assignedBroker?._id ?? intro.assignedBroker)
+                            }
+                            onClick={() =>
+                              handleAdminAssignBroker(
+                                "introduction",
+                                intro._id,
+                                selectedIntroBroker[intro._id] ?? intro.assignedBroker?._id ?? intro.assignedBroker
+                              )
+                            }
+                            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs disabled:opacity-50"
+                          >
+                            Assign Broker
+                          </button>
+                        </div>
+                      </div>
+
                       <label className="block text-[11px] font-bold text-slate-700 uppercase">
-                        Brokerage Mediation Notes & Observations
+                        Brokerage Mediation Notes &amp; Observations
                       </label>
                       <div className="flex gap-2">
                         <input
@@ -1127,13 +1564,19 @@ export default function AdminDashboardPage() {
                     {/* Actions */}
                     <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
                       {intro.status === "MUTUALLY_ACCEPTED" && (
-                        <button
-                          onClick={() => handleAdminCreateDealRoom(intro._id)}
-                          className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shadow-sm"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Initialize Authorized Deal Room
-                        </button>
+                        intro.assignedBroker ? (
+                          <button
+                            onClick={() => handleAdminCreateDealRoom(intro._id)}
+                            className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shadow-sm"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Initialize Authorized Deal Room
+                          </button>
+                        ) : (
+                          <span className="px-3 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-xs font-semibold">
+                            Assign an active broker above before initializing a Deal Room
+                          </span>
+                        )
                       )}
 
                       {intro.status === "DEAL_ROOM_CREATED" && intro.dealRoom && (

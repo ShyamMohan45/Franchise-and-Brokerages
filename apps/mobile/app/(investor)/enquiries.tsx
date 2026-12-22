@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   FlatList,
   ActivityIndicator,
+  TouchableOpacity,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -12,12 +14,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../src/theme';
 import { Header, Card, Badge, EmptyState, RoleGuard } from '../../src/components';
 import { useEnquiries } from '../../src/hooks/useEnquiries';
+import { IntroductionService } from '../../src/services/introductionService';
 import { formatCurrencyINR } from '../../src/components/marketplace';
 import { FranchiseApplication } from '../../src/types/enquiry';
 
 export default function InvestorEnquiriesScreen() {
   const router = useRouter();
   const { enquiries, isLoading, isRefreshing, error, refresh } = useEnquiries('investor');
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const getStatusBadgeVariant = (status: string) => {
     switch (status.toUpperCase()) {
@@ -40,7 +44,54 @@ export default function InvestorEnquiriesScreen() {
     }
   };
 
-  const renderEnquiryCard = ({ item }: { item: FranchiseApplication }) => (
+  const handleIntroResponse = async (introId: string, action: 'ACCEPT' | 'REJECT') => {
+    try {
+      setBusyId(introId);
+      await IntroductionService.respondToIntroduction(
+        introId,
+        action,
+        action === 'REJECT' ? 'Declined by investor from mobile enquiries' : 'Accepted by investor'
+      );
+      Alert.alert(
+        action === 'ACCEPT' ? 'Introduction Accepted' : 'Introduction Declined',
+        action === 'ACCEPT'
+          ? 'Your introduction consent has been recorded.'
+          : 'Introduction request declined.'
+      );
+      await refresh();
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Failed to respond to introduction.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleOpenDealRoom = async (introId: string) => {
+    try {
+      setBusyId(introId);
+      const res = await IntroductionService.createDealRoom(introId);
+      const roomId = res.dealRoom?._id;
+      await refresh();
+      if (roomId) {
+        router.push(`/(deal-room)/${roomId}` as any);
+      }
+    } catch (err: any) {
+      Alert.alert('Deal Room Gate', err.message || 'Unable to open Deal Room.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const renderEnquiryCard = ({ item }: { item: FranchiseApplication }) => {
+    const intro = item.introductionSummary;
+    const room = item.dealRoomSummary;
+    const awaitsInvestorConsent =
+      Boolean(intro?.franchisorConsent?.consented) &&
+      !intro?.investorConsent?.consented &&
+      !['REJECTED', 'CANCELLED'].includes(intro?.status || '');
+    const isBusy = Boolean(intro?._id && busyId === intro._id);
+
+    return (
     <Card style={styles.card} padding="md">
       {/* Top Header */}
       <View style={styles.cardHeader}>
@@ -49,7 +100,7 @@ export default function InvestorEnquiriesScreen() {
           <Text style={styles.refNumber}>{item.referenceNumber}</Text>
         </View>
         <Badge
-          label={item.status.replace('_', ' ').toUpperCase()}
+          label={(item.unifiedStatus || item.status.replace('_', ' ')).toUpperCase()}
           variant={getStatusBadgeVariant(item.status)}
           size="sm"
         />
@@ -89,6 +140,15 @@ export default function InvestorEnquiriesScreen() {
         </View>
       </View>
 
+      {item.rejectionReason ? (
+        <View style={[styles.brokerPendingBox, { backgroundColor: '#FEF2F2', marginBottom: spacing.xs }]}>
+          <Ionicons name="close-circle-outline" size={16} color="#B91C1C" />
+          <Text style={[styles.brokerPendingText, { color: '#991B1B', flex: 1 }]}>
+            Decision Note: {item.rejectionReason}
+          </Text>
+        </View>
+      ) : null}
+
       {/* Broker Assignment status */}
       {item.assignedBroker ? (
         <View style={styles.brokerBox}>
@@ -100,11 +160,59 @@ export default function InvestorEnquiriesScreen() {
       ) : (
         <View style={styles.brokerPendingBox}>
           <Ionicons name="time-outline" size={16} color={colors.slate[400]} />
-          <Text style={styles.brokerPendingText}>Broker Assignment in progress</Text>
+          <Text style={styles.brokerPendingText}>Unassigned (Pending Brokerage Assignment)</Text>
         </View>
       )}
+
+      {/* Contextual Workflow Actions */}
+      <View style={styles.actionsWrap}>
+        {awaitsInvestorConsent && intro?._id ? (
+          <>
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.actionDanger]}
+              onPress={() => handleIntroResponse(intro._id, 'REJECT')}
+              disabled={isBusy}
+            >
+              <Text style={styles.actionDangerText}>Decline Intro</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.actionPrimary]}
+              onPress={() => handleIntroResponse(intro._id, 'ACCEPT')}
+              disabled={isBusy}
+            >
+              <Text style={styles.actionPrimaryText}>Accept Intro</Text>
+            </TouchableOpacity>
+          </>
+        ) : null}
+
+        {item.isMutuallyConsented && !item.assignedBroker && !room?._id ? (
+          <View style={styles.brokerPendingBox}>
+            <Text style={styles.brokerPendingText}>Awaiting Admin Broker Assignment to Open Deal Room</Text>
+          </View>
+        ) : null}
+
+        {item.dealRoomEligible && !room?._id && intro?._id ? (
+          <TouchableOpacity
+            style={[styles.actionBtn, styles.actionPrimary]}
+            onPress={() => handleOpenDealRoom(intro._id)}
+            disabled={isBusy}
+          >
+            <Text style={styles.actionPrimaryText}>Open Deal Room</Text>
+          </TouchableOpacity>
+        ) : null}
+
+        {room?._id ? (
+          <TouchableOpacity
+            style={[styles.actionBtn, styles.actionIndigo]}
+            onPress={() => router.push(`/(deal-room)/${room._id}` as any)}
+          >
+            <Text style={styles.actionIndigoText}>Enter Deal Room</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
     </Card>
-  );
+    );
+  };
 
   return (
     <RoleGuard allowedRoles={['investor', 'admin', 'super_admin']}>
@@ -237,5 +345,44 @@ const styles = StyleSheet.create({
     ...typography.caption,
     color: colors.slate[500],
     fontSize: 11,
+  },
+  actionsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+    marginTop: spacing.sm,
+  },
+  actionBtn: {
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 6,
+    borderRadius: borderRadius.sm,
+    borderWidth: 1,
+  },
+  actionPrimary: {
+    backgroundColor: '#059669',
+    borderColor: '#059669',
+  },
+  actionPrimaryText: {
+    ...typography.caption,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  actionDanger: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+  },
+  actionDangerText: {
+    ...typography.caption,
+    fontWeight: '700',
+    color: '#B91C1C',
+  },
+  actionIndigo: {
+    backgroundColor: '#EEF2FF',
+    borderColor: '#C7D2FE',
+  },
+  actionIndigoText: {
+    ...typography.caption,
+    fontWeight: '700',
+    color: '#3730A3',
   },
 });

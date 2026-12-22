@@ -23,6 +23,7 @@ import {
   isClosedWonStage,
 } from '../services/commissionService';
 import { getValidInvestorUserIds } from '../utils/privacyAndAuth';
+import { synchronizeBrokerAssignment, validateActiveBroker } from '../services/workflowOrchestrationService';
 import { sendSuccess, sendError } from '../utils/response';
 
 // -----------------------------------------------------------------------------
@@ -49,8 +50,8 @@ export async function getLeads(req: Request, res: Response): Promise<any> {
 
   const filter: any = {};
 
-  // Role-based visibility: brokers see their assigned leads unless querying all
-  if (user.role === 'broker' && !assignedBroker) {
+  // Role-based visibility: brokers strictly see only their own assigned leads
+  if (user.role === 'broker') {
     filter.assignedBroker = user._id;
   } else if (assignedBroker && assignedBroker !== 'ALL' && assignedBroker !== 'all') {
     filter.assignedBroker = assignedBroker;
@@ -128,7 +129,7 @@ export async function getLeadById(req: Request, res: Response): Promise<any> {
   }
 
   // Access check: only assigned broker or admin/super_admin
-  if (user.role === 'broker' && lead.assignedBroker && lead.assignedBroker._id.toString() !== user._id.toString()) {
+  if (user.role === 'broker' && (!lead.assignedBroker || (lead.assignedBroker._id || lead.assignedBroker).toString() !== user._id.toString())) {
     return sendError(res, 'Unauthorized to view this private lead record', 403);
   }
 
@@ -196,7 +197,7 @@ export async function updateLead(req: Request, res: Response): Promise<any> {
     return sendError(res, 'Lead not found', 404);
   }
 
-  if (user.role === 'broker' && lead.assignedBroker && lead.assignedBroker.toString() !== user._id.toString()) {
+  if (user.role === 'broker' && (!lead.assignedBroker || lead.assignedBroker.toString() !== user._id.toString())) {
     return sendError(res, 'Unauthorized to modify this lead', 403);
   }
 
@@ -244,61 +245,45 @@ export async function assignLeadBroker(req: Request, res: Response): Promise<any
   const { brokerId, note } = req.body;
   const user = req.user!;
 
+  if (user.role !== 'admin' && user.role !== 'super_admin') {
+    return sendError(res, 'Only Administrators may assign or reassign brokers.', 403);
+  }
+
   if (!mongoose.Types.ObjectId.isValid(id)) {
     return sendError(res, 'Lead not found', 404);
   }
 
-  const lead = await Lead.findById(id);
-  if (!lead) {
-    return sendError(res, 'Lead not found', 404);
+  if (!brokerId) {
+    return sendError(res, 'brokerId is required.', 400);
   }
 
-  const broker = await User.findById(brokerId);
-  if (!broker || (broker.role !== 'broker' && broker.role !== 'admin' && broker.role !== 'super_admin')) {
-    return sendError(res, 'Selected user is not an active broker', 400);
+  try {
+    const syncResult = await synchronizeBrokerAssignment({
+      brokerId,
+      actor: {
+        _id: user._id,
+        role: user.role,
+        email: user.email,
+        fullName: user.fullName,
+      },
+      leadId: id,
+      note,
+    });
+
+    if (!syncResult.lead) {
+      return sendError(res, 'Lead not found', 404);
+    }
+
+    return sendSuccess(
+      res,
+      syncResult.lead,
+      syncResult.isReassignment
+        ? `Lead and linked workflow reassigned to ${syncResult.broker.fullName}`
+        : `Lead assigned to ${syncResult.broker.fullName}`
+    );
+  } catch (err: any) {
+    return sendError(res, err.message || 'Failed to assign broker to lead', err.statusCode || 500);
   }
-
-  const previousBrokerId = lead.assignedBroker;
-  lead.assignedBroker = broker._id;
-  lead.assignedBy = user._id;
-  lead.assignedAt = new Date();
-
-  lead.assignmentHistory.push({
-    assignedTo: broker._id,
-    assignedBy: user._id,
-    timestamp: new Date(),
-    note: note || `Assigned to ${broker.fullName}`,
-  });
-
-  lead.activities.push({
-    type: 'assignment',
-    summary: `Lead assigned to ${broker.fullName} by ${user.fullName}. ${note || ''}`,
-    performedBy: user._id,
-    timestamp: new Date(),
-  });
-
-  await lead.save();
-
-  // Notify assigned broker
-  await Notification.create({
-    recipient: broker._id,
-    type: 'task',
-    title: `New Lead Assigned: ${lead.fullName}`,
-    message: `${user.fullName} assigned lead "${lead.fullName}" (${lead.company || lead.leadType}) to your desk.`,
-    actionUrl: `/dashboard/brokerage`,
-  });
-
-  await AuditLog.create({
-    actor: user._id,
-    actorRole: user.role,
-    actorEmail: user.email,
-    action: 'LEAD_ASSIGNED',
-    entityType: 'Lead',
-    entityId: lead._id.toString(),
-    details: { assignedTo: broker._id, previousBroker: previousBrokerId, note },
-  });
-
-  return sendSuccess(res, lead, 'Lead assigned to broker successfully');
 }
 
 // -----------------------------------------------------------------------------
@@ -329,6 +314,10 @@ export async function qualifyInvestorLead(req: Request, res: Response): Promise<
   const lead = await Lead.findById(id);
   if (!lead) {
     return sendError(res, 'Lead not found', 404);
+  }
+
+  if (user.role === 'broker' && (!lead.assignedBroker || lead.assignedBroker.toString() !== user._id.toString())) {
+    return sendError(res, 'Unauthorized to qualify this lead record', 403);
   }
 
   if (budgetMin !== undefined) lead.budgetMin = budgetMin;
@@ -418,7 +407,7 @@ export async function getPipelineDeals(req: Request, res: Response): Promise<any
 
   const filter: any = {};
 
-  if (user.role === 'broker' && !assignedBroker) {
+  if (user.role === 'broker') {
     filter.assignedBroker = user._id;
   } else if (assignedBroker && assignedBroker !== 'ALL' && assignedBroker !== 'all') {
     filter.assignedBroker = assignedBroker;
@@ -511,8 +500,7 @@ export async function getDealById(req: Request, res: Response): Promise<any> {
 
   if (
     user.role === 'broker' &&
-    deal.assignedBroker &&
-    deal.assignedBroker._id?.toString() !== user._id.toString()
+    (!deal.assignedBroker || deal.assignedBroker._id?.toString() !== user._id.toString())
   ) {
     return sendError(res, 'Unauthorized to view this deal', 403);
   }
@@ -622,6 +610,10 @@ export async function convertLeadToDeal(req: Request, res: Response): Promise<an
     return sendError(res, 'Lead not found', 404);
   }
 
+  if (user.role === 'broker' && (!lead.assignedBroker || lead.assignedBroker.toString() !== user._id.toString())) {
+    return sendError(res, 'Unauthorized to qualify this lead record', 403);
+  }
+
   if (lead.convertedToDeal) {
     return sendError(res, 'This lead has already been converted into an active deal', 400);
   }
@@ -652,6 +644,16 @@ export async function convertLeadToDeal(req: Request, res: Response): Promise<an
     }
   }
 
+  const candidateBrokerId = lead.assignedBroker || (user.role === 'broker' ? user._id : req.body.assignedBrokerId);
+  const validBroker = await validateActiveBroker(candidateBrokerId);
+  if (!validBroker) {
+    return sendError(
+      res,
+      'An active licensed broker must be assigned to the lead before converting it into a deal.',
+      400
+    );
+  }
+
   const calculatedValue = dealValue || franchise.totalInvestmentMin || lead.budgetMin || 3000000;
   const calculatedFee = franchiseFee || franchise.initialFranchiseFee || 500000;
   const expectedCommission = Math.round(calculatedValue * 0.05);
@@ -662,12 +664,14 @@ export async function convertLeadToDeal(req: Request, res: Response): Promise<an
     businessOwner: franchise.ownerUser,
     investor: investorUserId,
     relatedLead: lead._id,
+    applicationRef: lead.relatedApplication || undefined,
+    introductionRef: lead.relatedIntroduction || undefined,
     dealValue: calculatedValue,
     franchiseFee: calculatedFee,
     commissionType: 'percentage',
     commissionRate: 0.05,
     expectedCommission,
-    assignedBroker: lead.assignedBroker || user._id,
+    assignedBroker: validBroker._id,
     stage: 'BRAND_MATCHING',
     notes: notes || `Converted from CRM Lead: ${lead.fullName}`,
     stageHistory: [
@@ -724,7 +728,7 @@ export async function updateDealStage(req: Request, res: Response): Promise<any>
     return sendError(res, 'Deal not found', 404);
   }
 
-  if (user.role === 'broker' && deal.assignedBroker && deal.assignedBroker.toString() !== user._id.toString()) {
+  if (user.role === 'broker' && (!deal.assignedBroker || deal.assignedBroker.toString() !== user._id.toString())) {
     return sendError(res, 'Unauthorized to modify this deal record', 403);
   }
 
@@ -858,6 +862,10 @@ export async function logLeadActivity(req: Request, res: Response): Promise<any>
   const lead = await Lead.findById(id);
   if (!lead) {
     return sendError(res, 'Lead not found', 404);
+  }
+
+  if (user.role === 'broker' && (!lead.assignedBroker || lead.assignedBroker.toString() !== user._id.toString())) {
+    return sendError(res, 'Unauthorized to qualify this lead record', 403);
   }
 
   lead.activities.push({

@@ -20,6 +20,10 @@ export type NotificationType =
   | 'introduction_accepted'
   | 'introduction_mutually_accepted'
   | 'introduction_rejected'
+  | 'application_shortlisted'
+  | 'application_rejected'
+  | 'broker_assigned'
+  | 'deal_room_created'
   // Milestone 7 notification types
   | 'new_enquiry'
   | 'lead_assigned'
@@ -49,6 +53,7 @@ export interface INotification extends Document {
   isRead: boolean;
   priority?: 'low' | 'normal' | 'high';
   metadata?: Record<string, any>;
+  dedupKey?: string;
   createdAt: Date;
 }
 
@@ -82,6 +87,10 @@ const notificationSchema = new Schema<INotification>(
         'introduction_accepted',
         'introduction_mutually_accepted',
         'introduction_rejected',
+        'application_shortlisted',
+        'application_rejected',
+        'broker_assigned',
+        'deal_room_created',
         // Milestone 7 types
         'new_enquiry',
         'lead_assigned',
@@ -129,6 +138,10 @@ const notificationSchema = new Schema<INotification>(
     metadata: {
       type: Schema.Types.Mixed,
     },
+    dedupKey: {
+      type: String,
+      trim: true,
+    },
   },
   {
     timestamps: { createdAt: true, updatedAt: false },
@@ -136,5 +149,13 @@ const notificationSchema = new Schema<INotification>(
 );
 
 notificationSchema.index({ recipient: 1, isRead: 1, createdAt: -1 });
+notificationSchema.index(
+  { dedupKey: 1 },
+  {
+    name: 'uniq_notification_dedup',
+    unique: true,
+    partialFilterExpression: { dedupKey: { $type: 'string' } },
+  }
+);
 
 export const Notification = model<INotification>('Notification', notificationSchema);

@@ -13,11 +13,17 @@ import { InvestorProfile } from '../models/InvestorProfile';
 import { User } from '../models/User';
 import { BrokerageDeal } from '../models/BrokerageDeal';
 import { AuditLog } from '../models/AuditLog';
+import { FranchiseApplication } from '../models/FranchiseApplication';
+import { Lead } from '../models/Lead';
 import { DealRoom } from '../models/DealRoom';
 import { DueDiligenceChecklist } from '../models/DueDiligenceChecklist';
 import { DEFAULT_11_DILIGENCE_ITEMS } from './dealRoomController';
 import { initializeTrustedSignatureParticipants } from '../utils/dealCompliance';
 import { NotificationService } from '../services/notificationService';
+import {
+  synchronizeBrokerAssignment,
+  validateActiveBroker,
+} from '../services/workflowOrchestrationService';
 import { EmailService } from '../services/emailService';
 import { sendError, sendSuccess } from '../utils/response';
 import { Logger } from '../utils/logger';
@@ -505,11 +511,12 @@ export async function respondToIntroduction(req: AuthRequest, res: Response): Pr
           timestamp: now,
         });
 
-        // Notify both parties of mutual consent
+        // Notify both parties of mutual consent (deduplicated)
         const investorId = (intro.investorUser?._id || intro.investorUser)?.toString();
         const franchisorId = (intro.businessOwnerUser?._id || intro.businessOwnerUser)?.toString();
 
-        await NotificationService.createNotification({
+        await NotificationService.createDeduplicatedNotification({
+          dedupKey: `intro_mutual_accept_${intro._id}_${investorId}`,
           recipient: investorId,
           title: 'Mutual Introduction Confirmed!',
           message: `Both you and ${intro.brandName} have consented to connect. Direct contact details are now unlocked.`,
@@ -517,7 +524,8 @@ export async function respondToIntroduction(req: AuthRequest, res: Response): Pr
           actionUrl: '/dashboard/investor',
         });
 
-        await NotificationService.createNotification({
+        await NotificationService.createDeduplicatedNotification({
+          dedupKey: `intro_mutual_accept_${intro._id}_${franchisorId}`,
           recipient: franchisorId,
           title: 'Mutual Introduction Confirmed!',
           message: `Mutual introduction established for ${intro.brandName} in ${intro.targetCity}. Direct contact details are now unlocked.`,
@@ -567,6 +575,50 @@ export async function respondToIntroduction(req: AuthRequest, res: Response): Pr
 
     intro.status = newStatus;
     await intro.save();
+
+    if (intro.relatedApplication) {
+      const linkedApp = await FranchiseApplication.findById(intro.relatedApplication);
+      if (linkedApp) {
+        if (newStatus === 'MUTUALLY_ACCEPTED') {
+          linkedApp.status = 'approved_for_deal';
+          linkedApp.statusHistory.push({
+            status: 'approved_for_deal',
+            changedBy: req.user!._id,
+            note: 'Mutual introduction consent established. Eligible for brokered Deal Room progression.',
+            timestamp: now,
+          });
+        } else if (newStatus === 'REJECTED' && linkedApp.status !== 'rejected') {
+          linkedApp.status = 'rejected';
+          linkedApp.rejectionReason = notes || 'Introduction request declined.';
+          linkedApp.rejectedAt = now;
+          linkedApp.rejectedBy = req.user!._id;
+          linkedApp.statusHistory.push({
+            status: 'rejected',
+            changedBy: req.user!._id,
+            note: `Introduction declined: ${notes || 'No reason provided.'}`,
+            timestamp: now,
+          });
+        }
+        await linkedApp.save();
+      }
+    }
+
+    if (intro.relatedLead && newStatus === 'MUTUALLY_ACCEPTED') {
+      await Lead.updateOne(
+        { _id: intro.relatedLead },
+        {
+          $set: { qualificationStatus: 'QUALIFIED', status: 'qualified' },
+          $push: {
+            activities: {
+              type: 'status_change',
+              summary: `Mutual introduction consent established (${intro.referenceNumber}).`,
+              performedBy: req.user!._id,
+              timestamp: now,
+            },
+          },
+        }
+      );
+    }
 
     const sanitized = sanitizeIntroductionForUser(intro, userId, userRole);
     return sendSuccess(res, sanitized, `Introduction request status updated to ${newStatus}`);
@@ -627,16 +679,31 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
     const franchisorId = intro.businessOwnerUser?._id || intro.businessOwnerUser;
     const investorId = intro.investorUser?._id || intro.investorUser;
 
-    // Resolve assigned broker safely: preserve intro.assignedBroker, else prefer active broker before admin/super_admin
-    let resolvedBrokerId: any = intro.assignedBroker;
-    if (!resolvedBrokerId) {
-      const internalBroker =
-        (await User.findOne({ role: 'broker', status: 'active' }).sort({ createdAt: 1 }).select('_id')) ||
-        (await User.findOne({ role: { $in: ['admin', 'super_admin'] }, status: 'active' })
-          .sort({ role: 1, createdAt: 1 })
-          .select('_id'));
-      resolvedBrokerId = internalBroker?._id || req.user!._id;
+    // Resolve linked Application & Lead and strictly enforce active licensed broker assignment
+    const linkedApp = intro.relatedApplication
+      ? await FranchiseApplication.findById(intro.relatedApplication)
+      : await FranchiseApplication.findOne({
+          franchise: franchiseListingId,
+          investorUser: investorId,
+        }).sort({ createdAt: -1 });
+
+    const linkedLead = intro.relatedLead
+      ? await Lead.findById(intro.relatedLead)
+      : linkedApp?.relatedLead
+      ? await Lead.findById(linkedApp.relatedLead)
+      : null;
+
+    const candidateBrokerId =
+      intro.assignedBroker || linkedApp?.assignedBroker || linkedLead?.assignedBroker;
+    const validBroker = await validateActiveBroker(candidateBrokerId);
+    if (!validBroker) {
+      return res.status(400).json({
+        success: false,
+        code: 'BROKER_ASSIGNMENT_REQUIRED',
+        message: 'An active licensed broker must be assigned by Administration before opening a Deal Room.',
+      });
     }
+    const resolvedBrokerId = validBroker._id;
 
     // 1. Find or atomically create linked BrokerageDeal (concurrency-safe)
     const resolveOrCreateDeal = async () => {
@@ -666,6 +733,8 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
             businessOwner: franchisorId,
             investor: investorId,
             introductionRef: intro._id,
+            applicationRef: linkedApp?._id || undefined,
+            relatedLead: linkedLead?._id || undefined,
             dealValue,
             franchiseFee,
             commissionType: 'percentage',
@@ -785,6 +854,8 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
         {
           $set: {
             dealRoom: roomId,
+            brokerageDeal: linkedDeal._id,
+            assignedBroker: resolvedBrokerId,
             dealRoomCreatedAt: new Date(),
             status: 'DEAL_ROOM_CREATED',
           },
@@ -799,6 +870,33 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
           },
         }
       );
+
+      if (linkedApp) {
+        linkedApp.dealRoom = roomId;
+        linkedApp.brokerageDeal = linkedDeal._id;
+        linkedApp.assignedBroker = resolvedBrokerId;
+        linkedApp.introductionRequest = intro._id;
+        if (linkedLead && !linkedApp.relatedLead) linkedApp.relatedLead = linkedLead._id;
+        if (linkedApp.status !== 'approved_for_deal' && linkedApp.status !== 'rejected' && linkedApp.status !== 'withdrawn') {
+          linkedApp.status = 'approved_for_deal';
+        }
+        linkedApp.statusHistory.push({
+          status: linkedApp.status,
+          changedBy: req.user!._id,
+          note: noteText,
+          timestamp: new Date(),
+        });
+        await linkedApp.save();
+      }
+
+      if (linkedLead) {
+        linkedLead.convertedToDeal = linkedDeal._id;
+        linkedLead.status = 'converted';
+        linkedLead.assignedBroker = resolvedBrokerId;
+        linkedLead.relatedIntroduction = intro._id;
+        await linkedLead.save();
+      }
+
       return (await IntroductionRequest.findById(intro._id)) || intro;
     };
 
@@ -910,20 +1008,31 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
       },
     });
 
-    // In-App Notification to both parties
-    await NotificationService.createNotification({
+    // In-App Notification to all participants (deduplicated)
+    await NotificationService.createDeduplicatedNotification({
+      dedupKey: `deal_room_created_${syncedNewRoom._id}_${investorId}`,
       recipient: investorId,
       title: 'Expansion Deal Room Initialized',
       message: `Your secure Deal Room for ${intro.brandName} is now active. Access due diligence documents and begin territory review.`,
-      type: 'deal_stage_changed',
+      type: 'deal_room_created',
       actionUrl: `/deal-room/${syncedNewRoom._id}`,
     });
 
-    await NotificationService.createNotification({
+    await NotificationService.createDeduplicatedNotification({
+      dedupKey: `deal_room_created_${syncedNewRoom._id}_${franchisorId}`,
       recipient: franchisorId,
       title: 'Expansion Deal Room Initialized',
       message: `Deal Room active for ${intro.brandName} in ${intro.targetCity}. Start uploading disclosure manuals.`,
-      type: 'deal_stage_changed',
+      type: 'deal_room_created',
+      actionUrl: `/deal-room/${syncedNewRoom._id}`,
+    });
+
+    await NotificationService.createDeduplicatedNotification({
+      dedupKey: `deal_room_created_${syncedNewRoom._id}_${resolvedBrokerId}`,
+      recipient: resolvedBrokerId,
+      title: 'Deal Room Active for Assignment',
+      message: `Deal Room initialized for ${intro.brandName} (${intro.targetCity}). Due diligence checklist ready.`,
+      type: 'deal_room_created',
       actionUrl: `/deal-room/${syncedNewRoom._id}`,
     });
 
@@ -1083,13 +1192,27 @@ export async function mediateIntroduction(req: AuthRequest, res: Response): Prom
       return sendError(res, 'Invalid introduction ID.', 400);
     }
 
-    const intro = await IntroductionRequest.findById(id);
+    let intro = await IntroductionRequest.findById(id);
     if (!intro) {
       return sendError(res, 'Introduction request not found.', 404);
     }
 
     if (assignedBrokerId) {
-      intro.assignedBroker = assignedBrokerId;
+      if (req.user!.role !== 'admin' && req.user!.role !== 'super_admin') {
+        return sendError(res, 'Only Administrators may assign or reassign brokers.', 403);
+      }
+      await synchronizeBrokerAssignment({
+        brokerId: assignedBrokerId,
+        actor: {
+          _id: req.user!._id,
+          role: req.user!.role,
+          email: req.user!.email,
+          fullName: req.user!.fullName,
+        },
+        introductionId: intro._id,
+        note: adminMediationNotes,
+      });
+      intro = (await IntroductionRequest.findById(id)) || intro;
     }
     if (adminMediationNotes !== undefined) {
       intro.adminMediationNotes = adminMediationNotes;
@@ -1112,6 +1235,6 @@ export async function mediateIntroduction(req: AuthRequest, res: Response): Prom
     return sendSuccess(res, intro, 'Introduction mediation recorded successfully');
   } catch (error: any) {
     Logger.error('[mediateIntroduction] Error', error);
-    return sendError(res, error.message || 'Failed to record mediation', 500);
+    return sendError(res, error.message || 'Failed to record mediation', error.statusCode || 500);
   }
 }

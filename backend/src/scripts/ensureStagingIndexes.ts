@@ -157,7 +157,22 @@ if (require.main === module) {
         `Collections verified: ${summary.totalCollections} | New indexes created: ${summary.totalCreated} | Dropped: 0 (additive-only)`
       );
       for (const r of summary.reports) {
-        if (r.createdCount > 0 || ['CommissionAgreement', 'CommissionPayment', 'PaymentTransaction', 'Invoice', 'WebhookEvent', 'BrokerageDeal', 'DealRoom'].includes(r.modelName)) {
+        if (
+          r.createdCount > 0 ||
+          [
+            'FranchiseApplication',
+            'Lead',
+            'IntroductionRequest',
+            'Notification',
+            'CommissionAgreement',
+            'CommissionPayment',
+            'PaymentTransaction',
+            'Invoice',
+            'WebhookEvent',
+            'BrokerageDeal',
+            'DealRoom',
+          ].includes(r.modelName)
+        ) {
           console.log(
             `  - ${r.modelName} (${r.collectionName}): before=${r.beforeCount}, after=${r.afterCount}, created=${r.createdCount} [${r.allIndexes.join(', ')}]`
           );

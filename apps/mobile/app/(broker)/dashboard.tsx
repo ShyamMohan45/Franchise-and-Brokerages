@@ -201,6 +201,26 @@ export default function BrokerDashboard() {
 
             <Pressable
               style={styles.moduleItem}
+              onPress={() => router.push('/(broker)/enquiries' as any)}
+            >
+              <Card style={styles.moduleCard} padding="md">
+                <View style={styles.moduleRow}>
+                  <View style={[styles.moduleIconBox, { backgroundColor: 'rgba(37, 99, 235, 0.1)' }]}>
+                    <Ionicons name="document-text-outline" size={24} color={colors.primary.DEFAULT} />
+                  </View>
+                  <View style={styles.moduleDetails}>
+                    <Text style={styles.moduleTitle}>Assigned Enquiries</Text>
+                    <Text style={styles.moduleDescription}>
+                      Review assigned investor enquiries, linked leads, and Deal Rooms
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={20} color={colors.text.muted} />
+                </View>
+              </Card>
+            </Pressable>
+
+            <Pressable
+              style={styles.moduleItem}
               onPress={() => router.push('/(broker)/leads' as any)}
             >
               <Card style={styles.moduleCard} padding="md">
