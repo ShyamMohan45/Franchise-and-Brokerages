@@ -34,7 +34,7 @@ const ROLE_FILTERS = [
 ];
 
 const AVAILABLE_ROLES = ['investor', 'brand_owner', 'broker', 'admin', 'super_admin'];
-const AVAILABLE_STATUSES = ['active', 'pending', 'suspended', 'inactive'];
+const AVAILABLE_STATUSES = ['active', 'pending_verification', 'suspended'];
 
 export default function AdminUsersScreen() {
   const router = useRouter();
@@ -52,6 +52,16 @@ export default function AdminUsersScreen() {
   const [modalRole, setModalRole] = useState('');
   const [modalStatus, setModalStatus] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);
+
+  // Provision Broker Modal State (Super Admin only)
+  const [isBrokerModalOpen, setIsBrokerModalOpen] = useState(false);
+  const [brokerName, setBrokerName] = useState('');
+  const [brokerEmail, setBrokerEmail] = useState('');
+  const [brokerPhone, setBrokerPhone] = useState('');
+  const [brokerStatus, setBrokerStatus] = useState<'active' | 'pending_verification' | 'suspended'>('active');
+  const [brokerSetupMode, setBrokerSetupMode] = useState<'invite' | 'password'>('invite');
+  const [brokerPassword, setBrokerPassword] = useState('');
+  const [isCreatingBroker, setIsCreatingBroker] = useState(false);
 
   const fetchUsers = useCallback(
     async (isRefresh = false) => {
@@ -116,6 +126,81 @@ export default function AdminUsersScreen() {
     }
   };
 
+  const handleCreateBroker = async () => {
+    if (currentUser?.role !== 'super_admin') {
+      Alert.alert('Permission Denied', 'Only Super Administrators can provision broker accounts.');
+      return;
+    }
+    if (brokerName.trim().length < 2 || !brokerEmail.trim() || !brokerPhone.trim()) {
+      Alert.alert('Validation Error', 'Full name, email address, and phone number are required.');
+      return;
+    }
+    if (brokerSetupMode === 'password' && brokerPassword.length < 8) {
+      Alert.alert('Validation Error', 'Initial password must be at least 8 characters.');
+      return;
+    }
+
+    setIsCreatingBroker(true);
+    try {
+      await AdminService.createBroker({
+        fullName: brokerName.trim(),
+        email: brokerEmail.trim().toLowerCase(),
+        phone: brokerPhone.trim(),
+        status: brokerStatus,
+        setupMode: brokerSetupMode,
+        ...(brokerSetupMode === 'password' ? { password: brokerPassword } : {}),
+      });
+      setIsBrokerModalOpen(false);
+      setBrokerName('');
+      setBrokerEmail('');
+      setBrokerPhone('');
+      setBrokerStatus('active');
+      setBrokerSetupMode('invite');
+      setBrokerPassword('');
+      await fetchUsers(true);
+      Alert.alert('Success', 'Broker account provisioned successfully.');
+    } catch (err: any) {
+      Alert.alert('Provisioning Failed', err?.message || 'Could not provision broker account.');
+    } finally {
+      setIsCreatingBroker(false);
+    }
+  };
+
+  const handleToggleBrokerStatus = (target: AdminUserItem) => {
+    if (currentUser?.role !== 'super_admin') {
+      Alert.alert('Permission Denied', 'Only Super Administrators can activate or deactivate brokers.');
+      return;
+    }
+    const nextStatus: 'active' | 'suspended' = target.status === 'active' ? 'suspended' : 'active';
+    const actionWord = nextStatus === 'suspended' ? 'Deactivate' : 'Activate';
+    Alert.alert(
+      `${actionWord} Broker?`,
+      nextStatus === 'suspended'
+        ? `Deactivating ${target.fullName} will revoke protected access while preserving assignment history.`
+        : `Activating ${target.fullName} will restore broker access and pipeline assignment eligibility.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: actionWord,
+          style: nextStatus === 'suspended' ? 'destructive' : 'default',
+          onPress: async () => {
+            setIsUpdating(true);
+            try {
+              const updated = await AdminService.updateBrokerStatus(target._id, nextStatus);
+              setUsers((prev) => prev.map((u) => (u._id === target._id ? updated : u)));
+              setSelectedUser(null);
+              Alert.alert('Updated', `Broker ${actionWord.toLowerCase()}d successfully.`);
+            } catch (err: any) {
+              Alert.alert('Failed', err?.message || 'Could not update broker status.');
+            } finally {
+              setIsUpdating(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   return (
     <SafeAreaView style={styles.container}>
       <Header
@@ -124,6 +209,15 @@ export default function AdminUsersScreen() {
         showBack
         onBack={() => router.back()}
       />
+
+      {currentUser?.role === 'super_admin' && (
+        <View style={{ paddingHorizontal: spacing.md, paddingTop: spacing.xs }}>
+          <Button
+            title="+ Add Broker"
+            onPress={() => setIsBrokerModalOpen(true)}
+          />
+        </View>
+      )}
 
       {/* Search Input */}
       <View style={styles.searchContainer}>
@@ -268,6 +362,16 @@ export default function AdminUsersScreen() {
                   Notice: Super Administrator privileges are required to modify user roles and statuses.
                 </Text>
               )}
+
+              {currentUser?.role === 'super_admin' && selectedUser?.role === 'broker' && (
+                <View style={{ marginTop: spacing.md }}>
+                  <Button
+                    title={selectedUser.status === 'active' ? 'Deactivate Broker' : 'Activate Broker'}
+                    variant="outline"
+                    onPress={() => handleToggleBrokerStatus(selectedUser)}
+                  />
+                </View>
+              )}
             </ScrollView>
 
             <View style={styles.modalFooter}>
@@ -281,6 +385,116 @@ export default function AdminUsersScreen() {
                 title={isUpdating ? 'Saving...' : 'Save Changes'}
                 onPress={handleSaveUser}
                 disabled={isUpdating}
+                style={{ flex: 1 }}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Provision Broker Modal */}
+      <Modal
+        visible={isBrokerModalOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setIsBrokerModalOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { paddingBottom: Math.max(insets.bottom + spacing.md, spacing.xl), maxHeight: '88%' }]}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>Provision New Broker</Text>
+                <Text style={styles.modalSubtitle}>Super Admin dedicated broker creation</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => setIsBrokerModalOpen(false)}
+                style={styles.closeBtn}
+                hitSlop={8}
+              >
+                <Ionicons name="close" size={24} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={styles.modalBody} showsVerticalScrollIndicator={false}>
+              <Input
+                label="Full Name *"
+                placeholder="e.g. Aarav Mehta"
+                value={brokerName}
+                onChangeText={setBrokerName}
+              />
+              <Input
+                label="Email Address *"
+                placeholder="broker@franchisebridge.cv"
+                value={brokerEmail}
+                onChangeText={setBrokerEmail}
+                keyboardType="email-address"
+                autoCapitalize="none"
+              />
+              <Input
+                label="Phone Number *"
+                placeholder="+91 98765 43210"
+                value={brokerPhone}
+                onChangeText={setBrokerPhone}
+                keyboardType="phone-pad"
+              />
+
+              <Text style={styles.fieldLabel}>INITIAL STATUS</Text>
+              <View style={styles.optionsWrap}>
+                {(['active', 'pending_verification', 'suspended'] as const).map((s) => (
+                  <TouchableOpacity
+                    key={s}
+                    style={[styles.optionChip, brokerStatus === s && styles.optionChipActive]}
+                    onPress={() => setBrokerStatus(s)}
+                  >
+                    <Text style={[styles.optionText, brokerStatus === s && styles.optionTextActive]}>
+                      {s.replace('_', ' ').toUpperCase()}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.fieldLabel}>CREDENTIAL SETUP</Text>
+              <View style={styles.optionsWrap}>
+                <TouchableOpacity
+                  style={[styles.optionChip, brokerSetupMode === 'invite' && styles.optionChipActive]}
+                  onPress={() => setBrokerSetupMode('invite')}
+                >
+                  <Text style={[styles.optionText, brokerSetupMode === 'invite' && styles.optionTextActive]}>
+                    SEND SETUP INVITE
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.optionChip, brokerSetupMode === 'password' && styles.optionChipActive]}
+                  onPress={() => setBrokerSetupMode('password')}
+                >
+                  <Text style={[styles.optionText, brokerSetupMode === 'password' && styles.optionTextActive]}>
+                    SET INITIAL PASSWORD
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {brokerSetupMode === 'password' && (
+                <Input
+                  label="Initial Password (min 8 chars) *"
+                  placeholder="Strong temporary password"
+                  value={brokerPassword}
+                  onChangeText={setBrokerPassword}
+                  secureTextEntry
+                />
+              )}
+            </ScrollView>
+
+            <View style={styles.modalFooter}>
+              <Button
+                title="Cancel"
+                variant="outline"
+                onPress={() => setIsBrokerModalOpen(false)}
+                style={{ flex: 1, marginRight: spacing.sm }}
+              />
+              <Button
+                title={isCreatingBroker ? 'Provisioning...' : 'Create Broker'}
+                onPress={handleCreateBroker}
+                disabled={isCreatingBroker}
                 style={{ flex: 1 }}
               />
             </View>

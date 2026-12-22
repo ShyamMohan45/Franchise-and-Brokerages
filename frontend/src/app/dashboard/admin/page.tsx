@@ -91,6 +91,24 @@ export default function AdminDashboardPage() {
   const [enquiryNotes, setEnquiryNotes] = useState<{ [id: string]: string }>({});
   const [enquiryFilter, setEnquiryFilter] = useState<string>("All");
   const [usersList, setUsersList] = useState<any[]>([]);
+  const [userSearch, setUserSearch] = useState("");
+  const [userRoleFilter, setUserRoleFilter] = useState("All");
+  const [userStatusFilter, setUserStatusFilter] = useState("All");
+  const [isBrokerModalOpen, setIsBrokerModalOpen] = useState(false);
+  const [brokerForm, setBrokerForm] = useState({
+    fullName: "",
+    email: "",
+    phone: "",
+    status: "active",
+    setupMode: "invite" as "invite" | "password",
+    password: "",
+  });
+  const [brokerFormError, setBrokerFormError] = useState<string | null>(null);
+  const [brokerActionLoading, setBrokerActionLoading] = useState(false);
+  const [brokerStatusTarget, setBrokerStatusTarget] = useState<{
+    user: any;
+    nextStatus: "active" | "suspended";
+  } | null>(null);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [settings, setSettings] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
@@ -126,7 +144,7 @@ export default function AdminDashboardPage() {
           api.get<any[]>("/admin/deals"),
           api.get<any[]>("/admin/leads"),
           api.get<any[]>("/admin/businesses"),
-          api.get<any[]>("/admin/users"),
+          api.get<any[]>("/admin/users", { limit: 100 }),
           api.get<any[]>("/admin/audit-logs"),
           api.get<any>("/admin/settings"),
           api.get<any[]>("/introductions/admin/all"),
@@ -2108,42 +2126,421 @@ export default function AdminDashboardPage() {
       )}
 
       {/* TAB 5: USERS & ROLES */}
-      {activeTab === "users" && (
-        <div className="space-y-6">
-          <div className="border-b border-slate-100 pb-3">
-            <h3 className="text-lg font-bold text-navy-900">User Management</h3>
-            <p className="text-xs text-slate-500">Platform users across all stakeholder roles</p>
-          </div>
+      {activeTab === "users" && (() => {
+        const isSuperAdmin = user?.role === "super_admin";
+        const activeBrokerCount = usersList.filter((u) => u.role === "broker" && u.status === "active").length;
+        const totalBrokerCount = usersList.filter((u) => u.role === "broker").length;
+        const filteredUsers = usersList.filter((u) => {
+          const matchesRole = userRoleFilter === "All" || u.role === userRoleFilter;
+          const matchesStatus = userStatusFilter === "All" || u.status === userStatusFilter;
+          const q = userSearch.trim().toLowerCase();
+          const matchesSearch =
+            !q ||
+            (u.fullName || "").toLowerCase().includes(q) ||
+            (u.email || "").toLowerCase().includes(q) ||
+            (u.phone || "").toLowerCase().includes(q);
+          return matchesRole && matchesStatus && matchesSearch;
+        });
 
-          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
-            <table className="min-w-full divide-y divide-slate-200 text-xs">
-              <thead className="bg-slate-50 text-slate-500 uppercase font-semibold">
-                <tr>
-                  <th className="px-6 py-3 text-left">User</th>
-                  <th className="px-6 py-3 text-left">Role</th>
-                  <th className="px-6 py-3 text-left">Status</th>
-                  <th className="px-6 py-3 text-left">Registered</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {usersList.map((u) => (
-                  <tr key={u._id} className="hover:bg-slate-50">
-                    <td className="px-6 py-4 font-semibold text-navy-900">
-                      {u.fullName}
-                      <span className="block text-slate-400 font-normal">{u.email}</span>
-                    </td>
-                    <td className="px-6 py-4 capitalize font-medium">{u.role.replace("_", " ")}</td>
-                    <td className="px-6 py-4">
-                      <StatusBadge status={u.status} />
-                    </td>
-                    <td className="px-6 py-4 text-slate-500">{formatDate(u.createdAt)}</td>
-                  </tr>
+        const refreshUsersAndBrokers = async () => {
+          const [userRes, brokerRes, metRes, auditRes] = await Promise.all([
+            api.get<any[]>("/admin/users", { limit: 100 }),
+            api.get<any[]>("/admin/brokers").catch(() => ({ success: false, data: [] })),
+            api.get<any>("/admin/dashboard").catch(() => ({ success: false, data: null })),
+            api.get<any[]>("/admin/audit-logs").catch(() => ({ success: false, data: [] })),
+          ]);
+          if (userRes.success && userRes.data) setUsersList(userRes.data);
+          if (brokerRes?.success && Array.isArray(brokerRes.data)) setActiveBrokers(brokerRes.data);
+          if (metRes?.success && metRes.data) setMetrics(metRes.data);
+          if (auditRes?.success && Array.isArray(auditRes.data)) setAuditLogs(auditRes.data);
+        };
+
+        const handleCreateBroker = async (e: React.FormEvent) => {
+          e.preventDefault();
+          setBrokerFormError(null);
+          if (!isSuperAdmin) {
+            setBrokerFormError("Only Super Administrators can provision broker accounts.");
+            return;
+          }
+          setBrokerActionLoading(true);
+          try {
+            const payload: Record<string, any> = {
+              fullName: brokerForm.fullName.trim(),
+              email: brokerForm.email.trim().toLowerCase(),
+              phone: brokerForm.phone.trim(),
+              status: brokerForm.status,
+              setupMode: brokerForm.setupMode,
+            };
+            if (brokerForm.setupMode === "password") {
+              payload.password = brokerForm.password;
+            }
+            const res = await api.post<any>("/admin/brokers", payload);
+            if (!res.success) {
+              setBrokerFormError(res.message || "Failed to provision broker account.");
+              return;
+            }
+            await refreshUsersAndBrokers();
+            setIsBrokerModalOpen(false);
+            setBrokerForm({
+              fullName: "",
+              email: "",
+              phone: "",
+              status: "active",
+              setupMode: "invite",
+              password: "",
+            });
+            setFeedback({
+              type: "success",
+              text: res.message || "Broker account provisioned successfully.",
+            });
+          } catch (err: any) {
+            setBrokerFormError(err?.message || "Failed to provision broker account.");
+          } finally {
+            setBrokerActionLoading(false);
+          }
+        };
+
+        const handleConfirmBrokerStatus = async () => {
+          if (!brokerStatusTarget) return;
+          setBrokerActionLoading(true);
+          try {
+            const res = await api.patch<any>(
+              `/admin/brokers/${brokerStatusTarget.user._id}/status`,
+              { status: brokerStatusTarget.nextStatus }
+            );
+            if (!res.success) {
+              setFeedback({
+                type: "error",
+                text: res.message || "Failed to update broker status.",
+              });
+              return;
+            }
+            await refreshUsersAndBrokers();
+            setFeedback({
+              type: "success",
+              text: res.message || "Broker status updated successfully.",
+            });
+            setBrokerStatusTarget(null);
+          } catch (err: any) {
+            setFeedback({
+              type: "error",
+              text: err?.message || "Failed to update broker status.",
+            });
+          } finally {
+            setBrokerActionLoading(false);
+          }
+        };
+
+        return (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-lg font-bold text-navy-900">User &amp; Broker Management</h3>
+                <p className="text-xs text-slate-500">
+                  {usersList.length} total users • {activeBrokerCount} active brokers ({totalBrokerCount} total brokers)
+                </p>
+              </div>
+              {isSuperAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBrokerFormError(null);
+                    setIsBrokerModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors"
+                >
+                  + Add Broker
+                </button>
+              ) : (
+                <span className="text-[11px] font-medium px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200">
+                  Super Admin required to provision or manage brokers
+                </span>
+              )}
+            </div>
+
+            {/* Search & Filters */}
+            <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search by name, email, or phone..."
+                className="w-full md:w-72 px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <div className="flex flex-wrap gap-2 items-center">
+                {["All", "broker", "investor", "business_owner", "admin", "super_admin"].map((roleOpt) => (
+                  <button
+                    key={roleOpt}
+                    type="button"
+                    onClick={() => setUserRoleFilter(roleOpt)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold capitalize transition-colors ${
+                      userRoleFilter === roleOpt
+                        ? "bg-navy-900 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {roleOpt === "All" ? "All Roles" : roleOpt.replace("_", " ")}
+                  </button>
                 ))}
-              </tbody>
-            </table>
+                <select
+                  value={userStatusFilter}
+                  onChange={(e) => setUserStatusFilter(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-700"
+                >
+                  <option value="All">All Statuses</option>
+                  <option value="active">Active</option>
+                  <option value="pending_verification">Pending Verification</option>
+                  <option value="suspended">Suspended</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto shadow-sm">
+              <table className="min-w-full divide-y divide-slate-200 text-xs">
+                <thead className="bg-slate-50 text-slate-500 uppercase font-semibold">
+                  <tr>
+                    <th className="px-6 py-3 text-left">User</th>
+                    <th className="px-6 py-3 text-left">Phone</th>
+                    <th className="px-6 py-3 text-left">Role</th>
+                    <th className="px-6 py-3 text-left">Status</th>
+                    <th className="px-6 py-3 text-left">Registered</th>
+                    <th className="px-6 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredUsers.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-6 py-8 text-center text-slate-400">
+                        No users match your search or filter criteria.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredUsers.map((u) => {
+                      const isSelf = u._id === user?._id;
+                      const isBroker = u.role === "broker";
+                      return (
+                        <tr key={u._id} className="hover:bg-slate-50">
+                          <td className="px-6 py-4 font-semibold text-navy-900">
+                            {u.fullName}
+                            <span className="block text-slate-400 font-normal">{u.email}</span>
+                          </td>
+                          <td className="px-6 py-4 text-slate-600">{u.phone || "—"}</td>
+                          <td className="px-6 py-4 capitalize font-medium">{u.role.replace("_", " ")}</td>
+                          <td className="px-6 py-4">
+                            <StatusBadge status={u.status} />
+                          </td>
+                          <td className="px-6 py-4 text-slate-500">{formatDate(u.createdAt)}</td>
+                          <td className="px-6 py-4 text-right">
+                            {isSuperAdmin && isBroker && !isSelf ? (
+                              u.status === "active" ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setBrokerStatusTarget({ user: u, nextStatus: "suspended" })
+                                  }
+                                  className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold border border-rose-200 transition-colors"
+                                >
+                                  Deactivate
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setBrokerStatusTarget({ user: u, nextStatus: "active" })
+                                  }
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold border border-emerald-200 transition-colors"
+                                >
+                                  Activate
+                                </button>
+                              )
+                            ) : (
+                              <span className="text-[11px] text-slate-400">
+                                {isSelf ? "Current session" : "Protected"}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Provision Broker Modal */}
+            {isBrokerModalOpen && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <div>
+                      <h4 className="text-base font-bold text-navy-900">Provision New Broker</h4>
+                      <p className="text-xs text-slate-500">
+                        Creates a dedicated broker account without modifying existing users.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsBrokerModalOpen(false)}
+                      className="text-slate-400 hover:text-slate-700 text-sm font-bold"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  {brokerFormError && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
+                      {brokerFormError}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleCreateBroker} className="space-y-3 text-xs">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
+                      <input
+                        type="text"
+                        required
+                        value={brokerForm.fullName}
+                        onChange={(e) => setBrokerForm((p) => ({ ...p, fullName: e.target.value }))}
+                        placeholder="e.g. Aarav Mehta"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Email Address *</label>
+                      <input
+                        type="email"
+                        required
+                        value={brokerForm.email}
+                        onChange={(e) => setBrokerForm((p) => ({ ...p, email: e.target.value }))}
+                        placeholder="broker@franchisebridge.cv"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Phone Number *</label>
+                      <input
+                        type="tel"
+                        required
+                        value={brokerForm.phone}
+                        onChange={(e) => setBrokerForm((p) => ({ ...p, phone: e.target.value }))}
+                        placeholder="+91 98765 43210"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Account Status</label>
+                        <select
+                          value={brokerForm.status}
+                          onChange={(e) => setBrokerForm((p) => ({ ...p, status: e.target.value }))}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900 bg-white"
+                        >
+                          <option value="active">Active</option>
+                          <option value="pending_verification">Pending Verification</option>
+                          <option value="suspended">Suspended</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Credential Setup</label>
+                        <select
+                          value={brokerForm.setupMode}
+                          onChange={(e) =>
+                            setBrokerForm((p) => ({
+                              ...p,
+                              setupMode: e.target.value as "invite" | "password",
+                            }))
+                          }
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900 bg-white"
+                        >
+                          <option value="invite">Send Setup Invite</option>
+                          <option value="password">Set Initial Password</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {brokerForm.setupMode === "password" && (
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Initial Password (min 8 chars) *
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={8}
+                          value={brokerForm.password}
+                          onChange={(e) => setBrokerForm((p) => ({ ...p, password: e.target.value }))}
+                          placeholder="Strong temporary password"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900"
+                        />
+                      </div>
+                    )}
+
+                    <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setIsBrokerModalOpen(false)}
+                        className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={brokerActionLoading}
+                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold disabled:opacity-50"
+                      >
+                        {brokerActionLoading ? "Provisioning..." : "Create Broker"}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+
+            {/* Activate / Deactivate Broker Confirmation Modal */}
+            {brokerStatusTarget && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-6 space-y-4">
+                  <h4 className="text-base font-bold text-navy-900">
+                    {brokerStatusTarget.nextStatus === "suspended"
+                      ? "Deactivate Broker Account?"
+                      : "Activate Broker Account?"}
+                  </h4>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {brokerStatusTarget.nextStatus === "suspended"
+                      ? `Deactivating ${brokerStatusTarget.user.fullName} (${brokerStatusTarget.user.email}) will immediately revoke their protected access and remove them from new assignment dropdowns while preserving historical deal assignments.`
+                      : `Activating ${brokerStatusTarget.user.fullName} (${brokerStatusTarget.user.email}) will restore their protected broker access and make them eligible in the Applications Pipeline assignment dropdown.`}
+                  </p>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setBrokerStatusTarget(null)}
+                      className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={brokerActionLoading}
+                      onClick={handleConfirmBrokerStatus}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-50 ${
+                        brokerStatusTarget.nextStatus === "suspended"
+                          ? "bg-rose-600 hover:bg-rose-700"
+                          : "bg-emerald-600 hover:bg-emerald-700"
+                      }`}
+                    >
+                      {brokerActionLoading
+                        ? "Updating..."
+                        : brokerStatusTarget.nextStatus === "suspended"
+                        ? "Confirm Deactivate"
+                        : "Confirm Activate"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* TAB 6: AUDIT TRAIL */}
       {activeTab === "audit" && (

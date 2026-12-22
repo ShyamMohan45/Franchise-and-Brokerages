@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
+import crypto from 'crypto';
 import mongoose, { Types } from 'mongoose';
-import { User } from '../models/User';
+import { User, UserRole, UserStatus } from '../models/User';
+import { hashPassword } from '../utils/password';
 import { BusinessProfile } from '../models/BusinessProfile';
 import { InvestorProfile } from '../models/InvestorProfile';
 import { FranchiseListing } from '../models/FranchiseListing';
@@ -154,6 +156,7 @@ export async function getUsers(req: Request, res: Response): Promise<any> {
     filter.$or = [
       { email: { $regex: search, $options: 'i' } },
       { fullName: { $regex: search, $options: 'i' } },
+      { phone: { $regex: search, $options: 'i' } },
     ];
   }
 
@@ -180,6 +183,33 @@ export async function updateUserRoleAndStatus(req: Request, res: Response): Prom
     return sendError(res, 'User not found', 404);
   }
 
+  // Security Guard: Prevent self-role or self-status modification
+  if (user._id.toString() === req.user!._id.toString()) {
+    return sendError(
+      res,
+      'Security violation: You cannot modify your own role or account status.',
+      403
+    );
+  }
+
+  const allowedRoles: UserRole[] = [
+    'guest',
+    'business_owner',
+    'brand_owner',
+    'investor',
+    'broker',
+    'admin',
+    'super_admin',
+  ];
+  const allowedStatuses: UserStatus[] = ['active', 'pending_verification', 'suspended'];
+
+  if (role && !allowedRoles.includes(role)) {
+    return sendError(res, 'Invalid role specified.', 400);
+  }
+  if (status && !allowedStatuses.includes(status)) {
+    return sendError(res, 'Invalid status specified.', 400);
+  }
+
   // Security Guard: Prevent demoting, reassigning, or suspending the primary Super Admin account
   const isTargetSuperAdmin =
     user.role === 'super_admin' || user.email === 'broker.admin@franchisebridge.com';
@@ -201,11 +231,30 @@ export async function updateUserRoleAndStatus(req: Request, res: Response): Prom
     );
   }
 
+  // Security Guard: Prevent generic user management from bypassing dedicated broker provisioning
+  if (role === 'broker' && user.role !== 'broker') {
+    return sendError(
+      res,
+      'Security violation: Existing users cannot be promoted to broker via generic user management. Use dedicated broker provisioning.',
+      403
+    );
+  }
+
   const previousRole = user.role;
   const previousStatus = user.status;
 
-  if (role) user.role = role;
-  if (status) user.status = status;
+  if (role && role !== previousRole) {
+    user.role = role;
+    user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+    user.refreshTokenHash = undefined;
+  }
+  if (status) {
+    user.status = status;
+    if (status === 'suspended') {
+      user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+      user.refreshTokenHash = undefined;
+    }
+  }
   await user.save();
 
   await AuditLog.create({
@@ -945,6 +994,241 @@ export async function getBrokers(req: Request, res: Response): Promise<any> {
     .sort({ fullName: 1 });
 
   return sendSuccess(res, brokers);
+}
+
+const WEAK_BROKER_PASSWORDS = new Set([
+  'password',
+  'password123',
+  'password123!',
+  'admin123',
+  'admin123!',
+  'broker123',
+  'broker123!',
+  '12345678',
+  'changeme',
+  'franchisebridge',
+]);
+
+function normalizePhoneDigits(phone: string): string {
+  return phone.replace(/\D/g, '');
+}
+
+function sanitizeBrokerUser(user: any) {
+  return {
+    _id: user._id,
+    fullName: user.fullName,
+    email: user.email,
+    phone: user.phone,
+    role: user.role,
+    status: user.status,
+    emailVerified: user.emailVerified,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
+
+export async function createBroker(req: Request, res: Response): Promise<any> {
+  if (!req.user || req.user.role !== 'super_admin') {
+    return sendError(res, 'Only Super Administrators can provision broker accounts.', 403);
+  }
+
+  const rawFullName = typeof req.body?.fullName === 'string' ? req.body.fullName.trim() : '';
+  const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+  const requestedStatus: UserStatus =
+    req.body?.status === 'pending_verification' || req.body?.status === 'suspended'
+      ? req.body.status
+      : 'active';
+  const setupMode: 'invite' | 'password' =
+    req.body?.setupMode === 'password' || (typeof req.body?.password === 'string' && req.body.password.length > 0)
+      ? 'password'
+      : 'invite';
+  const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (rawFullName.length < 2) {
+    return sendError(res, 'Full name is required (minimum 2 characters).', 422);
+  }
+  if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+    return sendError(res, 'A valid email address is required.', 422);
+  }
+  const phoneDigits = normalizePhoneDigits(rawPhone);
+  if (!rawPhone || phoneDigits.length < 7 || phoneDigits.length > 15) {
+    return sendError(res, 'A valid phone number (7 to 15 digits) is required.', 422);
+  }
+
+  if (setupMode === 'password') {
+    if (rawPassword.length < 8) {
+      return sendError(res, 'Initial password must be at least 8 characters.', 422);
+    }
+    if (WEAK_BROKER_PASSWORDS.has(rawPassword.toLowerCase())) {
+      return sendError(res, 'Please choose a stronger password for this broker account.', 422);
+    }
+  }
+
+  // Prevent duplicate email or auto-promoting existing investor/franchisor/admin accounts
+  const existingEmail = await User.findOne({ email: rawEmail }).select('_id role');
+  if (existingEmail) {
+    return sendError(
+      res,
+      'An account with this email address already exists. Existing accounts are never auto-promoted.',
+      409
+    );
+  }
+
+  // Prevent duplicate phone number across existing accounts
+  const existingPhoneExact = await User.findOne({ phone: rawPhone }).select('_id');
+  if (existingPhoneExact) {
+    return sendError(res, 'An account with this phone number already exists.', 409);
+  }
+  const phoneTail = phoneDigits.slice(-10);
+  if (phoneTail.length >= 7) {
+    const candidates = await User.find({ phone: { $exists: true, $ne: '' } }).select('_id phone');
+    const phoneConflict = candidates.find(
+      (c) => c.phone && normalizePhoneDigits(c.phone) === phoneDigits
+    );
+    if (phoneConflict) {
+      return sendError(res, 'An account with this phone number already exists.', 409);
+    }
+  }
+
+  const passwordToHash =
+    setupMode === 'password' ? rawPassword : crypto.randomBytes(32).toString('hex');
+  const passwordHash = await hashPassword(passwordToHash);
+
+  let passwordResetToken: string | undefined;
+  let passwordResetExpires: Date | undefined;
+  let rawInviteToken: string | undefined;
+
+  if (setupMode === 'invite') {
+    rawInviteToken = crypto.randomBytes(32).toString('hex');
+    passwordResetToken = crypto.createHash('sha256').update(rawInviteToken).digest('hex');
+    passwordResetExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  }
+
+  try {
+    const broker = await User.create({
+      fullName: rawFullName,
+      email: rawEmail,
+      phone: rawPhone,
+      normalizedPhone: phoneDigits,
+      passwordHash,
+      role: 'broker',
+      status: requestedStatus,
+      emailVerified: setupMode === 'password' && requestedStatus === 'active',
+      passwordResetToken,
+      passwordResetExpires,
+    });
+
+    let invitationSent = false;
+    if (setupMode === 'invite' && rawInviteToken) {
+      const setupUrl = `${env.CLIENT_URL}/reset-password?token=${rawInviteToken}`;
+      invitationSent = await EmailService.sendBrokerInvitationEmail(
+        broker.email,
+        broker.fullName,
+        setupUrl
+      );
+    }
+
+    await AuditLog.create({
+      actor: req.user._id,
+      actorRole: req.user.role,
+      actorEmail: req.user.email,
+      action: 'BROKER_PROVISIONED',
+      entityType: 'User',
+      entityId: broker._id.toString(),
+      details: {
+        targetUserId: broker._id,
+        targetEmail: broker.email,
+        targetRole: 'broker',
+        status: broker.status,
+        setupMode,
+        invitationSent,
+      },
+    });
+
+    return sendSuccess(
+      res,
+      {
+        ...sanitizeBrokerUser(broker),
+        setupMode,
+        invitationSent,
+      },
+      setupMode === 'invite'
+        ? 'Broker account provisioned and password setup invitation queued.'
+        : 'Broker account provisioned successfully.',
+      201
+    );
+  } catch (err: any) {
+    if (err?.code === 11000) {
+      return sendError(res, 'An account with this email or phone already exists.', 409);
+    }
+    throw err;
+  }
+}
+
+export async function updateBrokerStatus(req: Request, res: Response): Promise<any> {
+  if (!req.user || req.user.role !== 'super_admin') {
+    return sendError(res, 'Only Super Administrators can activate or deactivate brokers.', 403);
+  }
+
+  const { id } = req.params;
+  if (!Types.ObjectId.isValid(id)) {
+    return sendError(res, 'Invalid broker user ID.', 400);
+  }
+
+  const nextStatus = req.body?.status;
+  if (nextStatus !== 'active' && nextStatus !== 'suspended') {
+    return sendError(res, "Status must be 'active' or 'suspended'.", 400);
+  }
+
+  const broker = await User.findById(id);
+  if (!broker) {
+    return sendError(res, 'Broker account not found.', 404);
+  }
+
+  if (broker._id.toString() === req.user._id.toString()) {
+    return sendError(res, 'Security violation: You cannot modify your own account status.', 403);
+  }
+
+  if (broker.role !== 'broker') {
+    return sendError(
+      res,
+      'Target user is not a broker account. Existing investors, franchisors, or admins cannot be managed via broker status.',
+      400
+    );
+  }
+
+  const previousStatus = broker.status;
+  broker.status = nextStatus;
+  if (nextStatus === 'suspended') {
+    broker.tokenVersion = (broker.tokenVersion ?? 0) + 1;
+    broker.refreshTokenHash = undefined;
+  }
+  await broker.save();
+
+  await AuditLog.create({
+    actor: req.user._id,
+    actorRole: req.user.role,
+    actorEmail: req.user.email,
+    action: 'BROKER_STATUS_UPDATED',
+    entityType: 'User',
+    entityId: broker._id.toString(),
+    details: {
+      targetUserId: broker._id,
+      targetEmail: broker.email,
+      previousStatus,
+      newStatus: broker.status,
+      reason: typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined,
+    },
+  });
+
+  return sendSuccess(
+    res,
+    sanitizeBrokerUser(broker),
+    nextStatus === 'active'
+      ? 'Broker account activated. Now eligible for assignments.'
+      : 'Broker account deactivated. Protected access revoked and assignment history preserved.'
+  );
 }
 
 export async function assignBroker(req: Request, res: Response): Promise<any> {

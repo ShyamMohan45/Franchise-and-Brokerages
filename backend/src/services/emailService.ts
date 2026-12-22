@@ -186,6 +186,38 @@ export class EmailService {
     });
   }
 
+  public static async sendBrokerInvitationEmail(
+    to: string,
+    fullName: string,
+    setupUrl: string
+  ): Promise<boolean> {
+    return this.sendEmail({
+      to,
+      subject: 'FranchiseBridge - Broker Account Invitation & Password Setup',
+      text: `Hello ${fullName},\n\nA FranchiseBridge Super Administrator has provisioned your Broker account.\nSet up your password within 24 hours using this link:\n\n${setupUrl}\n\nThis link is single-use. If you did not expect this invitation, please contact platform administration.`,
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 600px; margin: 24px auto; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden;">
+          <div style="background-color: #14243A; padding: 20px 28px; color: #FFFFFF;">
+            <strong style="font-size: 20px;">Franchise<span style="color: #3563FF;">Bridge</span></strong>
+            <div style="font-size: 11px; color: #94A3B8; text-transform: uppercase; margin-top: 4px;">Brokerage Operations Desk</div>
+          </div>
+          <div style="padding: 28px; background-color: #FFFFFF;">
+            <h2 style="margin: 0 0 12px 0; color: #0F172A; font-size: 18px;">Welcome to FranchiseBridge, ${fullName}</h2>
+            <p style="color: #475569; font-size: 14px; line-height: 22px;">
+              A Super Administrator has provisioned your <strong>Broker</strong> account. Click below to set your password and activate access:
+            </p>
+            <div style="margin: 24px 0; text-align: center;">
+              <a href="${setupUrl}" style="background-color: #3563FF; color: #FFFFFF; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">
+                Set Up Broker Password
+              </a>
+            </div>
+            <p style="color: #64748B; font-size: 12px;">This single-use setup link expires in 24 hours.</p>
+          </div>
+        </div>
+      `,
+    });
+  }
+
   public static async sendEnquiryNotification(
     to: string,
     investorName: string,

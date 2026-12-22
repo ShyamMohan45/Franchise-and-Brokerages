@@ -60,11 +60,13 @@ export async function register(req: Request, res: Response, next: NextFunction):
     userId: user._id.toString(),
     email: user.email,
     role: user.role,
+    tokenVersion: user.tokenVersion ?? 0,
   });
   const refreshToken = generateRefreshToken({
     userId: user._id.toString(),
     email: user.email,
     role: user.role,
+    tokenVersion: user.tokenVersion ?? 0,
   });
 
   // Set secure cookie
@@ -137,11 +139,13 @@ export async function login(req: Request, res: Response, next: NextFunction): Pr
     userId: user._id.toString(),
     email: user.email,
     role: user.role,
+    tokenVersion: user.tokenVersion ?? 0,
   });
   const refreshToken = generateRefreshToken({
     userId: user._id.toString(),
     email: user.email,
     role: user.role,
+    tokenVersion: user.tokenVersion ?? 0,
   });
 
   res.cookie('fb_token', token, {
@@ -243,7 +247,11 @@ export async function refreshSession(req: Request, res: Response): Promise<any> 
   try {
     const payload = verifyRefreshToken(refreshToken);
     const user = await User.findById(payload.userId);
-    if (!user || user.status === 'suspended') {
+    if (
+      !user ||
+      user.status === 'suspended' ||
+      (payload.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)
+    ) {
       return sendError(res, 'Invalid refresh token', 401);
     }
 
@@ -251,6 +259,7 @@ export async function refreshSession(req: Request, res: Response): Promise<any> 
       userId: user._id.toString(),
       email: user.email,
       role: user.role,
+      tokenVersion: user.tokenVersion ?? 0,
     });
 
     res.cookie('fb_token', token, {
@@ -330,7 +339,14 @@ export async function resetPassword(req: Request, res: Response, next: NextFunct
     return sendError(res, 'Password reset token is invalid or has expired', 400);
   }
 
+  if (user.status === 'suspended') {
+    return sendError(res, 'Account is suspended. Contact support.', 403);
+  }
+
   user.passwordHash = await hashPassword(newPassword);
+  user.emailVerified = true;
+  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+  user.refreshTokenHash = undefined;
   user.passwordResetToken = undefined;
   user.passwordResetExpires = undefined;
   await user.save();

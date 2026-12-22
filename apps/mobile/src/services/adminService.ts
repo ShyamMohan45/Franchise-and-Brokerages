@@ -67,6 +67,38 @@ export class AdminService {
   }
 
   /**
+   * 3b. Provision a new Broker account (Super Admin only)
+   */
+  public static async createBroker(payload: {
+    fullName: string;
+    email: string;
+    phone: string;
+    status?: 'active' | 'pending_verification' | 'suspended';
+    setupMode?: 'invite' | 'password';
+    password?: string;
+  }): Promise<AdminUserItem> {
+    const response = await apiClient.post<AdminUserItem>('/admin/brokers', payload);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to provision broker');
+    }
+    return response.data;
+  }
+
+  /**
+   * 3c. Activate or deactivate an existing Broker account (Super Admin only)
+   */
+  public static async updateBrokerStatus(
+    id: string,
+    status: 'active' | 'suspended'
+  ): Promise<AdminUserItem> {
+    const response = await apiClient.patch<AdminUserItem>(`/admin/brokers/${id}/status`, { status });
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to update broker status');
+    }
+    return response.data;
+  }
+
+  /**
    * 4. Fetch business profiles for approval review
    */
   public static async getBusinesses(params: { status?: string } = {}): Promise<AdminBusinessItem[]> {

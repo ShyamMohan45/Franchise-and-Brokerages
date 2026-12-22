@@ -44,6 +44,10 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       return sendError(res, 'Account has been suspended. Please contact support.', 403);
     }
 
+    if ((payload.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)) {
+      return sendError(res, 'Session has been revoked. Please log in again.', 401);
+    }
+
     req.user = user;
     req.tokenPayload = payload;
     next();
@@ -65,7 +69,11 @@ export async function optionalAuth(req: Request, res: Response, next: NextFuncti
     if (token) {
       const payload = verifyToken(token);
       const user = await User.findById(payload.userId);
-      if (user && user.status !== 'suspended') {
+      if (
+        user &&
+        user.status !== 'suspended' &&
+        (payload.tokenVersion ?? 0) === (user.tokenVersion ?? 0)
+      ) {
         req.user = user;
         req.tokenPayload = payload;
       }
