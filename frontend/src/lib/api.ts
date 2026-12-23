@@ -92,8 +92,86 @@ export function resolveAssetUrl(path?: string | null): string {
   return `${API_HOST_URL}${cleanPath}`;
 }
 
+export class ApiRequestError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export async function parseSafeJsonResponse<T = any>(
+  response: Response
+): Promise<ApiResponse<T>> {
+  let rawText = "";
+  try {
+    rawText = await response.text();
+  } catch {
+    return {
+      success: false,
+      message: `Unable to read server response (HTTP ${response.status}).`,
+    };
+  }
+
+  const trimmed = rawText.trim();
+  const looksLikeHtml =
+    trimmed.startsWith("<!DOCTYPE") ||
+    trimmed.startsWith("<html") ||
+    trimmed.startsWith("<");
+
+  if (!trimmed) {
+    if (response.ok) {
+      return { success: true };
+    }
+    return {
+      success: false,
+      message: mapNonJsonStatusMessage(response.status),
+    };
+  }
+
+  if (looksLikeHtml) {
+    return {
+      success: false,
+      message: mapNonJsonStatusMessage(response.status),
+    };
+  }
+
+  try {
+    return JSON.parse(trimmed) as ApiResponse<T>;
+  } catch {
+    return {
+      success: false,
+      message: mapNonJsonStatusMessage(response.status),
+    };
+  }
+}
+
+function mapNonJsonStatusMessage(status: number): string {
+  if (status === 401) {
+    return "Your session has expired or is unauthorized. Please sign in again.";
+  }
+  if (status === 403) {
+    return "Access denied. You do not have permission for this action.";
+  }
+  if (status === 404) {
+    return "Requested service endpoint was not found (HTTP 404).";
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return `Backend service is temporarily waking up or unavailable (HTTP ${status}). Please try again shortly.`;
+  }
+  if (status >= 500) {
+    return `Backend service encountered a temporary error (HTTP ${status}). Please try again shortly.`;
+  }
+  return `Unexpected non-JSON response from server (HTTP ${status}).`;
+}
+
 export interface ApiResponse<T = any> {
   success: boolean;
+  code?: string;
   message?: string;
   data?: T;
   errors?: any;
@@ -211,26 +289,18 @@ class ApiClient {
         throw fetchErr;
       }
 
-      const rawText = await response.text();
-      let data: ApiResponse<T>;
-      try {
-        data = rawText ? (JSON.parse(rawText) as ApiResponse<T>) : { success: response.ok };
-      } catch {
-        data = {
-          success: false,
-          message:
-            response.status >= 500
-              ? `Backend service is temporarily unavailable (HTTP ${response.status}). Please try again shortly.`
-              : `Unexpected response from server (HTTP ${response.status}).`,
-        };
-      }
+      const data = await parseSafeJsonResponse<T>(response);
 
       if (!response.ok) {
         if (response.status === 401 && typeof window !== "undefined") {
           // Token expired or invalid
           this.removeToken();
         }
-        throw new Error(data.message || `Request failed with status ${response.status}`);
+        throw new ApiRequestError(
+          data.message || `Request failed with status ${response.status}`,
+          response.status,
+          data.code
+        );
       }
 
       return data;
@@ -283,6 +353,9 @@ class ApiClient {
   }
 
   async upload<T>(endpoint: string, formData: FormData): Promise<ApiResponse<T>> {
+    if (STAGING_API_CONFIG_ERROR) {
+      throw new ApiRequestError(STAGING_API_CONFIG_ERROR, 500, "STAGING_API_CONFIG_ERROR");
+    }
     const url = `${this.baseUrl}${endpoint}`;
     const token = this.getToken();
 
@@ -299,13 +372,61 @@ class ApiClient {
     };
 
     const response = await fetch(url, config);
-    const data: ApiResponse<T> = await response.json();
+    const data = await parseSafeJsonResponse<T>(response);
 
     if (!response.ok) {
-      throw new Error(data.message || `Upload failed with status ${response.status}`);
+      if (response.status === 401 && typeof window !== "undefined") {
+        this.removeToken();
+      }
+      throw new ApiRequestError(
+        data.message || `Upload failed with status ${response.status}`,
+        response.status,
+        data.code
+      );
     }
 
     return data;
+  }
+
+  async fetchBlob(endpoint: string): Promise<Blob> {
+    if (STAGING_API_CONFIG_ERROR) {
+      throw new ApiRequestError(STAGING_API_CONFIG_ERROR, 500, "STAGING_API_CONFIG_ERROR");
+    }
+    const url = `${this.baseUrl}${endpoint}`;
+    const token = this.getToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const response = await fetch(url, {
+      method: "GET",
+      headers,
+      credentials: "include",
+    });
+
+    if (!response.ok) {
+      const errBody = await parseSafeJsonResponse(response);
+      if (response.status === 401 && typeof window !== "undefined") {
+        this.removeToken();
+      }
+      throw new ApiRequestError(
+        errBody.message || `Download failed with status ${response.status}`,
+        response.status,
+        errBody.code
+      );
+    }
+
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+    if (contentType.includes("text/html") || contentType.includes("application/xhtml+xml")) {
+      throw new ApiRequestError(
+        "Unexpected HTML response received instead of binary document.",
+        response.status,
+        "UNEXPECTED_HTML_RESPONSE"
+      );
+    }
+
+    return await response.blob();
   }
 
   saveAuth(token: string) {

@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, use } from 'react';
 import Link from 'next/link';
-import { API_V1_URL } from '@/lib/api';
+import { api, ApiRequestError } from '@/lib/api';
 import {
   Briefcase,
   FileText,
@@ -202,55 +202,47 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const [updatingItem, setUpdatingItem] = useState(false);
 
   const fetchRoomData = async () => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('fb_auth_token') : null;
-    const authHeaders: HeadersInit = token ? { Authorization: `Bearer ${token}` } : {};
-
     try {
       // 1. Fetch Room Details
-      const roomRes = await fetch(`${API_V1_URL}/deal-rooms/${roomId}`, {
-        headers: authHeaders,
-      });
-      const roomData = await roomRes.json();
+      const roomData = await api.get<DealRoomDetail>(`/deal-rooms/${roomId}`);
       if (roomData.success && roomData.data) {
         setRoom(roomData.data);
       }
 
-      // 2. Fetch Documents
-      const docsRes = await fetch(`${API_V1_URL}/deal-rooms/${roomId}/documents`, {
-        headers: authHeaders,
-      });
-      const docsData = await docsRes.json();
-      if (docsRes.status === 403 && (docsData.code === 'NDA_REQUIRED' || docsData.code === 'MUTUAL_CONSENT_REQUIRED')) {
-        setDocsNdaRequired(true);
-        setDocuments([]);
-      } else if (docsData.success && docsData.data) {
+      // 2. Fetch Documents (handle 403 NDA_REQUIRED / MUTUAL_CONSENT_REQUIRED cleanly)
+      try {
+        const docsData = await api.get<DealDoc[]>(`/deal-rooms/${roomId}/documents`);
         setDocsNdaRequired(false);
-        setDocuments(docsData.data);
+        if (docsData.success && docsData.data) {
+          setDocuments(docsData.data);
+        }
+      } catch (docErr: any) {
+        if (
+          docErr instanceof ApiRequestError &&
+          docErr.status === 403 &&
+          (docErr.code === 'NDA_REQUIRED' || docErr.code === 'MUTUAL_CONSENT_REQUIRED')
+        ) {
+          setDocsNdaRequired(true);
+          setDocuments([]);
+        } else {
+          throw docErr;
+        }
       }
 
       // 3. Fetch Due Diligence
-      const ddRes = await fetch(`${API_V1_URL}/deal-rooms/${roomId}/due-diligence`, {
-        headers: authHeaders,
-      });
-      const ddData = await ddRes.json();
+      const ddData = await api.get<{ items: DiligenceItem[] }>(`/deal-rooms/${roomId}/due-diligence`);
       if (ddData.success && ddData.data?.items) {
         setDiligenceItems(ddData.data.items);
       }
 
       // 4. Fetch Messages
-      const msgRes = await fetch(`${API_V1_URL}/deal-rooms/${roomId}/messages`, {
-        headers: authHeaders,
-      });
-      const msgData = await msgRes.json();
+      const msgData = await api.get<Message[]>(`/deal-rooms/${roomId}/messages`);
       if (msgData.success && msgData.data) {
         setMessages(msgData.data);
       }
 
       // 5. Fetch Meetings
-      const meetRes = await fetch(`${API_V1_URL}/deal-rooms/${roomId}/meetings`, {
-        headers: authHeaders,
-      });
-      const meetData = await meetRes.json();
+      const meetData = await api.get<DealMeeting[]>(`/deal-rooms/${roomId}/meetings`);
       if (meetData.success && meetData.data) {
         setMeetings(meetData.data);
       }
@@ -269,22 +261,13 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     e.preventDefault();
     if (!chatInput.trim()) return;
 
-    const token = typeof window !== 'undefined' ? localStorage.getItem('fb_auth_token') : null;
     try {
-      const response = await fetch(`${API_V1_URL}/deal-rooms/${roomId}/messages`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          text: chatInput,
-          isInternal: isInternalNote,
-        }),
+      const data = await api.post<Message>(`/deal-rooms/${roomId}/messages`, {
+        text: chatInput,
+        isInternal: isInternalNote,
       });
-      const data = await response.json();
       if (data.success && data.data) {
-        setMessages((prev) => [...prev, data.data]);
+        setMessages((prev) => [...prev, data.data!]);
         setChatInput('');
         setIsInternalNote(false);
       }
@@ -303,7 +286,6 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     setUploading(true);
     setUploadError('');
 
-    const token = typeof window !== 'undefined' ? localStorage.getItem('fb_auth_token') : null;
     const formData = new FormData();
     formData.append('file', uploadFile);
     formData.append('title', docTitle || uploadFile.name);
@@ -316,12 +298,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     }
 
     try {
-      const response = await fetch(`${API_V1_URL}/deal-rooms/${roomId}/documents`, {
-        method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        body: formData,
-      });
-      const data = await response.json();
+      const data = await api.upload(`/deal-rooms/${roomId}/documents`, formData);
       if (data.success) {
         setShowUploadModal(false);
         setUploadFile(null);
@@ -333,27 +310,15 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
         setUploadError(data.message || 'Upload failed');
       }
     } catch (err: any) {
-      setUploadError(err.message || 'Network error');
+      setUploadError(err?.message || 'Upload failed. Please try again.');
     } finally {
       setUploading(false);
     }
   };
 
   const handleDownload = async (docId: string, fileName: string) => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('fb_auth_token') : null;
     try {
-      const res = await fetch(
-        `${API_V1_URL}/deal-rooms/${roomId}/documents/${docId}/download`,
-        {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        }
-      );
-      if (!res.ok) {
-        const err = await res.json();
-        alert(err.message || 'Download forbidden or unavailable.');
-        return;
-      }
-      const blob = await res.blob();
+      const blob = await api.fetchBlob(`/deal-rooms/${roomId}/documents/${docId}/download`);
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -363,29 +328,19 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
     } catch (e: any) {
-      alert(e.message || 'Download error');
+      alert(e?.message || 'Download forbidden or unavailable.');
     }
   };
 
   const handlePreview = async (docId: string) => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('fb_auth_token') : null;
     try {
-      const res = await fetch(
-        `${API_V1_URL}/deal-rooms/${roomId}/documents/${docId}/download?preview=true`,
-        {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        }
+      const blob = await api.fetchBlob(
+        `/deal-rooms/${roomId}/documents/${docId}/download?preview=true`
       );
-      if (!res.ok) {
-        const err = await res.json();
-        alert(err.message || 'Preview forbidden or unavailable.');
-        return;
-      }
-      const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       window.open(url, '_blank');
     } catch (e: any) {
-      alert(e.message || 'Preview error');
+      alert(e?.message || 'Preview forbidden or unavailable.');
     }
   };
 
@@ -397,25 +352,16 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     }
     setSchedulingMeeting(true);
     setMeetingError('');
-    const token = typeof window !== 'undefined' ? localStorage.getItem('fb_auth_token') : null;
 
     try {
-      const res = await fetch(`${API_V1_URL}/deal-rooms/${roomId}/meetings`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          title: meetingTitle.trim(),
-          meetingType,
-          scheduledStartTime: new Date(meetingStartTime).toISOString(),
-          scheduledEndTime: new Date(meetingEndTime).toISOString(),
-          meetingUrl: meetingUrl.trim(),
-          agenda: meetingAgenda.trim(),
-        }),
+      const data = await api.post(`/deal-rooms/${roomId}/meetings`, {
+        title: meetingTitle.trim(),
+        meetingType,
+        scheduledStartTime: new Date(meetingStartTime).toISOString(),
+        scheduledEndTime: new Date(meetingEndTime).toISOString(),
+        meetingUrl: meetingUrl.trim(),
+        agenda: meetingAgenda.trim(),
       });
-      const data = await res.json();
       if (data.success && data.data) {
         setShowMeetingModal(false);
         setMeetingTitle('');
@@ -428,7 +374,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
         setMeetingError(data.message || 'Failed to schedule meeting.');
       }
     } catch (err: any) {
-      setMeetingError(err.message || 'Network error.');
+      setMeetingError(err?.message || 'Unable to schedule meeting. Please try again.');
     } finally {
       setSchedulingMeeting(false);
     }
@@ -437,25 +383,16 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const handleUpdateDiligenceItem = async () => {
     if (!editingItem) return;
     setUpdatingItem(true);
-    const token = typeof window !== 'undefined' ? localStorage.getItem('fb_auth_token') : null;
 
     try {
-      const response = await fetch(
-        `${API_V1_URL}/deal-rooms/${roomId}/due-diligence/${editingItem.itemId}`,
+      const data = await api.patch(
+        `/deal-rooms/${roomId}/due-diligence/${editingItem.itemId}`,
         {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            status: newStatus || editingItem.status,
-            reviewerNotes: newReviewerNotes,
-            evidenceDocumentIds: selectedEvidenceIds,
-          }),
+          status: newStatus || editingItem.status,
+          reviewerNotes: newReviewerNotes,
+          evidenceDocumentIds: selectedEvidenceIds,
         }
       );
-      const data = await response.json();
       if (data.success) {
         setEditingItem(null);
         fetchRoomData();
@@ -463,41 +400,45 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
         alert(data.message || 'Failed to update item');
       }
     } catch (e: any) {
-      alert(e.message || 'Network error');
+      alert(e?.message || 'Failed to update item');
     } finally {
       setUpdatingItem(false);
     }
   };
 
   const handleAcceptNda = async () => {
+    if (acceptingNda || room?.hasVerifiedNda) {
+      return;
+    }
     if (!ndaChecked) {
       setNdaError('Please confirm the Confidentiality NDA terms before accepting.');
       return;
     }
     setAcceptingNda(true);
     setNdaError('');
-    const token = typeof window !== 'undefined' ? localStorage.getItem('fb_auth_token') : null;
     try {
-      const response = await fetch(`${API_V1_URL}/deal-rooms/${roomId}/nda/accept`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          accepted: true,
-          ndaVersion: room?.ndaVersion || 1,
-        }),
+      const data = await api.post(`/deal-rooms/${roomId}/nda/accept`, {
+        accepted: true,
+        ndaVersion: room?.ndaVersion || 1,
       });
-      const data = await response.json();
       if (data.success) {
         setDocsNdaRequired(false);
-        fetchRoomData();
+        await fetchRoomData();
       } else {
         setNdaError(data.message || 'Unable to accept Confidentiality NDA.');
       }
     } catch (err: any) {
-      setNdaError(err?.message || 'Network error while accepting Confidentiality NDA.');
+      // Refresh authoritative NDA state on ambiguous gateway/network failures before allowing retry
+      const isAmbiguous =
+        !(err instanceof ApiRequestError) ||
+        err.status >= 500 ||
+        err.status === 404;
+      if (isAmbiguous) {
+        await fetchRoomData();
+      }
+      setNdaError(
+        err?.message || 'Unable to accept Confidentiality NDA. Please verify your connection and retry.'
+      );
     } finally {
       setAcceptingNda(false);
     }
@@ -506,19 +447,10 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const handleSignDocument = async () => {
     setSigning(true);
     setSignError('');
-    const token = typeof window !== 'undefined' ? localStorage.getItem('fb_auth_token') : null;
     try {
-      const response = await fetch(`${API_V1_URL}/deal-rooms/${roomId}/sign`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          agreementVersion: room?.signatureRequest?.agreementVersion || 1,
-        }),
+      const data = await api.post(`/deal-rooms/${roomId}/sign`, {
+        agreementVersion: room?.signatureRequest?.agreementVersion || 1,
       });
-      const data = await response.json();
       if (data.success) {
         setSignSuccess(true);
         fetchRoomData();
@@ -526,7 +458,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
         setSignError(data.message || 'Unable to confirm agreement.');
       }
     } catch (err: any) {
-      setSignError(err?.message || 'Network error while recording agreement confirmation.');
+      setSignError(err?.message || 'Unable to record agreement confirmation.');
     } finally {
       setSigning(false);
     }
@@ -887,13 +819,15 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                     Stored securely in private object storage. Unauthenticated downloads are strictly rejected.
                   </p>
                 </div>
-                <button
-                  onClick={() => setShowUploadModal(true)}
-                  className="btn-primary py-2 px-4 text-xs font-semibold inline-flex items-center gap-1.5"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  Upload Document
-                </button>
+                {!(docsNdaRequired && room.userRoleInRoom === 'investor') && (
+                  <button
+                    onClick={() => setShowUploadModal(true)}
+                    className="btn-primary py-2 px-4 text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Upload Document
+                  </button>
+                )}
               </div>
 
               {/* Category Filter Pills */}
