@@ -477,6 +477,9 @@ export async function enrichApplicationsWithWorkflow(
   if (!applications || applications.length === 0) return [];
 
   const appIds = applications.map((a) => a._id);
+  const relatedLeadIds = applications
+    .map((a) => a.relatedLead?._id || a.relatedLead)
+    .filter(Boolean);
   const pairs = applications.map((a) => ({
     franchise: a.franchise?._id || a.franchise,
     investorUser: a.investorUser?._id || a.investorUser,
@@ -485,11 +488,14 @@ export async function enrichApplicationsWithWorkflow(
   const [leads, intros, deals, rooms] = await Promise.all([
     Lead.find({
       $or: [
+        ...(relatedLeadIds.length > 0 ? [{ _id: { $in: relatedLeadIds } }] : []),
         { relatedApplication: { $in: appIds } },
         ...pairs.map((p) => ({ investorUser: p.investorUser, franchiseListing: p.franchise })),
       ],
     })
-      .select('_id qualificationStatus status assignedBroker convertedToDeal')
+      .select(
+        '_id relatedApplication investorUser franchiseListing qualificationStatus status assignedBroker convertedToDeal'
+      )
       .lean(),
     IntroductionRequest.find({
       $or: [
@@ -506,7 +512,7 @@ export async function enrichApplicationsWithWorkflow(
         ...pairs.map((p) => ({ franchiseListing: p.franchise, investor: p.investorUser })),
       ],
     })
-      .select('_id dealTitle stage assignedBroker introductionRef applicationRef')
+      .select('_id dealTitle stage assignedBroker introductionRef applicationRef franchiseListing investor')
       .lean(),
     DealRoom.find({
       $or: pairs.map((p) => ({ franchiseListing: p.franchise, investor: p.investorUser })),
@@ -515,11 +521,14 @@ export async function enrichApplicationsWithWorkflow(
       .lean(),
   ]);
 
+  const leadById = new Map<string, any>();
   const leadByAppId = new Map<string, any>();
   const leadByPair = new Map<string, any>();
   for (const l of leads as any[]) {
-    if (l.relatedApplication) leadByAppId.set(l.relatedApplication.toString(), l);
-    if (l.investorUser && l.franchiseListing) {
+    leadById.set(l._id.toString(), l);
+    if (l.relatedApplication) {
+      leadByAppId.set(l.relatedApplication.toString(), l);
+    } else if (l.investorUser && l.franchiseListing) {
       leadByPair.set(`${l.franchiseListing}_${l.investorUser}`, l);
     }
   }
@@ -527,17 +536,23 @@ export async function enrichApplicationsWithWorkflow(
   const introByAppId = new Map<string, any>();
   const introByPair = new Map<string, any>();
   for (const i of intros as any[]) {
-    if (i.relatedApplication) introByAppId.set(i.relatedApplication.toString(), i);
-    const key = `${i.franchise}_${i.investorUser}`;
-    if (!introByPair.has(key)) introByPair.set(key, i);
+    if (i.relatedApplication) {
+      introByAppId.set(i.relatedApplication.toString(), i);
+    } else {
+      const key = `${i.franchise}_${i.investorUser}`;
+      if (!introByPair.has(key)) introByPair.set(key, i);
+    }
   }
 
   const dealByAppId = new Map<string, any>();
   const dealByPair = new Map<string, any>();
   for (const d of deals as any[]) {
-    if (d.applicationRef) dealByAppId.set(d.applicationRef.toString(), d);
-    const key = `${d.franchiseListing}_${d.investor}`;
-    if (!dealByPair.has(key)) dealByPair.set(key, d);
+    if (d.applicationRef) {
+      dealByAppId.set(d.applicationRef.toString(), d);
+    } else {
+      const key = `${d.franchiseListing}_${d.investor}`;
+      if (!dealByPair.has(key)) dealByPair.set(key, d);
+    }
   }
 
   const roomByPair = new Map<string, any>();
@@ -554,10 +569,26 @@ export async function enrichApplicationsWithWorkflow(
     const franId = (obj.franchise?._id || obj.franchise)?.toString();
     const invId = (obj.investorUser?._id || obj.investorUser)?.toString();
     const pairKey = `${franId}_${invId}`;
+    const explicitLeadId = (obj.relatedLead?._id || obj.relatedLead)?.toString();
+    const explicitLeadCandidate = explicitLeadId ? leadById.get(explicitLeadId) : null;
+    const isExplicitLeadBoundToOtherApp = Boolean(
+      explicitLeadCandidate?.relatedApplication &&
+        explicitLeadCandidate.relatedApplication.toString() !== appId
+    );
 
-    const linkedLead = (obj.relatedLead && leadByAppId.get(appId)) || leadByAppId.get(appId) || leadByPair.get(pairKey) || null;
-    const linkedIntro = introByAppId.get(appId) || introByPair.get(pairKey) || null;
-    const linkedDeal = dealByAppId.get(appId) || dealByPair.get(pairKey) || null;
+    const linkedLead =
+      (!isExplicitLeadBoundToOtherApp ? explicitLeadCandidate : null) ||
+      leadByAppId.get(appId) ||
+      (obj.status !== 'rejected' && obj.status !== 'withdrawn' ? leadByPair.get(pairKey) : null) ||
+      null;
+    const linkedIntro =
+      introByAppId.get(appId) ||
+      (obj.status !== 'rejected' && obj.status !== 'withdrawn' ? introByPair.get(pairKey) : null) ||
+      null;
+    const linkedDeal =
+      dealByAppId.get(appId) ||
+      (obj.status !== 'rejected' && obj.status !== 'withdrawn' ? dealByPair.get(pairKey) : null) ||
+      null;
     const linkedRoom =
       (linkedIntro?._id && roomByIntroId.get(linkedIntro._id.toString())) ||
       roomByPair.get(pairKey) ||
