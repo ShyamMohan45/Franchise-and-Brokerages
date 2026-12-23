@@ -10,6 +10,7 @@ import { AuditLog } from '../models/AuditLog';
 import mongoose from 'mongoose';
 import { User } from '../models/User';
 import { NotificationService } from '../services/notificationService';
+import { dispatchMeetingInvitations } from '../services/meetingNotificationService';
 import {
   ensureLeadForApplication,
   enrichApplicationsWithWorkflow,
@@ -1028,17 +1029,19 @@ export async function scheduleApplicationMeeting(req: Request, res: Response): P
   });
   await application.save();
 
-  for (const pid of participants) {
-    if (pid.toString() === userId) continue;
-    await NotificationService.createDeduplicatedNotification({
-      dedupKey: `app_meeting_${meeting._id}_${pid}`,
-      recipient: pid,
-      type: 'meeting_invite',
-      title: `Meeting Scheduled: ${title}`,
-      message: `Consultation scheduled for ${application.brandName || 'Franchise'} on ${new Date(scheduledStartTime).toLocaleString()}.`,
-      actionUrl: pid.toString() === application.investorUser.toString() ? '/dashboard/investor' : '/dashboard/business',
-    });
-  }
+  await meeting.populate('participants', 'fullName email role');
+  await dispatchMeetingInvitations({
+    meeting,
+    organizerId: userId,
+    organizerName: req.user!.fullName || 'FranchiseBridge Advisory',
+    brandOrRoomName: application.brandName || (application.franchise as any)?.brandName || 'Franchise Consultation',
+    dedupPrefix: 'app_meeting',
+    notificationType: 'meeting_invite',
+    actionUrlResolver: (p) =>
+      p._id.toString() === application.investorUser.toString()
+        ? '/dashboard/investor'
+        : '/dashboard/business',
+  });
 
   await AuditLog.create({
     actor: req.user!._id,

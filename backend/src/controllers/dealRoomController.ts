@@ -22,6 +22,7 @@ import {
   isMutuallyConsentedIntroduction,
 } from '../utils/privacyAndAuth';
 import { validateActiveBroker } from '../services/workflowOrchestrationService';
+import { dispatchMeetingInvitations } from '../services/meetingNotificationService';
 import {
   validateMandatoryDueDiligence,
   validateEvidenceDocumentsForRoom,
@@ -2188,19 +2189,16 @@ export const scheduleDealRoomMeeting = async (req: Request, res: Response): Prom
     await meeting.populate('organizer', 'fullName email role');
     await meeting.populate('participants', 'fullName email role');
 
-    // Notify other participants
-    for (const pid of participants) {
-      if (pid !== user._id.toString()) {
-        await Notification.create({
-          recipient: pid,
-          type: 'deal',
-          title: `Deal Room Meeting Scheduled: ${meeting.title}`,
-          message: `A meeting for ${room.roomName} has been scheduled for ${new Date(meeting.scheduledStartTime).toLocaleString()}.`,
-          actionUrl: `/deal-room/${room._id}`,
-          metadata: { dealRoomId: room._id, meetingId: meeting._id },
-        });
-      }
-    }
+    // Deduplicated in-app notifications + idempotent Resend email invitations
+    await dispatchMeetingInvitations({
+      meeting,
+      organizerId: user._id.toString(),
+      organizerName: user.fullName || 'FranchiseBridge Advisory',
+      brandOrRoomName: room.roomName || 'Deal Room',
+      dedupPrefix: 'deal_room_meeting',
+      notificationType: 'deal',
+      dealRoomId: room._id.toString(),
+    });
 
     await AuditLog.create({
       actor: user._id,

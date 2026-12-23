@@ -27,6 +27,7 @@ export interface IMeeting extends Document {
   agenda: string;
   notes?: string;
   actionItems?: string[];
+  emailDispatchedRecipients?: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -114,9 +115,26 @@ const meetingSchema = new Schema<IMeeting>(
       type: String,
     },
     actionItems: [{ type: String }],
+    emailDispatchedRecipients: {
+      type: [String],
+      default: [],
+      select: false,
+    },
   },
   {
     timestamps: true,
+    toJSON: {
+      transform(_doc, ret: any) {
+        delete ret.emailDispatchedRecipients;
+        return ret;
+      },
+    },
+    toObject: {
+      transform(_doc, ret: any) {
+        delete ret.emailDispatchedRecipients;
+        return ret;
+      },
+    },
   }
 );
 

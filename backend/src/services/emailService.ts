@@ -2,11 +2,100 @@ import { Resend } from 'resend';
 import { env } from '../config/env';
 import { Logger } from '../utils/logger';
 
+export interface MeetingInvitationEmailParams {
+  to: string;
+  recipientName: string;
+  organizerName: string;
+  brandOrRoomName: string;
+  title: string;
+  meetingType: string;
+  scheduledStartTime: Date | string;
+  scheduledEndTime: Date | string;
+  meetingUrl?: string;
+  agenda: string;
+  dealRoomUrl?: string;
+  idempotencyKey?: string;
+}
+
+function escapeHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function sanitizeHttpsUrl(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeAppLinkUrl(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') return parsed.toString();
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatIstDateRange(
+  startInput: Date | string,
+  endInput: Date | string
+): { dateLabel: string; startTimeLabel: string; endTimeLabel: string } {
+  const start = new Date(startInput);
+  const end = new Date(endInput);
+  const dateFmt = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  const timeFmt = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return {
+    dateLabel: dateFmt.format(start),
+    startTimeLabel: `${timeFmt.format(start)} IST`,
+    endTimeLabel: `${timeFmt.format(end)} IST`,
+  };
+}
+
+function formatMeetingTypeLabel(meetingType: string): string {
+  return String(meetingType || 'negotiation')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 export interface EmailOptions {
   to: string;
   subject: string;
   html: string;
   text?: string;
+  idempotencyKey?: string;
 }
 
 export class EmailService {
@@ -48,13 +137,16 @@ export class EmailService {
         const timeoutMs = 10000;
         let timeoutId: NodeJS.Timeout;
 
-        const sendPromise = resend.emails.send({
-          from: fromAddress,
-          to: options.to,
-          subject: options.subject,
-          html: options.html,
-          text: options.text || options.html.replace(/<[^>]+>/g, ''),
-        });
+        const sendPromise = resend.emails.send(
+          {
+            from: fromAddress,
+            to: options.to,
+            subject: options.subject,
+            html: options.html,
+            text: options.text || options.html.replace(/<[^>]+>/g, ''),
+          },
+          options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : undefined
+        );
 
         const timeoutPromise = new Promise<never>((_, reject) => {
           timeoutId = setTimeout(() => {
@@ -280,6 +372,91 @@ export class EmailService {
             <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Due Date:</strong> ${dueDateFormatted}</p>
           </div>
         </div>
+      `,
+    });
+  }
+
+  public static async sendMeetingInvitationEmail(
+    params: MeetingInvitationEmailParams
+  ): Promise<boolean> {
+    const safeMeetingUrl = sanitizeHttpsUrl(params.meetingUrl);
+    const safeDealRoomUrl =
+      sanitizeAppLinkUrl(params.dealRoomUrl) ||
+      `${String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '')}/dashboard`;
+
+    const { dateLabel, startTimeLabel, endTimeLabel } = formatIstDateRange(
+      params.scheduledStartTime,
+      params.scheduledEndTime
+    );
+    const typeLabel = formatMeetingTypeLabel(params.meetingType);
+
+    const safeRecipient = escapeHtml(params.recipientName || 'Partner');
+    const safeOrganizer = escapeHtml(params.organizerName || 'FranchiseBridge Advisory');
+    const safeContext = escapeHtml(params.brandOrRoomName || 'FranchiseBridge Deal Room');
+    const safeTitle = escapeHtml(params.title);
+    const safeType = escapeHtml(typeLabel);
+    const safeAgenda = escapeHtml(params.agenda).replace(/\r?\n/g, '<br/>');
+
+    const textLines = [
+      `Hello ${params.recipientName || 'Partner'},`,
+      '',
+      `${params.organizerName || 'FranchiseBridge Advisory'} has scheduled a meeting for ${params.brandOrRoomName || 'FranchiseBridge Deal Room'}.`,
+      '',
+      `Title: ${params.title}`,
+      `Type: ${typeLabel}`,
+      `Date: ${dateLabel}`,
+      `Time: ${startTimeLabel} - ${endTimeLabel}`,
+      `Agenda: ${params.agenda}`,
+      '',
+      safeMeetingUrl
+        ? `Join Meeting: ${safeMeetingUrl}`
+        : 'Meeting join details will be shared separately.',
+      `View Deal Room: ${safeDealRoomUrl}`,
+    ];
+
+    const joinBlockHtml = safeMeetingUrl
+      ? `<a href="${escapeHtml(safeMeetingUrl)}" style="background-color: #3563FF; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block; margin-right: 10px;">Join Meeting</a>`
+      : `<p style="color: #475569; font-size: 13px; background-color: #F1F5F9; padding: 10px 14px; border-radius: 6px; margin: 0 0 16px 0;">Meeting join details will be shared separately.</p>`;
+
+    return this.sendEmail({
+      to: params.to,
+      subject: `FranchiseBridge Meeting Invitation: ${params.title} (${dateLabel})`,
+      text: textLines.join('\n'),
+      idempotencyKey: params.idempotencyKey,
+      html: `
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+        <body style="margin: 0; padding: 0; background-color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;">
+          <div style="max-width: 600px; margin: 32px auto; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden;">
+            <div style="background-color: #14243A; padding: 20px 28px;">
+              <span style="font-size: 20px; font-weight: 700; color: #FFFFFF;">Franchise<span style="color: #3563FF;">Bridge</span></span>
+              <span style="display: block; font-size: 11px; color: #94A3B8; text-transform: uppercase; letter-spacing: 0.8px; margin-top: 4px;">Deal Room Meeting Invitation</span>
+            </div>
+            <div style="padding: 28px;">
+              <p style="color: #334155; font-size: 14px; margin: 0 0 12px 0;">Hello <strong>${safeRecipient}</strong>,</p>
+              <p style="color: #475569; font-size: 14px; line-height: 22px; margin: 0 0 20px 0;">
+                <strong>${safeOrganizer}</strong> has scheduled a <strong>${safeType}</strong> session for <strong>${safeContext}</strong>.
+              </p>
+              <div style="background-color: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; padding: 16px 20px; margin-bottom: 20px;">
+                <div style="font-size: 16px; font-weight: 700; color: #0F172A; margin-bottom: 10px;">${safeTitle}</div>
+                <div style="font-size: 13px; color: #334155; line-height: 22px;">
+                  <div><strong>Date:</strong> ${escapeHtml(dateLabel)}</div>
+                  <div><strong>Time:</strong> ${escapeHtml(startTimeLabel)} – ${escapeHtml(endTimeLabel)}</div>
+                  <div><strong>Type:</strong> ${safeType}</div>
+                </div>
+                <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid #E2E8F0; font-size: 13px; color: #475569;">
+                  <strong>Agenda:</strong><br/>${safeAgenda}
+                </div>
+              </div>
+              <div style="margin: 22px 0;">
+                ${joinBlockHtml}
+                <a href="${escapeHtml(safeDealRoomUrl)}" style="background-color: #0F172A; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">View Deal Room</a>
+              </div>
+            </div>
+          </div>
+        </body>
+        </html>
       `,
     });
   }

@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { Meeting } from '../models/Meeting';
-import { Notification } from '../models/Notification';
+import { dispatchMeetingInvitations } from '../services/meetingNotificationService';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuditLog } from '../models/AuditLog';
 
@@ -17,18 +17,16 @@ export async function scheduleMeeting(req: Request, res: Response): Promise<any>
     status: 'scheduled',
   });
 
-  // Notify other participants
-  for (const pid of participants) {
-    if (pid.toString() !== userId.toString()) {
-      await Notification.create({
-        recipient: pid,
-        type: 'meeting_invite',
-        title: `Meeting Scheduled: ${meeting.title}`,
-        message: `A meeting has been scheduled for ${new Date(meeting.scheduledStartTime).toLocaleString()}.`,
-        actionUrl: `/dashboard/meetings`,
-      });
-    }
-  }
+  await meeting.populate('participants', 'fullName email role');
+
+  await dispatchMeetingInvitations({
+    meeting,
+    organizerId: userId.toString(),
+    organizerName: req.user!.fullName || 'FranchiseBridge Member',
+    brandOrRoomName: 'FranchiseBridge Consultation',
+    dedupPrefix: 'meeting_invite',
+    notificationType: 'meeting_invite',
+  });
 
   await AuditLog.create({
     actor: userId,
