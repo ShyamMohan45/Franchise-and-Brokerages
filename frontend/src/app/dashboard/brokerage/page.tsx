@@ -43,6 +43,15 @@ import { useAuth } from "@/providers/AuthProvider";
 import { api, API_V1_URL } from "@/lib/api";
 import { executeRazorpayCheckout, downloadAuthorizedPdf } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import {
+  formatMeetingIstDate,
+  formatMeetingIstTimeRange,
+  formatMeetingDuration,
+  getMeetingTypeLabel,
+  getMeetingStatusMeta,
+  isTerminalMeetingStatus,
+  sanitizeMeetingHttpsUrl,
+} from "@/lib/meetingLifecycle";
 import { StatusBadge } from "@/components/StatusBadge";
 import { DashboardTabs } from "@/components/ui/DashboardTabs";
 
@@ -754,9 +763,10 @@ export default function BrokerageDashboardPage() {
     }
   };
 
-  const handleCompleteMeeting = async (meetingId: string) => {
+  const handleCompleteMeeting = async (meetingId: string, expectedVersion?: number) => {
     try {
       const res = await api.patch<any>(`/crm/meetings/${meetingId}/status`, {
+        expectedVersion: expectedVersion || 1,
         status: "completed",
         notes: "Meeting completed successfully with parties aligned.",
       });
@@ -1454,50 +1464,62 @@ export default function BrokerageDashboardPage() {
                   No scheduled meetings currently on the calendar.
                 </div>
               ) : (
-                meetings.map((m) => (
-                  <div key={m._id} className="p-5 rounded-2xl border border-slate-200 bg-white shadow-sm space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-bold text-navy-900 line-clamp-1">{m.title}</span>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                          m.status === "completed"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : m.status === "cancelled"
-                            ? "bg-rose-100 text-rose-800"
-                            : "bg-blue-100 text-blue-800"
-                        }`}
-                      >
-                        {m.status}
-                      </span>
-                    </div>
-
-                    <p className="text-xs text-slate-500 line-clamp-2">{m.agenda}</p>
-
-                    <div className="text-[11px] text-slate-600 space-y-1 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                      <div className="flex items-center gap-1.5">
-                        <Calendar className="w-3.5 h-3.5 text-blue-600" />
-                        <span>{new Date(m.scheduledStartTime).toLocaleString()}</span>
-                      </div>
-                      {m.meetingUrl && (
-                        <div className="flex items-center gap-1.5 text-blue-600 truncate">
-                          <Video className="w-3.5 h-3.5" />
-                          <a href={m.meetingUrl} target="_blank" rel="noreferrer" className="underline">
-                            Join Video Link
-                          </a>
+                meetings.map((m) => {
+                  const statusMeta = getMeetingStatusMeta(m.status);
+                  const safeJoinUrl = !isTerminalMeetingStatus(m.status)
+                    ? sanitizeMeetingHttpsUrl(m.meetingUrl)
+                    : null;
+                  const canComplete = !isTerminalMeetingStatus(m.status);
+                  return (
+                    <div key={m._id} className="p-5 rounded-2xl border border-slate-200 bg-white shadow-sm space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-xs font-bold text-navy-900 line-clamp-1 block">{m.title}</span>
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            {getMeetingTypeLabel(m.meetingType)}
+                          </span>
                         </div>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${statusMeta.badgeClass}`}
+                        >
+                          {statusMeta.label}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-slate-500 line-clamp-2">{m.agenda}</p>
+
+                      <div className="text-[11px] text-slate-600 space-y-1 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+                        <div className="flex items-center gap-1.5">
+                          <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                          <span>
+                            {formatMeetingIstDate(m.scheduledStartTime)} •{" "}
+                            {formatMeetingIstTimeRange(m.scheduledStartTime, m.scheduledEndTime)}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Duration: {formatMeetingDuration(m.scheduledStartTime, m.scheduledEndTime)}
+                        </div>
+                        {safeJoinUrl && (
+                          <div className="flex items-center gap-1.5 text-blue-600 truncate">
+                            <Video className="w-3.5 h-3.5 shrink-0" />
+                            <a href={safeJoinUrl} target="_blank" rel="noopener noreferrer" className="underline">
+                              Join Meeting
+                            </a>
+                          </div>
+                        )}
+                      </div>
+
+                      {canComplete && (
+                        <button
+                          onClick={() => handleCompleteMeeting(m._id, m.meetingVersion)}
+                          className="w-full text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 py-1.5 rounded-lg border border-emerald-200 transition-colors"
+                        >
+                          Mark as Completed ✓
+                        </button>
                       )}
                     </div>
-
-                    {m.status === "scheduled" && (
-                      <button
-                        onClick={() => handleCompleteMeeting(m._id)}
-                        className="w-full text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 py-1.5 rounded-lg border border-emerald-200 transition-colors"
-                      >
-                        Mark as Completed ✓
-                      </button>
-                    )}
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

@@ -236,11 +236,13 @@ export class CrmService {
   public static async updateMeetingStatus(
     id: string,
     status: MeetingStatus,
-    notes?: string
+    notes?: string,
+    expectedVersion?: number
   ): Promise<CrmMeeting> {
     const response = await apiClient.patch<CrmMeeting>(`/crm/meetings/${id}/status`, {
       status,
       notes,
+      expectedVersion: expectedVersion || 1,
     });
     if (!response.data) {
       throw new Error(response.message || 'Failed to update meeting status');

@@ -39,6 +39,15 @@ import { executeRazorpayCheckout } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
 import { DashboardTabs } from "@/components/ui/DashboardTabs";
+import {
+  formatMeetingIstDate,
+  formatMeetingIstTimeRange,
+  formatMeetingDuration,
+  getMeetingTypeLabel,
+  getMeetingStatusMeta,
+  isTerminalMeetingStatus,
+  sanitizeMeetingHttpsUrl,
+} from "@/lib/meetingLifecycle";
 
 export default function InvestorDashboardPage() {
   const { user, isLoading } = useAuth();
@@ -1728,28 +1737,50 @@ export default function InvestorDashboardPage() {
                 No meetings scheduled at this time.
               </div>
             ) : (
-              meetings.map((m) => (
-                <div key={m._id} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-3 shadow-sm">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-base font-bold text-navy-900">{m.title}</h4>
-                    <StatusBadge status={m.status} />
+              meetings.map((m) => {
+                const statusMeta = getMeetingStatusMeta(m.status);
+                const safeJoinUrl = !isTerminalMeetingStatus(m.status)
+                  ? sanitizeMeetingHttpsUrl(m.meetingUrl)
+                  : null;
+                return (
+                  <div key={m._id} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-3 shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="text-base font-bold text-navy-900">{m.title}</h4>
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                          {getMeetingTypeLabel(m.meetingType)}
+                        </span>
+                      </div>
+                      <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${statusMeta.badgeClass}`}>
+                        {statusMeta.label}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span>📅 {formatMeetingIstDate(m.scheduledStartTime)}</span>
+                      <span>🕒 {formatMeetingIstTimeRange(m.scheduledStartTime, m.scheduledEndTime)}</span>
+                      <span>⏱ {formatMeetingDuration(m.scheduledStartTime, m.scheduledEndTime)}</span>
+                    </div>
+                    <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                      Agenda: {m.agenda}
+                    </p>
+                    {m.status === "cancelled" && m.cancellationReason && (
+                      <p className="text-xs text-rose-700 bg-rose-50 p-2.5 rounded-xl border border-rose-200">
+                        Cancellation Reason: {m.cancellationReason}
+                      </p>
+                    )}
+                    {safeJoinUrl && (
+                      <a
+                        href={safeJoinUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-block bg-blue-600 text-white text-xs font-semibold px-4 py-2 rounded-lg"
+                      >
+                        Join Meeting
+                      </a>
+                    )}
                   </div>
-                  <div className="text-xs text-slate-600">📅 {new Date(m.scheduledStartTime).toLocaleString()}</div>
-                  <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-100">
-                    Agenda: {m.agenda}
-                  </p>
-                  {m.meetingUrl && (
-                    <a
-                      href={m.meetingUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-block bg-blue-600 text-white text-xs font-semibold px-4 py-2 rounded-lg"
-                    >
-                      Join Meeting
-                    </a>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

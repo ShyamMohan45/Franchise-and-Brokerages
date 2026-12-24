@@ -10,6 +10,7 @@ import {
   DealDocumentStatus,
   DueDiligenceItemStatus,
   DealDocumentCategory,
+  DealRoomMeeting,
 } from '../types/dealRoom';
 
 export interface UploadDocumentParams {
@@ -288,8 +289,8 @@ export class DealRoomService {
   /**
    * 14. Fetch deal room negotiation & diligence meetings
    */
-  public static async getMeetings(id: string): Promise<any[]> {
-    const response = await apiClient.get<any[]>(`/deal-rooms/${id}/meetings`);
+  public static async getMeetings(id: string): Promise<DealRoomMeeting[]> {
+    const response = await apiClient.get<DealRoomMeeting[]>(`/deal-rooms/${id}/meetings`);
     return response.data || [];
   }
 
@@ -307,10 +308,102 @@ export class DealRoomService {
       locationDetails?: string;
       agenda: string;
     }
-  ): Promise<any> {
-    const response = await apiClient.post<any>(`/deal-rooms/${id}/meetings`, params);
+  ): Promise<DealRoomMeeting> {
+    const response = await apiClient.post<DealRoomMeeting>(`/deal-rooms/${id}/meetings`, params);
     if (!response.data) {
       throw new Error(response.message || 'Failed to schedule meeting');
+    }
+    return response.data;
+  }
+
+  /**
+   * 16. Edit meeting details (requires expectedVersion)
+   */
+  public static async updateMeeting(
+    id: string,
+    meetingId: string,
+    params: {
+      expectedVersion: number;
+      title?: string;
+      agenda?: string;
+      meetingUrl?: string;
+      locationDetails?: string;
+    }
+  ): Promise<DealRoomMeeting> {
+    const response = await apiClient.patch<DealRoomMeeting>(
+      `/deal-rooms/${id}/meetings/${meetingId}`,
+      params
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to update meeting details');
+    }
+    return response.data;
+  }
+
+  /**
+   * 17. Reschedule meeting (requires expectedVersion + reason)
+   */
+  public static async rescheduleMeeting(
+    id: string,
+    meetingId: string,
+    params: {
+      expectedVersion: number;
+      scheduledStartTime: string;
+      scheduledEndTime: string;
+      meetingUrl?: string;
+      reason: string;
+    }
+  ): Promise<DealRoomMeeting> {
+    const response = await apiClient.post<DealRoomMeeting>(
+      `/deal-rooms/${id}/meetings/${meetingId}/reschedule`,
+      params
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to reschedule meeting');
+    }
+    return response.data;
+  }
+
+  /**
+   * 18. Cancel meeting (requires expectedVersion + reason)
+   */
+  public static async cancelMeeting(
+    id: string,
+    meetingId: string,
+    params: {
+      expectedVersion: number;
+      reason: string;
+    }
+  ): Promise<DealRoomMeeting> {
+    const response = await apiClient.post<DealRoomMeeting>(
+      `/deal-rooms/${id}/meetings/${meetingId}/cancel`,
+      params
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to cancel meeting');
+    }
+    return response.data;
+  }
+
+  /**
+   * 19. Update meeting status (completed / no_show, requires expectedVersion)
+   */
+  public static async updateMeetingStatus(
+    id: string,
+    meetingId: string,
+    params: {
+      expectedVersion: number;
+      status: 'completed' | 'no_show';
+      notes?: string;
+      actionItems?: string[];
+    }
+  ): Promise<DealRoomMeeting> {
+    const response = await apiClient.patch<DealRoomMeeting>(
+      `/deal-rooms/${id}/meetings/${meetingId}/status`,
+      params
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to update meeting status');
     }
     return response.data;
   }

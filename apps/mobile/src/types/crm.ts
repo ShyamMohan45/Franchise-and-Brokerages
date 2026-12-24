@@ -166,7 +166,7 @@ export interface CrmTask {
   updatedAt: string;
 }
 
-export type MeetingStatus = 'requested' | 'scheduled' | 'completed' | 'cancelled' | 'rescheduled';
+export type MeetingStatus = 'requested' | 'scheduled' | 'completed' | 'cancelled' | 'rescheduled' | 'no_show';
 export type MeetingType =
   | 'franchise_intro'
   | 'fdd_review'
@@ -213,6 +213,11 @@ export interface CrmMeeting {
   agenda: string;
   notes?: string;
   actionItems?: string[];
+  meetingVersion?: number;
+  cancellationReason?: string;
+  cancelledAt?: string;
+  completedAt?: string;
+  noShowAt?: string;
   createdAt: string;
   updatedAt: string;
 }

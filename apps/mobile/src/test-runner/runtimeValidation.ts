@@ -6,6 +6,16 @@
 
 import { UserRole } from '../types/auth';
 import { CommissionAgreement } from '../types/commission';
+import {
+  formatMeetingIstDate,
+  formatMeetingIstTimeRange,
+  formatMeetingDuration,
+  toIstDateTimeInput,
+  fromIstDateTimeInput,
+  sanitizeMeetingHttpsUrl,
+  getMeetingActionPermissions,
+  buildMeetingHistoryTimeline,
+} from '../utils/meetingLifecycle';
 
 interface TestResult {
   suite: string;
@@ -435,6 +445,86 @@ assert(
   'Logout purges both user and token in-memory and triggers unauthenticated state',
   inMemoryToken === null && inMemoryUser === null,
   'Logout resets session to unauthenticated state immediately'
+);
+
+// -------------------------------------------------------------
+// 9. PHASE C.4B.5B MEETING LIFECYCLE MOBILE VALIDATION
+// -------------------------------------------------------------
+const mobileSampleIso = '2026-12-26T09:30:00.000Z';
+const mobileEndIso = '2026-12-26T10:15:00.000Z';
+assert(
+  'Meetings - IST Formatting & Roundtrip',
+  'Formats IST date/time/duration and roundtrips IST input',
+  formatMeetingIstDate(mobileSampleIso) === '26 Dec 2026' &&
+    formatMeetingIstTimeRange(mobileSampleIso, mobileEndIso) === '03:00 PM – 03:45 PM IST' &&
+    formatMeetingDuration(mobileSampleIso, mobileEndIso) === '45 minutes' &&
+    fromIstDateTimeInput(toIstDateTimeInput(mobileSampleIso)) === mobileSampleIso,
+  'IST conversion and duration formatting verified for mobile'
+);
+
+assert(
+  'Meetings - HTTPS URL Sanitization',
+  'Accepts HTTPS URLs and rejects http/javascript/invalid URLs',
+  sanitizeMeetingHttpsUrl('https://meet.google.com/xyz') === 'https://meet.google.com/xyz' &&
+    sanitizeMeetingHttpsUrl('http://meet.google.com/xyz') === null &&
+    sanitizeMeetingHttpsUrl('javascript:alert(1)') === null,
+  'Unsafe meeting links rejected'
+);
+
+const mobilePerms = getMeetingActionPermissions(
+  {
+    _id: 'm1',
+    title: 'FDD Session',
+    meetingType: 'fdd_review',
+    scheduledStartTime: mobileSampleIso,
+    scheduledEndTime: mobileEndIso,
+    agenda: 'Review FDD',
+    status: 'scheduled',
+    organizer: { _id: 'inv-1', fullName: 'Investor', role: 'investor' },
+    rescheduleHistory: [
+      {
+        version: 2,
+        newStartTime: mobileSampleIso,
+        newEndTime: mobileEndIso,
+        newMeetingUrl: 'https://meet.google.com/private-url',
+        reason: 'Updated time',
+        changedAt: '2026-12-25T10:00:00.000Z',
+      },
+    ],
+  },
+  { userId: 'inv-1', userRole: 'investor' },
+  new Date('2026-12-26T08:00:00.000Z')
+);
+const mobileHistoryForInvestor = buildMeetingHistoryTimeline(
+  {
+    _id: 'm1',
+    title: 'FDD Session',
+    meetingType: 'fdd_review',
+    scheduledStartTime: mobileSampleIso,
+    scheduledEndTime: mobileEndIso,
+    agenda: 'Review FDD',
+    status: 'rescheduled',
+    rescheduleHistory: [
+      {
+        version: 2,
+        newStartTime: mobileSampleIso,
+        newEndTime: mobileEndIso,
+        newMeetingUrl: 'https://meet.google.com/private-url',
+        reason: 'Updated time',
+        changedAt: '2026-12-25T10:00:00.000Z',
+      },
+    ],
+  },
+  false
+);
+assert(
+  'Meetings - RBAC & History Privacy',
+  'Investor organizer can manage own meeting but cannot complete/no-show or view staff URLs in history',
+  mobilePerms.canEditDetails === true &&
+    mobilePerms.canMarkCompleted === false &&
+    mobilePerms.canViewInternalNotes === false &&
+    mobileHistoryForInvestor[0].newMeetingUrl === null,
+  'Mobile meeting permissions and privacy verified'
 );
 
 // -------------------------------------------------------------

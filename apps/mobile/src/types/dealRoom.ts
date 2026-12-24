@@ -293,3 +293,42 @@ export interface DealRoom {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface DealRoomMeeting {
+  _id: string;
+  title: string;
+  meetingType: string;
+  scheduledStartTime: string;
+  scheduledEndTime: string;
+  meetingUrl?: string;
+  locationDetails?: string;
+  agenda: string;
+  status: 'requested' | 'scheduled' | 'rescheduled' | 'completed' | 'cancelled' | 'no_show' | string;
+  meetingVersion?: number;
+  rescheduleHistory?: Array<{
+    version: number;
+    previousStartTime?: string;
+    previousEndTime?: string;
+    newStartTime: string;
+    newEndTime: string;
+    previousMeetingUrl?: string;
+    newMeetingUrl?: string;
+    reason: string;
+    changedBy?: { _id?: string; fullName?: string; role?: string } | string;
+    changedByRole?: string;
+    changedAt: string;
+  }>;
+  cancellationReason?: string;
+  cancelledBy?: { _id?: string; fullName?: string; role?: string } | string;
+  cancelledAt?: string;
+  completedAt?: string;
+  completedBy?: { _id?: string; fullName?: string; role?: string } | string;
+  noShowAt?: string;
+  noShowBy?: { _id?: string; fullName?: string; role?: string } | string;
+  notes?: string;
+  actionItems?: string[];
+  organizer?: { _id?: string; fullName?: string; role?: string } | string;
+  participants?: Array<{ _id?: string; fullName?: string; role?: string } | string>;
+  createdAt?: string;
+  updatedAt?: string;
+}

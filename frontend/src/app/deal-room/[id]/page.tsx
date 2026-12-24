@@ -3,6 +3,13 @@
 import React, { useState, useEffect, use } from 'react';
 import Link from 'next/link';
 import { api, ApiRequestError } from '@/lib/api';
+import { useAuth } from '@/providers/AuthProvider';
+import DealRoomMeetingsSection from '@/components/meetings/DealRoomMeetingsSection';
+import {
+  DealMeeting,
+  fromIstDateTimeLocalInput,
+  sanitizeMeetingHttpsUrl,
+} from '@/lib/meetingLifecycle';
 import {
   Briefcase,
   FileText,
@@ -29,20 +36,6 @@ import {
   Calendar,
   Video,
 } from 'lucide-react';
-
-interface DealMeeting {
-  _id: string;
-  title: string;
-  meetingType: string;
-  scheduledStartTime: string;
-  scheduledEndTime: string;
-  meetingUrl?: string;
-  locationDetails?: string;
-  agenda: string;
-  status: string;
-  organizer?: { fullName: string; role: string };
-  participants?: Array<{ fullName: string; role: string }>;
-}
 
 interface DealDoc {
   _id: string;
@@ -146,6 +139,7 @@ interface DealRoomDetail {
 export default function DealRoomDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
   const roomId = resolvedParams.id;
+  const { user } = useAuth();
 
   const [room, setRoom] = useState<DealRoomDetail | null>(null);
   const [documents, setDocuments] = useState<DealDoc[]>([]);
@@ -346,8 +340,24 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
 
   const handleScheduleMeeting = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (schedulingMeeting) return;
     if (!meetingTitle.trim() || !meetingStartTime || !meetingEndTime || !meetingAgenda.trim()) {
       setMeetingError('Please complete all required meeting fields.');
+      return;
+    }
+    const startIso = fromIstDateTimeLocalInput(meetingStartTime);
+    const endIso = fromIstDateTimeLocalInput(meetingEndTime);
+    const trimmedUrl = meetingUrl.trim();
+    if (!startIso || !endIso) {
+      setMeetingError('Please provide valid IST start and end times.');
+      return;
+    }
+    if (new Date(endIso).getTime() <= new Date(startIso).getTime()) {
+      setMeetingError('End time must be after start time.');
+      return;
+    }
+    if (trimmedUrl && !sanitizeMeetingHttpsUrl(trimmedUrl)) {
+      setMeetingError('Meeting link must be a valid https:// URL or left blank.');
       return;
     }
     setSchedulingMeeting(true);
@@ -357,9 +367,9 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
       const data = await api.post(`/deal-rooms/${roomId}/meetings`, {
         title: meetingTitle.trim(),
         meetingType,
-        scheduledStartTime: new Date(meetingStartTime).toISOString(),
-        scheduledEndTime: new Date(meetingEndTime).toISOString(),
-        meetingUrl: meetingUrl.trim(),
+        scheduledStartTime: startIso,
+        scheduledEndTime: endIso,
+        meetingUrl: trimmedUrl,
         agenda: meetingAgenda.trim(),
       });
       if (data.success && data.data) {
@@ -1072,84 +1082,16 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
 
         {/* TAB 4: Negotiation Meetings */}
         {activeTab === 'meetings' && (
-          <div className="surface-card p-6 space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-[#E7ECF2]">
-              <div>
-                <h3 className="text-sm font-bold text-[#14243A] flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-[#315EFB]" />
-                  Scheduled Negotiation & Diligence Meetings
-                </h3>
-                <p className="text-xs text-[#64748B]">
-                  Coordinate territory boundaries, unit economics reviews, and agreement terms directly between parties.
-                </p>
-              </div>
-              <button
-                onClick={() => setShowMeetingModal(true)}
-                className="btn-primary py-2 px-4 text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Schedule Meeting
-              </button>
-            </div>
-
-            {meetings.length === 0 ? (
-              <div className="p-12 text-center text-xs text-[#64748B] bg-[#F8FAFC] rounded-xl border border-[#E7ECF2] space-y-2">
-                <Calendar className="w-8 h-8 text-[#64748B] mx-auto opacity-50" />
-                <p className="font-semibold text-[#14243A]">No meetings scheduled yet</p>
-                <p>Schedule a discussion with the franchisor and assigned broker to negotiate expansion terms.</p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {meetings.map((meet) => (
-                  <div
-                    key={meet._id}
-                    className="p-4 rounded-xl bg-white border border-[#E7ECF2] hover:border-[#315EFB] transition-all space-y-2.5 text-xs"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] uppercase font-bold text-[#315EFB] bg-blue-50 px-2 py-0.5 rounded">
-                            {meet.meetingType.replace('_', ' ')}
-                          </span>
-                          <strong className="text-sm text-[#14243A]">{meet.title}</strong>
-                        </div>
-                        <p className="text-[#64748B]">{meet.agenda}</p>
-                      </div>
-                      <span className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase bg-emerald-50 text-emerald-700 border border-emerald-200 self-start sm:self-center">
-                        {meet.status}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#64748B] pt-2 border-t border-slate-100">
-                      <span className="flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5 text-slate-400" />
-                        {new Date(meet.scheduledStartTime).toLocaleString([], {
-                          dateStyle: 'medium',
-                          timeStyle: 'short',
-                        })}
-                      </span>
-                      {meet.organizer && (
-                        <span>
-                          Organizer: <strong className="text-[#14243A]">{meet.organizer.fullName}</strong>
-                        </span>
-                      )}
-                      {meet.meetingUrl && (
-                        <a
-                          href={meet.meetingUrl.startsWith('http') ? meet.meetingUrl : `https://${meet.meetingUrl}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[#315EFB] font-semibold hover:underline flex items-center gap-1"
-                        >
-                          <Video className="w-3.5 h-3.5" />
-                          Join Video Call
-                        </a>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <DealRoomMeetingsSection
+            roomId={roomId}
+            meetings={meetings}
+            viewer={{
+              userId: user?.id || (user as { _id?: string } | null)?._id || null,
+              userRole: room?.userRoleInRoom || user?.role || null,
+            }}
+            onMeetingsUpdated={fetchRoomData}
+            onOpenScheduleModal={() => setShowMeetingModal(true)}
+          />
         )}
 
         {/* TAB 5: E-Sign Agreement */}
@@ -1524,7 +1466,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[#64748B] font-semibold mb-1">Start Time</label>
+                    <label className="block text-[#64748B] font-semibold mb-1">Start Time (IST)</label>
                     <input
                       type="datetime-local"
                       value={meetingStartTime}
@@ -1534,7 +1476,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                     />
                   </div>
                   <div>
-                    <label className="block text-[#64748B] font-semibold mb-1">End Time</label>
+                    <label className="block text-[#64748B] font-semibold mb-1">End Time (IST)</label>
                     <input
                       type="datetime-local"
                       value={meetingEndTime}

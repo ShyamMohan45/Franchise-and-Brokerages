@@ -362,6 +362,33 @@ export default function DealRoomDetailScreen() {
                 </View>
               </Card>
             </Pressable>
+
+            {/* 5. Negotiation Meetings */}
+            <Pressable
+              style={styles.moduleCardWrapper}
+              onPress={() =>
+                router.push({
+                  pathname: '/(deal-room)/[id]/meetings',
+                  params: { id: room._id },
+                } as any)
+              }
+            >
+              <Card style={styles.moduleCard} padding="md">
+                <View style={[styles.moduleIconBox, { backgroundColor: 'rgba(49, 94, 251, 0.1)' }]}>
+                  <Ionicons name="calendar-outline" size={24} color={colors.primary.DEFAULT} />
+                </View>
+                <Text style={styles.moduleTitle}>Meetings</Text>
+                <Text style={styles.moduleSubtitle}>
+                  Negotiation schedule, IST timings &amp; lifecycle history
+                </Text>
+                <View style={styles.moduleFooter}>
+                  <Text style={styles.moduleBadge}>
+                    {room.recentMeetings?.length ? `${room.recentMeetings.length} Session(s)` : 'Schedule & Track'}
+                  </Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.text.muted} />
+                </View>
+              </Card>
+            </Pressable>
           </View>
 
           {/* Deal Milestones */}
