@@ -29,6 +29,29 @@ export interface IRescheduleHistoryEntry {
   changedAt: Date;
 }
 
+export type ReminderType = '24h' | '1h';
+export type ReminderChannel = 'email' | 'in_app';
+export type ReminderDeliveryStatus = 'claimed' | 'sent' | 'failed' | 'exhausted';
+export type ReminderFailureClass = 'transient' | 'permanent' | 'timeout';
+
+export interface IMeetingReminderDelivery {
+  reminderType: ReminderType;
+  scheduleRevision: number;
+  scheduledStartTime: Date;
+  recipient: Types.ObjectId;
+  channel: ReminderChannel;
+  claimKey: string;
+  status: ReminderDeliveryStatus;
+  leaseToken: string;
+  leaseExpiresAt: Date;
+  attempts: number;
+  nextRetryAt?: Date;
+  sentAt?: Date;
+  lastAttemptAt?: Date;
+  failureClass?: ReminderFailureClass;
+  lastError?: string;
+}
+
 export interface IMeeting extends Document {
   title: string;
   meetingType: MeetingType;
@@ -43,6 +66,8 @@ export interface IMeeting extends Document {
   scheduledEndTime: Date;
   status: MeetingStatus;
   meetingVersion: number;
+  scheduleRevision: number;
+  scheduleUpdatedAt?: Date;
   rescheduleHistory: IRescheduleHistoryEntry[];
   cancellationReason?: string;
   cancelledBy?: Types.ObjectId;
@@ -57,6 +82,7 @@ export interface IMeeting extends Document {
   notes?: string;
   actionItems?: string[];
   emailDispatchedRecipients?: string[];
+  reminderDeliveries?: IMeetingReminderDelivery[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -134,6 +160,13 @@ const meetingSchema = new Schema<IMeeting>(
       type: Number,
       default: 1,
     },
+    scheduleRevision: {
+      type: Number,
+      default: 1,
+    },
+    scheduleUpdatedAt: {
+      type: Date,
+    },
     rescheduleHistory: [
       {
         version: { type: Number, required: true },
@@ -175,18 +208,47 @@ const meetingSchema = new Schema<IMeeting>(
       default: [],
       select: false,
     },
+    reminderDeliveries: {
+      type: [
+        {
+          reminderType: { type: String, enum: ['24h', '1h'], required: true },
+          scheduleRevision: { type: Number, required: true },
+          scheduledStartTime: { type: Date, required: true },
+          recipient: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+          channel: { type: String, enum: ['email', 'in_app'], required: true },
+          claimKey: { type: String, required: true },
+          status: {
+            type: String,
+            enum: ['claimed', 'sent', 'failed', 'exhausted'],
+            required: true,
+          },
+          leaseToken: { type: String, required: true },
+          leaseExpiresAt: { type: Date, required: true },
+          attempts: { type: Number, default: 1 },
+          nextRetryAt: { type: Date },
+          sentAt: { type: Date },
+          lastAttemptAt: { type: Date },
+          failureClass: { type: String, enum: ['transient', 'permanent', 'timeout'] },
+          lastError: { type: String },
+        },
+      ],
+      default: [],
+      select: false,
+    },
   },
   {
     timestamps: true,
     toJSON: {
       transform(_doc, ret: any) {
         delete ret.emailDispatchedRecipients;
+        delete ret.reminderDeliveries;
         return ret;
       },
     },
     toObject: {
       transform(_doc, ret: any) {
         delete ret.emailDispatchedRecipients;
+        delete ret.reminderDeliveries;
         return ret;
       },
     },

@@ -35,6 +35,7 @@ export function sanitizeMeetingForViewer(rawMeeting: any, viewerRole: string): a
     typeof rawMeeting.toObject === 'function' ? rawMeeting.toObject() : { ...rawMeeting };
 
   delete obj.emailDispatchedRecipients;
+  delete obj.reminderDeliveries;
 
   const isStaff =
     viewerRole === 'broker' || viewerRole === 'admin' || viewerRole === 'super_admin';

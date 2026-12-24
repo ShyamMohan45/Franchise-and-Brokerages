@@ -2413,10 +2413,15 @@ export const rescheduleDealRoomMeeting = async (req: Request, res: Response): Pr
     const prevEnd = existing.scheduledEndTime;
     const trimmedReason = String(reason).trim();
 
+    const nextScheduleRevision =
+      (existing.scheduleRevision || (Array.isArray(existing.rescheduleHistory) ? existing.rescheduleHistory.length : 0) + 1) + 1;
+
     const $set: Record<string, any> = {
       status: 'rescheduled',
       scheduledStartTime: validated.start,
       scheduledEndTime: validated.end,
+      scheduleRevision: nextScheduleRevision,
+      scheduleUpdatedAt: new Date(),
     };
     if (validated.sanitizedUrl !== undefined) {
       $set.meetingUrl = validated.sanitizedUrl;

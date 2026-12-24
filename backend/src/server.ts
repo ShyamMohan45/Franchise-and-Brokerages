@@ -1,6 +1,7 @@
 import { app } from './app';
 import { env } from './config/env';
 import { connectDB } from './config/db';
+import { runMeetingReminderSweep } from './services/meetingReminderService';
 
 async function startServer() {
   try {
@@ -29,8 +30,22 @@ async function startServer() {
 
     void connectWithRetry();
 
+    let reminderTimer: NodeJS.Timeout | null = null;
+    if (env.MEETING_REMINDERS_ENABLED && env.ENABLE_REMINDER_POLL) {
+      reminderTimer = setInterval(() => {
+        void runMeetingReminderSweep({ now: new Date() }).catch((err) => {
+          console.error('[MeetingReminderPoll] Sweep error:', err?.message || err);
+        });
+      }, env.REMINDER_POLL_INTERVAL_MS);
+      reminderTimer.unref();
+    }
+
     const shutdown = async (signal: string) => {
       console.log(`\n[Server] Received ${signal}. Shutting down gracefully...`);
+      if (reminderTimer) {
+        clearInterval(reminderTimer);
+        reminderTimer = null;
+      }
       server.close(() => {
         console.log('[Server] HTTP server closed.');
         process.exit(0);

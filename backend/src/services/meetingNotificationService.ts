@@ -1,8 +1,12 @@
 import { Meeting } from '../models/Meeting';
 import { User } from '../models/User';
+import { DealRoom } from '../models/DealRoom';
+import { BrokerageDeal } from '../models/BrokerageDeal';
+import { NotificationPreference } from '../models/NotificationPreference';
 import { EmailService } from './emailService';
 import { NotificationService } from './notificationService';
 import { NotificationType } from '../models/Notification';
+import { checkDealRoomMembership } from './meetingLifecycleService';
 import { env } from '../config/env';
 import { Logger } from '../utils/logger';
 
@@ -11,6 +15,106 @@ export interface MeetingParticipantInfo {
   email?: string;
   fullName?: string;
   role?: string;
+  status?: string;
+  allowEmail?: boolean;
+  allowInApp?: boolean;
+}
+
+export async function resolveAuthorizedMeetingRecipients(params: {
+  meeting: any;
+  excludeActorId?: string;
+  respectReminderPreferences?: boolean;
+}): Promise<{ recipients: MeetingParticipantInfo[]; skippedCount: number }> {
+  const { meeting, excludeActorId, respectReminderPreferences = false } = params;
+  const rawParticipants: any[] = Array.isArray(meeting.participants) ? meeting.participants : [];
+  const candidateIds = Array.from(
+    new Set(
+      rawParticipants
+        .map((p) => (p && typeof p === 'object' ? p._id || p.id : p))
+        .filter(Boolean)
+        .map((id) => id.toString())
+    )
+  );
+
+  if (candidateIds.length === 0) {
+    return { recipients: [], skippedCount: 0 };
+  }
+
+  const users = await User.find({ _id: { $in: candidateIds } })
+    .select('_id email fullName role status')
+    .lean();
+
+  const [room, deal] = await Promise.all([
+    meeting.dealRoom ? DealRoom.findById(meeting.dealRoom).lean() : Promise.resolve(null),
+    !meeting.dealRoom && meeting.relatedDeal
+      ? BrokerageDeal.findById(meeting.relatedDeal).select('assignedBroker investor businessOwner').lean()
+      : Promise.resolve(null),
+  ]);
+
+  const prefs = respectReminderPreferences
+    ? await NotificationPreference.find({ user: { $in: candidateIds } }).lean()
+    : [];
+  const prefByUserId = new Map<string, any>();
+  for (const pref of prefs) {
+    prefByUserId.set(pref.user.toString(), pref);
+  }
+
+  const seenUserIds = new Set<string>();
+  const seenEmails = new Set<string>();
+  const recipients: MeetingParticipantInfo[] = [];
+  let skippedCount = 0;
+
+  for (const u of users as any[]) {
+    const pid = u._id?.toString();
+    if (!pid || (excludeActorId && pid === excludeActorId) || seenUserIds.has(pid)) {
+      continue;
+    }
+    seenUserIds.add(pid);
+
+    if (u.status && u.status !== 'active') {
+      skippedCount++;
+      continue;
+    }
+
+    // Re-validate live Deal Room membership / current assigned broker
+    if (room) {
+      if (!checkDealRoomMembership(u, room)) {
+        skippedCount++;
+        continue;
+      }
+    } else if (deal && u.role === 'broker') {
+      const assignedBrokerId = (deal as any).assignedBroker?.toString();
+      if (assignedBrokerId && assignedBrokerId !== pid) {
+        skippedCount++;
+        continue;
+      }
+    }
+
+    const pref = prefByUserId.get(pid);
+    if (respectReminderPreferences && pref && pref.meetingReminders === false) {
+      skippedCount++;
+      continue;
+    }
+
+    const normalizedEmail = typeof u.email === 'string' ? u.email.trim().toLowerCase() : '';
+    if (!normalizedEmail || seenEmails.has(normalizedEmail)) {
+      skippedCount++;
+      continue;
+    }
+    seenEmails.add(normalizedEmail);
+
+    recipients.push({
+      _id: u._id,
+      email: normalizedEmail,
+      fullName: u.fullName,
+      role: u.role,
+      status: u.status,
+      allowEmail: respectReminderPreferences ? (pref ? pref.emailNotifications !== false : true) : true,
+      allowInApp: respectReminderPreferences ? (pref ? pref.inAppNotifications !== false : true) : true,
+    });
+  }
+
+  return { recipients, skippedCount };
 }
 
 export type MeetingLifecycleEventType = 'invite' | 'updated' | 'rescheduled' | 'cancelled';
@@ -70,57 +174,13 @@ export async function dispatchMeetingLifecycleNotifications(
   const clientBase = String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '');
   const dealRoomUrl = dealRoomId ? `${clientBase}/deal-room/${dealRoomId}` : `${clientBase}/dashboard`;
 
-  const rawParticipants: any[] = Array.isArray(meeting.participants) ? meeting.participants : [];
-  const populatedList: MeetingParticipantInfo[] = [];
-  const missingIds: string[] = [];
-
-  for (const p of rawParticipants) {
-    if (p && typeof p === 'object' && p._id && p.email) {
-      populatedList.push(p);
-    } else if (p) {
-      missingIds.push((p._id || p).toString());
-    }
-  }
-
-  if (missingIds.length > 0) {
-    const fetched = await User.find({ _id: { $in: missingIds } })
-      .select('_id email fullName role')
-      .lean();
-    for (const u of fetched) {
-      populatedList.push(u as any);
-    }
-  }
-
-  // Exclude acting user and deduplicate by userId and normalized email
-  const seenUserIds = new Set<string>();
-  const seenEmails = new Set<string>();
-  const eligibleRecipients: MeetingParticipantInfo[] = [];
-  let skippedCount = 0;
-
-  for (const p of populatedList) {
-    const pid = p._id?.toString();
-    if (!pid || pid === actorId || seenUserIds.has(pid)) {
-      continue;
-    }
-    seenUserIds.add(pid);
-
-    const normalizedEmail = typeof p.email === 'string' ? p.email.trim().toLowerCase() : '';
-    if (!normalizedEmail) {
-      skippedCount++;
-      continue;
-    }
-    if (seenEmails.has(normalizedEmail)) {
-      skippedCount++;
-      continue;
-    }
-    seenEmails.add(normalizedEmail);
-    eligibleRecipients.push({
-      _id: p._id,
-      email: normalizedEmail,
-      fullName: p.fullName,
-      role: p.role,
+  const { recipients: eligibleRecipients, skippedCount: initialSkipped } =
+    await resolveAuthorizedMeetingRecipients({
+      meeting,
+      excludeActorId: actorId,
+      respectReminderPreferences: false,
     });
-  }
+  let skippedCount = initialSkipped;
 
   const startIstLabel = new Date(meeting.scheduledStartTime).toLocaleString('en-IN', {
     timeZone: 'Asia/Kolkata',

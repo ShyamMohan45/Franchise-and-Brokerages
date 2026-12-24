@@ -11,6 +11,7 @@
     "seed": "tsx src/utils/seed.ts",
     "provision-admin": "tsx src/scripts/provisionAdmin.ts",
     "ensure-indexes:staging": "tsx src/scripts/ensureStagingIndexes.ts",
+    "run-meeting-reminders": "tsx src/scripts/runMeetingReminders.ts",
     "test": "vitest run"
   },
   "dependencies": {

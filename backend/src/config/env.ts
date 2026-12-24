@@ -57,6 +57,16 @@ const envSchema = z
 
     // Monitoring & Logging
     LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+
+    // Phase C.4B.5C Automated Meeting Reminders (disabled by default)
+    MEETING_REMINDERS_ENABLED: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
+    ENABLE_REMINDER_POLL: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
+    REMINDER_POLL_INTERVAL_MS: z.coerce.number().min(10000).default(60000),
+    INTERNAL_CRON_SECRET: z.string().optional(),
   })
   .superRefine((data, ctx) => {
     if (data.STORAGE_DRIVER === 's3' && !data.AWS_S3_BUCKET) {

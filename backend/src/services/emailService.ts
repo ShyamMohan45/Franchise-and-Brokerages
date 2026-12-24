@@ -121,7 +121,11 @@ export class EmailService {
     return true;
   }
 
-  public static async sendEmail(options: EmailOptions): Promise<boolean> {
+  public static async sendEmailDetailed(options: EmailOptions): Promise<{
+    accepted: boolean;
+    failureClass?: 'transient' | 'permanent' | 'timeout';
+    errorMessage?: string;
+  }> {
     const rawFrom = env.FROM_EMAIL || 'onboarding@resend.dev';
     const fromAddress = rawFrom.includes('<') ? rawFrom : `FranchiseBridge <${rawFrom}>`;
 
@@ -130,10 +134,9 @@ export class EmailService {
         const resend = this.getResendClient();
         if (!resend) {
           Logger.error('[EmailService] Resend client initialization failed.');
-          return false;
+          return { accepted: false, failureClass: 'transient', errorMessage: 'Resend client initialization failed' };
         }
 
-        // 10-second timeout to prevent leaving requests hanging
         const timeoutMs = 10000;
         let timeoutId: NodeJS.Timeout;
 
@@ -159,41 +162,72 @@ export class EmailService {
           clearTimeout(timeoutId!);
 
           if (response?.error) {
+            const errName = String(response.error?.name || '').toLowerCase();
+            const errMsg = String(response.error?.message || 'Resend rejected dispatch');
+            const statusCode = Number(response.error?.statusCode || 0);
+            const isPermanent =
+              errName.includes('validation') ||
+              errName.includes('invalid') ||
+              errName.includes('missing') ||
+              (statusCode >= 400 && statusCode < 500 && statusCode !== 429);
+
             Logger.error('[EmailService] Resend API rejected email dispatch:', {
               name: response.error?.name,
-              message: response.error?.message,
+              message: errMsg,
             });
-            return false;
+            return {
+              accepted: false,
+              failureClass: isPermanent ? 'permanent' : 'transient',
+              errorMessage: errMsg,
+            };
           }
 
           if (response?.data?.id) {
             Logger.info(`[EmailService] Live email accepted by Resend API: ${response.data.id}`);
-            return true;
+            return { accepted: true };
           }
 
           Logger.error('[EmailService] Resend API returned unexpected response without message ID.');
-          return false;
+          return {
+            accepted: false,
+            failureClass: 'transient',
+            errorMessage: 'Missing Resend message ID',
+          };
         } catch (raceErr) {
           clearTimeout(timeoutId!);
           throw raceErr;
         }
       } catch (err: any) {
+        const msg = String(err?.message || 'Resend dispatch exception');
+        const isTimeout = msg.toLowerCase().includes('timed out');
         Logger.error('[EmailService] Resend dispatch exception:', {
           name: err?.name,
-          message: err?.message,
+          message: msg,
         });
-        return false;
+        return {
+          accepted: false,
+          failureClass: isTimeout ? 'timeout' : 'transient',
+          errorMessage: msg,
+        };
       }
     }
 
     if (env.isProduction) {
       Logger.error('[EmailService] Outbound email skipped: RESEND_API_KEY is not configured in production.');
-      return false;
+      return {
+        accepted: false,
+        failureClass: 'permanent',
+        errorMessage: 'RESEND_API_KEY not configured in production',
+      };
     }
 
-    // Development / test fallback logging mode (does not expose sensitive tokens or credentials)
     Logger.info(`[EmailService - DEV/TEST MOCK] Email simulated to: ${options.to} | Subject: ${options.subject}`);
-    return true;
+    return { accepted: true };
+  }
+
+  public static async sendEmail(options: EmailOptions): Promise<boolean> {
+    const result = await this.sendEmailDetailed(options);
+    return result.accepted;
   }
 
   public static async sendPasswordResetEmail(to: string, resetUrl: string): Promise<boolean> {
@@ -734,5 +768,141 @@ export class EmailService {
         </div>
       `,
     });
+  }
+
+  public static async sendMeetingReminderEmailDetailed(params: {
+    to: string;
+    recipientName: string;
+    organizerName: string;
+    brandOrRoomName: string;
+    title: string;
+    meetingType: string;
+    scheduledStartTime: Date | string;
+    scheduledEndTime: Date | string;
+    reminderType: '24h' | '1h';
+    meetingUrl?: string;
+    agenda: string;
+    dealRoomUrl: string;
+    idempotencyKey?: string;
+  }): Promise<{
+    accepted: boolean;
+    failureClass?: 'transient' | 'permanent' | 'timeout';
+    errorMessage?: string;
+  }> {
+    const safeMeetingUrl = sanitizeHttpsUrl(params.meetingUrl);
+    const safeDealRoomUrl =
+      sanitizeAppLinkUrl(params.dealRoomUrl) ||
+      `${String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '')}/dashboard`;
+
+    const { dateLabel, startTimeLabel, endTimeLabel } = formatIstDateRange(
+      params.scheduledStartTime,
+      params.scheduledEndTime
+    );
+    const startMs = new Date(params.scheduledStartTime).getTime();
+    const endMs = new Date(params.scheduledEndTime).getTime();
+    const diffMins = !Number.isNaN(startMs) && !Number.isNaN(endMs) ? Math.max(0, Math.round((endMs - startMs) / 60000)) : 0;
+    const durationLabel =
+      diffMins >= 60
+        ? `${Math.floor(diffMins / 60)} hr${Math.floor(diffMins / 60) > 1 ? 's' : ''}${diffMins % 60 ? ` ${diffMins % 60} min` : ''}`
+        : `${diffMins} minutes`;
+    const typeLabel = formatMeetingTypeLabel(params.meetingType);
+
+    const headingLabel =
+      params.reminderType === '1h'
+        ? 'Meeting Starting in 1 Hour'
+        : 'Upcoming Meeting Tomorrow (24-Hour Reminder)';
+    const subjectPrefix =
+      params.reminderType === '1h' ? 'Reminder (Starts in 1 Hour)' : 'Reminder (Tomorrow)';
+
+    const safeRecipient = escapeHtml(params.recipientName || 'Partner');
+    const safeOrganizer = escapeHtml(params.organizerName || 'FranchiseBridge Advisory');
+    const safeContext = escapeHtml(params.brandOrRoomName || 'FranchiseBridge Deal Room');
+    const safeTitle = escapeHtml(params.title);
+    const safeType = escapeHtml(typeLabel);
+    const safeAgenda = escapeHtml(params.agenda).replace(/\r?\n/g, '<br/>');
+
+    const textLines = [
+      `Hello ${params.recipientName || 'Partner'},`,
+      '',
+      `${headingLabel}: "${params.title}" for ${params.brandOrRoomName || 'FranchiseBridge Deal Room'}.`,
+      '',
+      `Organizer: ${params.organizerName || 'FranchiseBridge Advisory'}`,
+      `Type: ${typeLabel}`,
+      `Date: ${dateLabel}`,
+      `Time: ${startTimeLabel} - ${endTimeLabel} (Asia/Kolkata IST)`,
+      `Duration: ${durationLabel}`,
+      `Agenda: ${params.agenda}`,
+      '',
+      safeMeetingUrl
+        ? `Join Meeting: ${safeMeetingUrl}`
+        : 'Meeting join details will be shared separately.',
+      `View Deal Room: ${safeDealRoomUrl}`,
+    ];
+
+    const joinBlockHtml = safeMeetingUrl
+      ? `<a href="${escapeHtml(safeMeetingUrl)}" style="background-color: #3563FF; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block; margin-right: 10px;">Join Meeting</a>`
+      : `<p style="color: #475569; font-size: 13px; background-color: #F1F5F9; padding: 10px 14px; border-radius: 6px; margin: 0 0 16px 0;">Meeting join details will be shared separately.</p>`;
+
+    return this.sendEmailDetailed({
+      to: params.to,
+      subject: `FranchiseBridge ${subjectPrefix}: ${params.title} (${dateLabel})`,
+      text: textLines.join('\n'),
+      idempotencyKey: params.idempotencyKey,
+      html: `
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+        <body style="margin: 0; padding: 0; background-color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;">
+          <div style="max-width: 600px; margin: 32px auto; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden;">
+            <div style="background-color: #14243A; padding: 20px 28px;">
+              <span style="font-size: 20px; font-weight: 700; color: #FFFFFF;">Franchise<span style="color: #3563FF;">Bridge</span></span>
+              <span style="display: block; font-size: 11px; color: #94A3B8; text-transform: uppercase; letter-spacing: 0.8px; margin-top: 4px;">${escapeHtml(headingLabel)}</span>
+            </div>
+            <div style="padding: 28px;">
+              <p style="color: #334155; font-size: 14px; margin: 0 0 12px 0;">Hello <strong>${safeRecipient}</strong>,</p>
+              <p style="color: #475569; font-size: 14px; line-height: 22px; margin: 0 0 20px 0;">
+                This is a reminder for your upcoming <strong>${safeType}</strong> session for <strong>${safeContext}</strong> organized by <strong>${safeOrganizer}</strong>.
+              </p>
+              <div style="background-color: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; padding: 16px 20px; margin-bottom: 20px;">
+                <div style="font-size: 16px; font-weight: 700; color: #0F172A; margin-bottom: 10px;">${safeTitle}</div>
+                <div style="font-size: 13px; color: #334155; line-height: 22px;">
+                  <div><strong>Date:</strong> ${escapeHtml(dateLabel)}</div>
+                  <div><strong>Time:</strong> ${escapeHtml(startTimeLabel)} – ${escapeHtml(endTimeLabel)}</div>
+                  <div><strong>Duration:</strong> ${escapeHtml(durationLabel)}</div>
+                  <div><strong>Type:</strong> ${safeType}</div>
+                </div>
+                <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid #E2E8F0; font-size: 13px; color: #475569;">
+                  <strong>Agenda:</strong><br/>${safeAgenda}
+                </div>
+              </div>
+              <div style="margin: 22px 0;">
+                ${joinBlockHtml}
+                <a href="${escapeHtml(safeDealRoomUrl)}" style="background-color: #0F172A; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">View Deal Room</a>
+              </div>
+            </div>
+          </div>
+        </body>
+        </html>
+      `,
+    });
+  }
+
+  public static async sendMeetingReminderEmail(params: {
+    to: string;
+    recipientName: string;
+    organizerName: string;
+    brandOrRoomName: string;
+    title: string;
+    meetingType: string;
+    scheduledStartTime: Date | string;
+    scheduledEndTime: Date | string;
+    reminderType: '24h' | '1h';
+    meetingUrl?: string;
+    agenda: string;
+    dealRoomUrl: string;
+    idempotencyKey?: string;
+  }): Promise<boolean> {
+    const res = await this.sendMeetingReminderEmailDetailed(params);
+    return res.accepted;
   }
 }
