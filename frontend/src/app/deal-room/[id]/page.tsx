@@ -149,6 +149,20 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'checklist' | 'documents' | 'chat' | 'meetings' | 'esign'>('checklist');
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const requestedTab = new URLSearchParams(window.location.search).get('tab');
+    if (
+      requestedTab === 'checklist' ||
+      requestedTab === 'documents' ||
+      requestedTab === 'chat' ||
+      requestedTab === 'meetings' ||
+      requestedTab === 'esign'
+    ) {
+      setActiveTab(requestedTab);
+    }
+  }, []);
+
   // Chat input
   const [chatInput, setChatInput] = useState('');
   const [isInternalNote, setIsInternalNote] = useState(false);

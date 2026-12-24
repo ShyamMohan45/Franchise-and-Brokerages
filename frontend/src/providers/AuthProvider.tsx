@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useRouter } from "next/navigation";
 
@@ -34,6 +35,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [investorProfile, setInvestorProfile] = useState<any | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const router = useRouter();
+  const queryClient = useQueryClient();
 
   const fetchCurrentUser = async () => {
     try {
@@ -59,6 +61,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = async (email: string, password: string) => {
     const res = await api.post<{ user: User; token: string }>("/auth/login", { email, password });
     if (res.success && res.data) {
+      queryClient.clear();
       api.saveAuth(res.data.token);
       setUser(res.data.user);
       await fetchCurrentUser();
@@ -78,6 +81,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const register = async (payload: { email: string; password: string; fullName: string; phone?: string; role: string }) => {
     const res = await api.post<{ user: User; token: string }>("/auth/register", payload);
     if (res.success && res.data) {
+      queryClient.clear();
       api.saveAuth(res.data.token);
       setUser(res.data.user);
       await fetchCurrentUser();
@@ -95,6 +99,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await api.post("/auth/logout");
     } finally {
       api.clearAuth();
+      queryClient.clear();
       setUser(null);
       setBusinessProfile(null);
       setInvestorProfile(null);

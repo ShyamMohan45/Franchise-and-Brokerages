@@ -33,10 +33,12 @@ export interface ReminderSweepSummary {
   eligible24hMeetings: number;
   eligible1hMeetings: number;
   emailSent: number;
+  emailWouldSend: number;
   emailFailed: number;
   emailExhausted: number;
   emailSkipped: number;
   inAppSent: number;
+  inAppWouldSend: number;
   inAppFailed: number;
   inAppSkipped: number;
   skippedReason?: string;
@@ -384,10 +386,12 @@ export async function runMeetingReminderSweep(
     eligible24hMeetings: 0,
     eligible1hMeetings: 0,
     emailSent: 0,
+    emailWouldSend: 0,
     emailFailed: 0,
     emailExhausted: 0,
     emailSkipped: 0,
     inAppSent: 0,
+    inAppWouldSend: 0,
     inAppFailed: 0,
     inAppSkipped: 0,
   };
@@ -398,13 +402,15 @@ export async function runMeetingReminderSweep(
   }
 
   const windowEnd = new Date(now.getTime() + TWENTY_FOUR_HOURS_MS);
+  const candidateSelect = dryRun
+    ? '_id title meetingType organizer participants dealRoom relatedDeal scheduledStartTime scheduledEndTime status meetingVersion scheduleRevision scheduleUpdatedAt rescheduleHistory meetingUrl agenda createdAt +reminderDeliveries'
+    : '_id title meetingType organizer participants dealRoom relatedDeal scheduledStartTime scheduledEndTime status meetingVersion scheduleRevision scheduleUpdatedAt rescheduleHistory meetingUrl agenda createdAt';
+
   const candidates = await Meeting.find({
     status: { $in: ['scheduled', 'rescheduled'] },
     scheduledStartTime: { $gt: now, $lte: windowEnd },
   })
-    .select(
-      '_id title meetingType organizer participants dealRoom relatedDeal scheduledStartTime scheduledEndTime status meetingVersion scheduleRevision scheduleUpdatedAt rescheduleHistory meetingUrl agenda createdAt'
-    )
+    .select(candidateSelect)
     .sort({ scheduledStartTime: 1 })
     .limit(batchSize)
     .lean();
@@ -442,10 +448,33 @@ export async function runMeetingReminderSweep(
       const recipientId = recipient._id.toString();
 
       if (dryRun) {
-        if (recipient.allowEmail) summary.emailSent++;
-        else summary.emailSkipped++;
-        if (recipient.allowInApp) summary.inAppSent++;
-        else summary.inAppSkipped++;
+        const deliveries: any[] = Array.isArray(meeting.reminderDeliveries)
+          ? meeting.reminderDeliveries
+          : [];
+        const isAlreadyHandled = (ch: ReminderChannel): boolean => {
+          const ck = `${reminderType}_sr${scheduleRevision}_${startMs}_${ch}_${recipientId}`;
+          const existing = deliveries.find((d) => d.claimKey === ck);
+          if (!existing) return false;
+          if (existing.status === 'sent' || existing.status === 'exhausted') return true;
+          if (existing.status === 'claimed' && existing.leaseExpiresAt && new Date(existing.leaseExpiresAt) > now) {
+            return true;
+          }
+          if (existing.status === 'failed' && existing.nextRetryAt && new Date(existing.nextRetryAt) > now) {
+            return true;
+          }
+          return false;
+        };
+
+        if (recipient.allowEmail && recipient.email && !isAlreadyHandled('email')) {
+          summary.emailWouldSend++;
+        } else {
+          summary.emailSkipped++;
+        }
+        if (recipient.allowInApp && !isAlreadyHandled('in_app')) {
+          summary.inAppWouldSend++;
+        } else {
+          summary.inAppSkipped++;
+        }
         continue;
       }
 
@@ -630,9 +659,11 @@ export async function runMeetingReminderSweep(
     eligible24hMeetings: summary.eligible24hMeetings,
     eligible1hMeetings: summary.eligible1hMeetings,
     emailSent: summary.emailSent,
+    emailWouldSend: summary.emailWouldSend,
     emailFailed: summary.emailFailed,
     emailExhausted: summary.emailExhausted,
     inAppSent: summary.inAppSent,
+    inAppWouldSend: summary.inAppWouldSend,
   });
 
   return summary;

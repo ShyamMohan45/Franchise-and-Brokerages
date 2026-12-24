@@ -477,25 +477,48 @@ describe('Phase C.4B.5C — Automated Meeting Reminder Suite', () => {
       createdAt,
     });
 
-    // Dry-run: counts eligible recipients (investor + broker2 = 2) with ZERO DB mutations
+    // Dry-run: counts emailWouldSend/inAppWouldSend (investor + broker2 = 2) with ZERO actual sends & ZERO DB mutations
+    const dryEmailSpy = vi.fn();
+    const notifCountBeforeDry = await Notification.countDocuments({ recipient: { $in: [investorId, broker2Id] } });
     const dryRes = await runMeetingReminderSweep({
       now: new Date('2027-06-02T10:15:00.000Z'),
       dryRun: true,
       ignoreFeatureFlag: true,
+      sendReminderEmailFn: dryEmailSpy,
     });
     expect(dryRes.dryRun).toBe(true);
-    expect(dryRes.emailSent).toBe(2);
+    expect(dryRes.emailWouldSend).toBe(2);
+    expect(dryRes.inAppWouldSend).toBe(2);
+    expect(dryRes.emailSent).toBe(0);
+    expect(dryRes.inAppSent).toBe(0);
+    expect(dryEmailSpy).not.toHaveBeenCalled();
+
+    const notifCountAfterDry = await Notification.countDocuments({ recipient: { $in: [investorId, broker2Id] } });
+    expect(notifCountAfterDry).toBe(notifCountBeforeDry);
 
     const rawAfterDry = await Meeting.findById(m._id).select('+reminderDeliveries').lean();
     expect((rawAfterDry as any).reminderDeliveries?.length || 0).toBe(0);
 
-    // Real sweep sends only to investor & broker2 (2 total)
+    // Real sweep sends only to investor & broker2 (2 total) and keeps simulation counters at 0
     const realRes = await runMeetingReminderSweep({
       now: new Date('2027-06-02T10:15:00.000Z'),
       ignoreFeatureFlag: true,
     });
     expect(realRes.emailSent).toBe(2);
     expect(realRes.inAppSent).toBe(2);
+    expect(realRes.emailWouldSend).toBe(0);
+    expect(realRes.inAppWouldSend).toBe(0);
+
+    // Post-send dry-run accurately reports 0 emailWouldSend / 0 inAppWouldSend
+    const postSendDry = await runMeetingReminderSweep({
+      now: new Date('2027-06-02T10:20:00.000Z'),
+      dryRun: true,
+      ignoreFeatureFlag: true,
+    });
+    expect(postSendDry.emailWouldSend).toBe(0);
+    expect(postSendDry.inAppWouldSend).toBe(0);
+    expect(postSendDry.emailSent).toBe(0);
+    expect(postSendDry.inAppSent).toBe(0);
 
     // Verify reminderDeliveries is stripped from JSON, sanitizeMeetingForViewer, and Deal Room GET API
     const doc = await Meeting.findById(m._id).select('+reminderDeliveries');

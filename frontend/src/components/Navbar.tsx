@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
 import { ThemeToggle } from "./ThemeToggle";
+import { NotificationBell } from "./notifications/NotificationBell";
 
 export function Navbar() {
   const [scrolled, setScrolled] = useState(false);
@@ -43,6 +44,7 @@ export function Navbar() {
       case "broker":
         return "/dashboard/brokerage";
       case "admin":
+      case "super_admin":
         return "/dashboard/admin";
       default:
         return "/dashboard/investor";
@@ -206,6 +208,7 @@ export function Navbar() {
 
             {user ? (
               <div className="flex items-center gap-2.5 pl-2 border-l border-[#E7ECF2] dark:border-[#222222]">
+                <NotificationBell />
                 <Link
                   href={getDashboardUrl()}
                   className="btn-primary py-2 px-3.5 text-xs font-semibold whitespace-nowrap"
@@ -244,8 +247,9 @@ export function Navbar() {
             )}
           </div>
 
-          {/* Mobile Right Bar: ThemeToggle + Hamburger */}
+          {/* Mobile Right Bar: NotificationBell + ThemeToggle + Hamburger */}
           <div className="flex lg:hidden items-center gap-2">
+            {user && <NotificationBell />}
             <ThemeToggle variant="compact" />
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}

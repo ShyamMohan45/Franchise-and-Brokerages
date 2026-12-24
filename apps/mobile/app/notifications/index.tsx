@@ -16,11 +16,14 @@ import { EmptyState } from '../../src/components/EmptyState';
 import { LoadingOverlay } from '../../src/components/LoadingOverlay';
 import { NotificationItem } from '../../src/components/notifications/NotificationItem';
 import { useNotifications } from '../../src/hooks/useNotifications';
+import { useAuth } from '../../src/hooks/useAuth';
 import { AppNotification } from '../../src/types/notification';
+import { resolveMobileNotificationTarget } from '../../src/utils/notificationRouting';
 import { colors, spacing, typography, borderRadius } from '../../src/theme';
 
 export default function NotificationsScreen() {
   const router = useRouter();
+  const { user } = useAuth();
   const {
     notifications,
     unreadCount,
@@ -40,27 +43,9 @@ export default function NotificationsScreen() {
       }
     }
 
-    // Contextual routing based on notification metadata
-    const entityType = notification.metadata?.entityType || notification.type;
-    const entityId = notification.metadata?.entityId;
-
-    if (entityId) {
-      if (entityType.includes('deal') || entityType.includes('deal_room')) {
-        router.push({
-          pathname: '/deal-room/[id]',
-          params: { id: entityId },
-        });
-      } else if (entityType.includes('commission')) {
-        router.push({
-          pathname: '/(broker)/commission-details/[id]',
-          params: { id: entityId },
-        });
-      } else if (entityType.includes('lead')) {
-        router.push({
-          pathname: '/(broker)/lead/[id]',
-          params: { id: entityId },
-        });
-      }
+    const target = resolveMobileNotificationTarget(notification, user?.role);
+    if (target) {
+      router.push(target as any);
     }
   };
 

@@ -16,6 +16,7 @@ import {
   getMeetingActionPermissions,
   buildMeetingHistoryTimeline,
 } from '../utils/meetingLifecycle';
+import { resolveMobileNotificationTarget } from '../utils/notificationRouting';
 
 interface TestResult {
   suite: string;
@@ -525,6 +526,44 @@ assert(
     mobilePerms.canViewInternalNotes === false &&
     mobileHistoryForInvestor[0].newMeetingUrl === null,
   'Mobile meeting permissions and privacy verified'
+);
+
+// -------------------------------------------------------------
+// 10. PHASE C.4B.5C.2 MOBILE NOTIFICATION DEEP LINK ROUTING
+// -------------------------------------------------------------
+const mobileMeetingRoute = resolveMobileNotificationTarget(
+  {
+    _id: 'notif-meet-1',
+    recipient: 'inv-1',
+    type: 'upcoming_meeting',
+    title: 'Starts in 1 Hour',
+    message: 'Meeting soon',
+    isRead: false,
+    metadata: { dealRoomId: '65f0a1b2c3d4e5f60718293a', meetingId: '65f0a1b2c3d4e5f60718293b' },
+    createdAt: '2026-12-24T10:00:00.000Z',
+  },
+  'investor'
+);
+const mobileBlockedCommissionRoute = resolveMobileNotificationTarget(
+  {
+    _id: 'notif-comm-1',
+    recipient: 'inv-1',
+    type: 'commission_due',
+    title: 'Commission',
+    message: 'Broker commission',
+    isRead: false,
+    metadata: { entityType: 'commission', entityId: '65f0a1b2c3d4e5f60718293c' },
+    createdAt: '2026-12-24T10:00:00.000Z',
+  },
+  'investor'
+);
+assert(
+  'Notifications - Deep Link & Role Guard',
+  'Routes meeting reminders to /(deal-room)/[id]/meetings and blocks investor from broker commission routes',
+  mobileMeetingRoute?.pathname === '/(deal-room)/[id]/meetings' &&
+    mobileMeetingRoute?.params?.id === '65f0a1b2c3d4e5f60718293a' &&
+    mobileBlockedCommissionRoute === null,
+  'Mobile notification routing and RBAC isolation verified'
 );
 
 // -------------------------------------------------------------
