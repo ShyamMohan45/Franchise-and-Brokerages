@@ -15,6 +15,10 @@ import {
   signDealRoomDocument,
   getDealRoomMeetings,
   scheduleDealRoomMeeting,
+  updateDealRoomMeeting,
+  rescheduleDealRoomMeeting,
+  cancelDealRoomMeeting,
+  updateDealRoomMeetingStatus,
   acceptDealRoomNda,
   getDealRoomNdaTermsHandler,
 } from '../controllers/dealRoomController';
@@ -81,6 +85,10 @@ router.post(
 // Deal Room Negotiations & Meetings
 router.get('/:id/meetings', requireAuth, getDealRoomMeetings);
 router.post('/:id/meetings', requireAuth, scheduleDealRoomMeeting);
+router.patch('/:id/meetings/:meetingId', requireAuth, updateDealRoomMeeting);
+router.post('/:id/meetings/:meetingId/reschedule', requireAuth, rescheduleDealRoomMeeting);
+router.post('/:id/meetings/:meetingId/cancel', requireAuth, cancelDealRoomMeeting);
+router.patch('/:id/meetings/:meetingId/status', requireAuth, updateDealRoomMeetingStatus);
 
 // E-Sign Agreement Execution
 router.post('/:id/sign', requireAuth, signDealRoomDocument);

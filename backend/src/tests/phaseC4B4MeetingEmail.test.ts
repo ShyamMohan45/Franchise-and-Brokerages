@@ -283,7 +283,7 @@ describe('Phase C.4B.4 — Meeting Email Notification & Idempotency Suite', () =
         meetingType: 'fdd_review',
         scheduledStartTime: '2026-12-29T09:00:00.000Z',
         scheduledEndTime: '2026-12-29T10:00:00.000Z',
-        meetingUrl: 'javascript:alert(1)',
+        meetingUrl: '',
         agenda: 'Agenda with <b>HTML</b> & script <script>bad()</script>',
       });
 
@@ -298,6 +298,28 @@ describe('Phase C.4B.4 — Meeting Email Notification & Idempotency Suite', () =
       expect(p.html).not.toContain('javascript:');
       expect(p.html).toContain('Meeting join details will be shared separately.');
     }
+
+    // Unsafe URLs passed to template helper directly are also stripped
+    let unsafeHtml = '';
+    const unsafeSpy = vi.spyOn(EmailService, 'sendEmail').mockImplementation(async (opts) => {
+      unsafeHtml = opts.html;
+      return true;
+    });
+    await EmailService.sendMeetingInvitationEmail({
+      to: 'c4b4.investor@test.local',
+      recipientName: 'Aarav',
+      organizerName: 'Meera',
+      brandOrRoomName: 'BrewNest',
+      title: 'Unsafe URL Check',
+      meetingType: 'negotiation',
+      scheduledStartTime: '2026-12-29T09:00:00.000Z',
+      scheduledEndTime: '2026-12-29T10:00:00.000Z',
+      meetingUrl: 'javascript:alert(1)',
+      agenda: 'Check unsafe URL stripping',
+    });
+    unsafeSpy.mockRestore();
+    expect(unsafeHtml).not.toContain('Join Meeting');
+    expect(unsafeHtml).not.toContain('javascript:');
   });
 
   it('3. Duplicate participant & repeated dispatch for same meeting are idempotent', async () => {

@@ -1,6 +1,12 @@
 import { Schema, model, Document, Types } from 'mongoose';
 
-export type MeetingStatus = 'requested' | 'scheduled' | 'completed' | 'cancelled' | 'rescheduled';
+export type MeetingStatus =
+  | 'requested'
+  | 'scheduled'
+  | 'rescheduled'
+  | 'completed'
+  | 'cancelled'
+  | 'no_show';
 export type MeetingType =
   | 'franchise_intro'
   | 'fdd_review'
@@ -8,6 +14,20 @@ export type MeetingType =
   | 'negotiation'
   | 'deal_closing'
   | 'readiness_audit';
+
+export interface IRescheduleHistoryEntry {
+  version: number;
+  previousStartTime: Date;
+  previousEndTime: Date;
+  newStartTime: Date;
+  newEndTime: Date;
+  previousMeetingUrl?: string;
+  newMeetingUrl?: string;
+  reason: string;
+  changedBy: Types.ObjectId;
+  changedByRole: string;
+  changedAt: Date;
+}
 
 export interface IMeeting extends Document {
   title: string;
@@ -22,6 +42,15 @@ export interface IMeeting extends Document {
   scheduledStartTime: Date;
   scheduledEndTime: Date;
   status: MeetingStatus;
+  meetingVersion: number;
+  rescheduleHistory: IRescheduleHistoryEntry[];
+  cancellationReason?: string;
+  cancelledBy?: Types.ObjectId;
+  cancelledAt?: Date;
+  completedAt?: Date;
+  completedBy?: Types.ObjectId;
+  noShowAt?: Date;
+  noShowBy?: Types.ObjectId;
   meetingUrl?: string;
   locationDetails?: string;
   agenda: string;
@@ -97,10 +126,36 @@ const meetingSchema = new Schema<IMeeting>(
     },
     status: {
       type: String,
-      enum: ['requested', 'scheduled', 'completed', 'cancelled', 'rescheduled'],
+      enum: ['requested', 'scheduled', 'rescheduled', 'completed', 'cancelled', 'no_show'],
       default: 'requested',
       index: true,
     },
+    meetingVersion: {
+      type: Number,
+      default: 1,
+    },
+    rescheduleHistory: [
+      {
+        version: { type: Number, required: true },
+        previousStartTime: { type: Date, required: true },
+        previousEndTime: { type: Date, required: true },
+        newStartTime: { type: Date, required: true },
+        newEndTime: { type: Date, required: true },
+        previousMeetingUrl: { type: String },
+        newMeetingUrl: { type: String },
+        reason: { type: String, required: true },
+        changedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        changedByRole: { type: String, required: true },
+        changedAt: { type: Date, default: Date.now },
+      },
+    ],
+    cancellationReason: { type: String },
+    cancelledBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    cancelledAt: { type: Date },
+    completedAt: { type: Date },
+    completedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    noShowAt: { type: Date },
+    noShowBy: { type: Schema.Types.ObjectId, ref: 'User' },
     meetingUrl: {
       type: String,
     },
@@ -137,5 +192,7 @@ const meetingSchema = new Schema<IMeeting>(
     },
   }
 );
+
+meetingSchema.index({ status: 1, scheduledStartTime: 1 });
 
 export const Meeting = model<IMeeting>('Meeting', meetingSchema);

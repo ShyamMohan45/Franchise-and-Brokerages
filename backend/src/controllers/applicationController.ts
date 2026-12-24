@@ -12,6 +12,11 @@ import { User } from '../models/User';
 import { NotificationService } from '../services/notificationService';
 import { dispatchMeetingInvitations } from '../services/meetingNotificationService';
 import {
+  MeetingLifecycleError,
+  sanitizeMeetingForViewer,
+  validateMeetingScheduleInputs,
+} from '../services/meetingLifecycleService';
+import {
   ensureLeadForApplication,
   enrichApplicationsWithWorkflow,
   synchronizeBrokerAssignment,
@@ -996,6 +1001,25 @@ export async function scheduleApplicationMeeting(req: Request, res: Response): P
   }
 
   const { title, meetingType, scheduledStartTime, scheduledEndTime, meetingUrl, locationDetails, agenda } = req.body;
+
+  let validated;
+  try {
+    validated = validateMeetingScheduleInputs({
+      title,
+      agenda,
+      scheduledStartTime,
+      scheduledEndTime,
+      meetingUrl,
+      requireFutureStart: true,
+      requireTitleAndAgenda: true,
+    });
+  } catch (err: any) {
+    if (err instanceof MeetingLifecycleError) {
+      return sendError(res, err.message, err.statusCode);
+    }
+    throw err;
+  }
+
   const participants = Array.from(
     new Set([
       req.user!._id.toString(),
@@ -1006,19 +1030,20 @@ export async function scheduleApplicationMeeting(req: Request, res: Response): P
   ).map((pid) => new mongoose.Types.ObjectId(pid));
 
   const meeting = await Meeting.create({
-    title,
+    title: String(title).trim(),
     meetingType: meetingType || 'franchise_intro',
-    scheduledStartTime: new Date(scheduledStartTime),
-    scheduledEndTime: new Date(scheduledEndTime),
-    meetingUrl: meetingUrl || undefined,
-    locationDetails: locationDetails || undefined,
-    agenda,
+    scheduledStartTime: validated.start!,
+    scheduledEndTime: validated.end!,
+    meetingUrl: validated.sanitizedUrl ?? '',
+    locationDetails: typeof locationDetails === 'string' ? locationDetails.trim() : undefined,
+    agenda: String(agenda).trim(),
     organizer: req.user!._id,
     participants,
     relatedFranchise: (application.franchise as any)?._id || application.franchise,
     relatedLead: application.relatedLead || undefined,
     relatedDeal: application.brokerageDeal || undefined,
     status: 'scheduled',
+    meetingVersion: 1,
   });
 
   application.statusHistory.push({
@@ -1050,8 +1075,13 @@ export async function scheduleApplicationMeeting(req: Request, res: Response): P
     action: 'APPLICATION_MEETING_SCHEDULED',
     entityType: 'Meeting',
     entityId: meeting._id.toString(),
-    details: { applicationId: application._id.toString(), title },
+    details: { applicationId: application._id.toString(), title, meetingVersion: 1 },
   });
 
-  return sendSuccess(res, meeting, 'Meeting scheduled successfully', 201);
+  return sendSuccess(
+    res,
+    sanitizeMeetingForViewer(meeting, req.user!.role),
+    'Meeting scheduled successfully',
+    201
+  );
 }

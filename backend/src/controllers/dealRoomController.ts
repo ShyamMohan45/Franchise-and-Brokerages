@@ -22,7 +22,19 @@ import {
   isMutuallyConsentedIntroduction,
 } from '../utils/privacyAndAuth';
 import { validateActiveBroker } from '../services/workflowOrchestrationService';
-import { dispatchMeetingInvitations } from '../services/meetingNotificationService';
+import {
+  dispatchMeetingInvitations,
+  dispatchMeetingLifecycleNotifications,
+} from '../services/meetingNotificationService';
+import {
+  MeetingLifecycleError,
+  authorizeMeetingAction,
+  atomicMeetingVersionUpdate,
+  parseExpectedVersion,
+  sanitizeMeetingForViewer,
+  validateMeetingScheduleInputs,
+  validateMeetingStatusTransition,
+} from '../services/meetingLifecycleService';
 import {
   validateMandatoryDueDiligence,
   validateEvidenceDocumentsForRoom,
@@ -2111,10 +2123,10 @@ export const getDealRoomMeetings = async (req: Request, res: Response): Promise<
     res.json({
       success: true,
       count: meetings.length,
-      data: meetings,
+      data: meetings.map((m) => sanitizeMeetingForViewer(m, user.role)),
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 };
 
@@ -2144,6 +2156,16 @@ export const scheduleDealRoomMeeting = async (req: Request, res: Response): Prom
       return;
     }
 
+    const validated = validateMeetingScheduleInputs({
+      title,
+      agenda,
+      scheduledStartTime,
+      scheduledEndTime,
+      meetingUrl,
+      requireFutureStart: true,
+      requireTitleAndAgenda: true,
+    });
+
     const room = await DealRoom.findById(id);
     if (!room) {
       res.status(404).json({ success: false, message: 'Deal room not found' });
@@ -2171,19 +2193,20 @@ export const scheduleDealRoomMeeting = async (req: Request, res: Response): Prom
     );
 
     const meeting = await Meeting.create({
-      title,
+      title: String(title).trim(),
       meetingType: meetingType || 'negotiation',
       organizer: user._id,
       participants,
       dealRoom: room._id,
       relatedDeal: room.deal || room.dealRef,
       relatedFranchise: room.franchiseListing,
-      scheduledStartTime: new Date(scheduledStartTime),
-      scheduledEndTime: new Date(scheduledEndTime),
-      meetingUrl: meetingUrl || '',
-      locationDetails: locationDetails || '',
-      agenda,
+      scheduledStartTime: validated.start!,
+      scheduledEndTime: validated.end!,
+      meetingUrl: validated.sanitizedUrl ?? '',
+      locationDetails: typeof locationDetails === 'string' ? locationDetails.trim() : '',
+      agenda: String(agenda).trim(),
       status: 'scheduled',
+      meetingVersion: 1,
     });
 
     await meeting.populate('organizer', 'fullName email role');
@@ -2211,15 +2234,423 @@ export const scheduleDealRoomMeeting = async (req: Request, res: Response): Prom
         dealRoomId: room._id.toString(),
         title: meeting.title,
         scheduledStartTime: meeting.scheduledStartTime,
+        meetingVersion: 1,
       },
     });
 
     res.status(201).json({
       success: true,
       message: 'Meeting scheduled successfully',
-      data: meeting,
+      data: sanitizeMeetingForViewer(meeting, user.role),
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error instanceof MeetingLifecycleError ? error.statusCode : 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * 16. PATCH /api/v1/deal-rooms/:id/meetings/:meetingId
+ * Edit active meeting details (title, agenda, meetingUrl, locationDetails)
+ */
+export const updateDealRoomMeeting = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id, meetingId } = req.params;
+    const user = req.user!;
+    const { expectedVersion, title, agenda, meetingUrl, locationDetails } = req.body || {};
+
+    const parsedVersion = parseExpectedVersion(expectedVersion);
+
+    const [room, existing] = await Promise.all([DealRoom.findById(id), Meeting.findById(meetingId)]);
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Deal room not found' });
+      return;
+    }
+    if (!existing) {
+      res.status(404).json({ success: false, message: 'Meeting not found' });
+      return;
+    }
+
+    await authorizeMeetingAction({ user, meeting: existing, room, action: 'edit' });
+
+    if (
+      existing.status === 'completed' ||
+      existing.status === 'cancelled' ||
+      existing.status === 'no_show'
+    ) {
+      res.status(409).json({
+        success: false,
+        message: `Cannot edit a meeting in terminal status "${existing.status}".`,
+      });
+      return;
+    }
+
+    const validated = validateMeetingScheduleInputs({
+      title,
+      agenda,
+      meetingUrl,
+    });
+
+    const $set: Record<string, any> = {};
+    if (title !== undefined && title.trim() !== existing.title) $set.title = title.trim();
+    if (agenda !== undefined && agenda.trim() !== existing.agenda) $set.agenda = agenda.trim();
+    if (validated.sanitizedUrl !== undefined && validated.sanitizedUrl !== (existing.meetingUrl || '')) {
+      $set.meetingUrl = validated.sanitizedUrl;
+    }
+    if (
+      locationDetails !== undefined &&
+      String(locationDetails).trim() !== (existing.locationDetails || '')
+    ) {
+      $set.locationDetails = String(locationDetails).trim();
+    }
+
+    if (Object.keys($set).length === 0) {
+      await existing.populate('organizer', 'fullName email role');
+      await existing.populate('participants', 'fullName email role');
+      res.json({
+        success: true,
+        message: 'No material meeting changes detected.',
+        data: sanitizeMeetingForViewer(existing, user.role),
+      });
+      return;
+    }
+
+    const updated = await atomicMeetingVersionUpdate({
+      meetingId: existing._id.toString(),
+      expectedVersion: parsedVersion,
+      update: { $set },
+    });
+
+    await dispatchMeetingLifecycleNotifications({
+      meeting: updated,
+      eventType: 'updated',
+      actorId: user._id.toString(),
+      actorName: user.fullName || 'FranchiseBridge Advisory',
+      brandOrRoomName: room.roomName || 'Deal Room',
+      dedupPrefix: 'deal_room_meeting',
+      notificationType: 'deal',
+      dealRoomId: room._id.toString(),
+    });
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'DEAL_ROOM_MEETING_UPDATED',
+      entityType: 'Meeting',
+      entityId: updated._id.toString(),
+      details: {
+        dealRoomId: room._id.toString(),
+        meetingVersion: updated.meetingVersion,
+        updatedFields: Object.keys($set),
+      },
+    });
+
+    res.json({
+      success: true,
+      message: 'Meeting updated successfully',
+      data: sanitizeMeetingForViewer(updated, user.role),
+    });
+  } catch (error: any) {
+    res.status(error instanceof MeetingLifecycleError ? error.statusCode : 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * 17. POST /api/v1/deal-rooms/:id/meetings/:meetingId/reschedule
+ * Reschedule active meeting with mandatory reason and reschedule history
+ */
+export const rescheduleDealRoomMeeting = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id, meetingId } = req.params;
+    const user = req.user!;
+    const {
+      expectedVersion,
+      scheduledStartTime,
+      scheduledEndTime,
+      meetingUrl,
+      reason,
+    } = req.body || {};
+
+    const parsedVersion = parseExpectedVersion(expectedVersion);
+
+    const [room, existing] = await Promise.all([DealRoom.findById(id), Meeting.findById(meetingId)]);
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Deal room not found' });
+      return;
+    }
+    if (!existing) {
+      res.status(404).json({ success: false, message: 'Meeting not found' });
+      return;
+    }
+
+    await authorizeMeetingAction({ user, meeting: existing, room, action: 'reschedule' });
+    validateMeetingStatusTransition(existing.status, 'rescheduled', existing);
+
+    const validated = validateMeetingScheduleInputs({
+      scheduledStartTime,
+      scheduledEndTime,
+      meetingUrl,
+      reason,
+      requireFutureStart: true,
+      requireReason: true,
+    });
+
+    if (!validated.start || !validated.end) {
+      res.status(400).json({
+        success: false,
+        message: 'scheduledStartTime and scheduledEndTime are required.',
+      });
+      return;
+    }
+
+    const prevStart = existing.scheduledStartTime;
+    const prevEnd = existing.scheduledEndTime;
+    const trimmedReason = String(reason).trim();
+
+    const $set: Record<string, any> = {
+      status: 'rescheduled',
+      scheduledStartTime: validated.start,
+      scheduledEndTime: validated.end,
+    };
+    if (validated.sanitizedUrl !== undefined) {
+      $set.meetingUrl = validated.sanitizedUrl;
+    }
+
+    const updated = await atomicMeetingVersionUpdate({
+      meetingId: existing._id.toString(),
+      expectedVersion: parsedVersion,
+      allowedCurrentStatuses: ['scheduled', 'rescheduled'],
+      update: {
+        $set,
+        $push: {
+          rescheduleHistory: {
+            version: parsedVersion + 1,
+            previousStartTime: prevStart,
+            previousEndTime: prevEnd,
+            newStartTime: validated.start,
+            newEndTime: validated.end,
+            previousMeetingUrl: existing.meetingUrl || '',
+            newMeetingUrl: validated.sanitizedUrl ?? existing.meetingUrl ?? '',
+            reason: trimmedReason,
+            changedBy: user._id,
+            changedByRole: user.role,
+            changedAt: new Date(),
+          },
+        },
+      },
+    });
+
+    await dispatchMeetingLifecycleNotifications({
+      meeting: updated,
+      eventType: 'rescheduled',
+      actorId: user._id.toString(),
+      actorName: user.fullName || 'FranchiseBridge Advisory',
+      brandOrRoomName: room.roomName || 'Deal Room',
+      dedupPrefix: 'deal_room_meeting',
+      notificationType: 'deal',
+      dealRoomId: room._id.toString(),
+      previousStartTime: prevStart,
+      previousEndTime: prevEnd,
+      reason: trimmedReason,
+    });
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'DEAL_ROOM_MEETING_RESCHEDULED',
+      entityType: 'Meeting',
+      entityId: updated._id.toString(),
+      details: {
+        dealRoomId: room._id.toString(),
+        meetingVersion: updated.meetingVersion,
+        previousStartTime: prevStart,
+        newStartTime: validated.start,
+        reason: trimmedReason,
+      },
+    });
+
+    res.json({
+      success: true,
+      message: 'Meeting rescheduled successfully',
+      data: sanitizeMeetingForViewer(updated, user.role),
+    });
+  } catch (error: any) {
+    res.status(error instanceof MeetingLifecycleError ? error.statusCode : 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * 18. POST /api/v1/deal-rooms/:id/meetings/:meetingId/cancel
+ * Cancel active meeting with mandatory reason and terminal status guard
+ */
+export const cancelDealRoomMeeting = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id, meetingId } = req.params;
+    const user = req.user!;
+    const { expectedVersion, reason } = req.body || {};
+
+    const parsedVersion = parseExpectedVersion(expectedVersion);
+
+    const [room, existing] = await Promise.all([DealRoom.findById(id), Meeting.findById(meetingId)]);
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Deal room not found' });
+      return;
+    }
+    if (!existing) {
+      res.status(404).json({ success: false, message: 'Meeting not found' });
+      return;
+    }
+
+    await authorizeMeetingAction({ user, meeting: existing, room, action: 'cancel' });
+    validateMeetingStatusTransition(existing.status, 'cancelled', existing);
+
+    validateMeetingScheduleInputs({ reason, requireReason: true });
+    const trimmedReason = String(reason).trim();
+    const now = new Date();
+
+    const updated = await atomicMeetingVersionUpdate({
+      meetingId: existing._id.toString(),
+      expectedVersion: parsedVersion,
+      allowedCurrentStatuses: ['requested', 'scheduled', 'rescheduled'],
+      update: {
+        $set: {
+          status: 'cancelled',
+          cancellationReason: trimmedReason,
+          cancelledBy: user._id,
+          cancelledAt: now,
+        },
+      },
+    });
+
+    await dispatchMeetingLifecycleNotifications({
+      meeting: updated,
+      eventType: 'cancelled',
+      actorId: user._id.toString(),
+      actorName: user.fullName || 'FranchiseBridge Advisory',
+      brandOrRoomName: room.roomName || 'Deal Room',
+      dedupPrefix: 'deal_room_meeting',
+      notificationType: 'deal',
+      dealRoomId: room._id.toString(),
+      reason: trimmedReason,
+    });
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'DEAL_ROOM_MEETING_CANCELLED',
+      entityType: 'Meeting',
+      entityId: updated._id.toString(),
+      details: {
+        dealRoomId: room._id.toString(),
+        meetingVersion: updated.meetingVersion,
+        reason: trimmedReason,
+      },
+    });
+
+    res.json({
+      success: true,
+      message: 'Meeting cancelled successfully',
+      data: sanitizeMeetingForViewer(updated, user.role),
+    });
+  } catch (error: any) {
+    res.status(error instanceof MeetingLifecycleError ? error.statusCode : 500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+/**
+ * 19. PATCH /api/v1/deal-rooms/:id/meetings/:meetingId/status
+ * Broker/Admin-only completion or no_show transition with temporal guards
+ */
+export const updateDealRoomMeetingStatus = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id, meetingId } = req.params;
+    const user = req.user!;
+    const { expectedVersion, status, notes, actionItems } = req.body || {};
+
+    const parsedVersion = parseExpectedVersion(expectedVersion);
+    if (status !== 'completed' && status !== 'no_show') {
+      res.status(400).json({
+        success: false,
+        message: 'Status must be "completed" or "no_show".',
+      });
+      return;
+    }
+
+    const [room, existing] = await Promise.all([DealRoom.findById(id), Meeting.findById(meetingId)]);
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Deal room not found' });
+      return;
+    }
+    if (!existing) {
+      res.status(404).json({ success: false, message: 'Meeting not found' });
+      return;
+    }
+
+    await authorizeMeetingAction({
+      user,
+      meeting: existing,
+      room,
+      action: status === 'completed' ? 'complete' : 'no_show',
+    });
+    validateMeetingStatusTransition(existing.status, status, existing);
+
+    const now = new Date();
+    const $set: Record<string, any> = { status };
+    if (status === 'completed') {
+      $set.completedAt = now;
+      $set.completedBy = user._id;
+    } else {
+      $set.noShowAt = now;
+      $set.noShowBy = user._id;
+    }
+    if (typeof notes === 'string') $set.notes = notes.trim();
+    if (Array.isArray(actionItems)) $set.actionItems = actionItems;
+
+    const updated = await atomicMeetingVersionUpdate({
+      meetingId: existing._id.toString(),
+      expectedVersion: parsedVersion,
+      allowedCurrentStatuses: ['scheduled', 'rescheduled'],
+      update: { $set },
+    });
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action:
+        status === 'completed' ? 'DEAL_ROOM_MEETING_COMPLETED' : 'DEAL_ROOM_MEETING_NO_SHOW',
+      entityType: 'Meeting',
+      entityId: updated._id.toString(),
+      details: {
+        dealRoomId: room._id.toString(),
+        meetingVersion: updated.meetingVersion,
+        status,
+      },
+    });
+
+    res.json({
+      success: true,
+      message: `Meeting marked as ${status}`,
+      data: sanitizeMeetingForViewer(updated, user.role),
+    });
+  } catch (error: any) {
+    res.status(error instanceof MeetingLifecycleError ? error.statusCode : 500).json({
+      success: false,
+      message: error.message,
+    });
   }
 };

@@ -13,6 +13,23 @@ export interface MeetingParticipantInfo {
   role?: string;
 }
 
+export type MeetingLifecycleEventType = 'invite' | 'updated' | 'rescheduled' | 'cancelled';
+
+export interface DispatchMeetingLifecycleParams {
+  meeting: any;
+  eventType?: MeetingLifecycleEventType;
+  actorId: string;
+  actorName: string;
+  brandOrRoomName: string;
+  dedupPrefix: string;
+  notificationType?: NotificationType;
+  dealRoomId?: string;
+  reason?: string;
+  previousStartTime?: Date | string;
+  previousEndTime?: Date | string;
+  actionUrlResolver?: (participant: MeetingParticipantInfo) => string;
+}
+
 export interface DispatchMeetingInvitationsParams {
   meeting: any;
   organizerId: string;
@@ -31,24 +48,28 @@ export interface DispatchMeetingInvitationsResult {
   skippedCount: number;
 }
 
-export async function dispatchMeetingInvitations(
-  params: DispatchMeetingInvitationsParams
+export async function dispatchMeetingLifecycleNotifications(
+  params: DispatchMeetingLifecycleParams
 ): Promise<DispatchMeetingInvitationsResult> {
   const {
     meeting,
-    organizerId,
-    organizerName,
+    eventType = 'invite',
+    actorId,
+    actorName,
     brandOrRoomName,
     dedupPrefix,
     notificationType = 'meeting_invite',
     dealRoomId,
+    reason,
+    previousStartTime,
+    previousEndTime,
     actionUrlResolver,
   } = params;
 
+  const version = Number(meeting.meetingVersion || 1);
   const clientBase = String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '');
   const dealRoomUrl = dealRoomId ? `${clientBase}/deal-room/${dealRoomId}` : `${clientBase}/dashboard`;
 
-  // Resolve participant user documents if any entries are bare ObjectIds
   const rawParticipants: any[] = Array.isArray(meeting.participants) ? meeting.participants : [];
   const populatedList: MeetingParticipantInfo[] = [];
   const missingIds: string[] = [];
@@ -70,7 +91,7 @@ export async function dispatchMeetingInvitations(
     }
   }
 
-  // Exclude organizer and deduplicate by userId and normalized email
+  // Exclude acting user and deduplicate by userId and normalized email
   const seenUserIds = new Set<string>();
   const seenEmails = new Set<string>();
   const eligibleRecipients: MeetingParticipantInfo[] = [];
@@ -78,7 +99,7 @@ export async function dispatchMeetingInvitations(
 
   for (const p of populatedList) {
     const pid = p._id?.toString();
-    if (!pid || pid === organizerId || seenUserIds.has(pid)) {
+    if (!pid || pid === actorId || seenUserIds.has(pid)) {
       continue;
     }
     seenUserIds.add(pid);
@@ -101,6 +122,23 @@ export async function dispatchMeetingInvitations(
     });
   }
 
+  const startIstLabel = new Date(meeting.scheduledStartTime).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+  });
+
+  let notifTitle = `Meeting Scheduled: ${meeting.title}`;
+  let notifMessage = `A meeting for ${brandOrRoomName} has been scheduled for ${startIstLabel} IST.`;
+  if (eventType === 'updated') {
+    notifTitle = `Meeting Updated: ${meeting.title}`;
+    notifMessage = `Details for "${meeting.title}" (${brandOrRoomName}) were updated.`;
+  } else if (eventType === 'rescheduled') {
+    notifTitle = `Meeting Rescheduled: ${meeting.title}`;
+    notifMessage = `"${meeting.title}" (${brandOrRoomName}) has been rescheduled to ${startIstLabel} IST.`;
+  } else if (eventType === 'cancelled') {
+    notifTitle = `Meeting Cancelled: ${meeting.title}`;
+    notifMessage = `"${meeting.title}" (${brandOrRoomName}) scheduled for ${startIstLabel} IST was cancelled.`;
+  }
+
   let notifiedCount = 0;
   for (const recipient of eligibleRecipients) {
     const pid = recipient._id.toString();
@@ -110,16 +148,24 @@ export async function dispatchMeetingInvitations(
       ? `/deal-room/${dealRoomId}`
       : '/dashboard/meetings';
 
+    // Preserve C.4B.4 key pattern for v1 invite while scoping lifecycle events to eventType + version
+    const dedupKey =
+      eventType === 'invite' && version === 1
+        ? `${dedupPrefix}_${meeting._id}_${pid}`
+        : `${dedupPrefix}_${eventType}_v${version}_${meeting._id}_${pid}`;
+
     try {
       await NotificationService.createDeduplicatedNotification({
-        dedupKey: `${dedupPrefix}_${meeting._id}_${pid}`,
+        dedupKey,
         recipient: pid,
         type: notificationType,
-        title: `Meeting Scheduled: ${meeting.title}`,
-        message: `A meeting for ${brandOrRoomName} has been scheduled for ${new Date(meeting.scheduledStartTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST.`,
+        title: notifTitle,
+        message: notifMessage,
         actionUrl,
         metadata: {
           meetingId: meeting._id,
+          eventType,
+          meetingVersion: version,
           ...(dealRoomId ? { dealRoomId } : {}),
         },
       });
@@ -127,24 +173,35 @@ export async function dispatchMeetingInvitations(
     } catch (notifErr: any) {
       Logger.error('[MeetingInvite] In-app notification creation failed', {
         meetingId: meeting._id.toString(),
+        eventType,
         message: notifErr?.message || 'Unknown error',
       });
     }
   }
 
-  // Bounded concurrent email dispatch with atomic per-meeting recipient idempotency claim
   const dispatchResults = await Promise.allSettled(
     eligibleRecipients.map(async (recipient) => {
       const normalizedEmail = recipient.email!;
       const recipientPid = recipient._id.toString();
+      const claimKey =
+        eventType === 'invite' && version === 1
+          ? normalizedEmail
+          : `${eventType}_v${version}_${normalizedEmail}`;
+
+      const claimFilter =
+        eventType === 'invite' && version === 1
+          ? {
+              _id: meeting._id,
+              emailDispatchedRecipients: { $nin: [normalizedEmail, claimKey] },
+            }
+          : {
+              _id: meeting._id,
+              emailDispatchedRecipients: { $ne: claimKey },
+            };
+
       const claimed = await Meeting.findOneAndUpdate(
-        {
-          _id: meeting._id,
-          emailDispatchedRecipients: { $ne: normalizedEmail },
-        },
-        {
-          $addToSet: { emailDispatchedRecipients: normalizedEmail },
-        },
+        claimFilter,
+        { $addToSet: { emailDispatchedRecipients: claimKey } },
         { new: false }
       );
 
@@ -152,27 +209,79 @@ export async function dispatchMeetingInvitations(
         return 'skipped' as const;
       }
 
+      const idempotencyKey = `meeting-${meeting._id}-${eventType}-v${version}-${recipientPid}`;
+
       try {
-        const accepted = await EmailService.sendMeetingInvitationEmail({
-          to: normalizedEmail,
-          recipientName: recipient.fullName || 'Partner',
-          organizerName,
-          brandOrRoomName,
-          title: meeting.title,
-          meetingType: meeting.meetingType,
-          scheduledStartTime: meeting.scheduledStartTime,
-          scheduledEndTime: meeting.scheduledEndTime,
-          meetingUrl: meeting.meetingUrl,
-          agenda: meeting.agenda,
-          dealRoomUrl,
-          idempotencyKey: `meeting-${meeting._id}-invite-${recipientPid}`,
-        });
+        let accepted = false;
+        if (eventType === 'rescheduled' && previousStartTime && previousEndTime) {
+          accepted = await EmailService.sendMeetingRescheduledEmail({
+            to: normalizedEmail,
+            recipientName: recipient.fullName || 'Partner',
+            organizerName: actorName,
+            brandOrRoomName,
+            title: meeting.title,
+            meetingType: meeting.meetingType,
+            scheduledStartTime: meeting.scheduledStartTime,
+            scheduledEndTime: meeting.scheduledEndTime,
+            previousStartTime,
+            previousEndTime,
+            reason: reason || 'Schedule updated by organizer',
+            meetingUrl: meeting.meetingUrl,
+            agenda: meeting.agenda,
+            dealRoomUrl,
+            idempotencyKey,
+          });
+        } else if (eventType === 'cancelled') {
+          accepted = await EmailService.sendMeetingCancelledEmail({
+            to: normalizedEmail,
+            recipientName: recipient.fullName || 'Partner',
+            organizerName: actorName,
+            brandOrRoomName,
+            title: meeting.title,
+            meetingType: meeting.meetingType,
+            scheduledStartTime: meeting.scheduledStartTime,
+            scheduledEndTime: meeting.scheduledEndTime,
+            reason: reason || 'Cancelled by organizer',
+            agenda: meeting.agenda,
+            dealRoomUrl,
+            idempotencyKey,
+          });
+        } else if (eventType === 'updated') {
+          accepted = await EmailService.sendMeetingUpdatedEmail({
+            to: normalizedEmail,
+            recipientName: recipient.fullName || 'Partner',
+            organizerName: actorName,
+            brandOrRoomName,
+            title: meeting.title,
+            meetingType: meeting.meetingType,
+            scheduledStartTime: meeting.scheduledStartTime,
+            scheduledEndTime: meeting.scheduledEndTime,
+            meetingUrl: meeting.meetingUrl,
+            agenda: meeting.agenda,
+            dealRoomUrl,
+            idempotencyKey,
+          });
+        } else {
+          accepted = await EmailService.sendMeetingInvitationEmail({
+            to: normalizedEmail,
+            recipientName: recipient.fullName || 'Partner',
+            organizerName: actorName,
+            brandOrRoomName,
+            title: meeting.title,
+            meetingType: meeting.meetingType,
+            scheduledStartTime: meeting.scheduledStartTime,
+            scheduledEndTime: meeting.scheduledEndTime,
+            meetingUrl: meeting.meetingUrl,
+            agenda: meeting.agenda,
+            dealRoomUrl,
+            idempotencyKey,
+          });
+        }
 
         if (!accepted) {
-          // Explicit provider rejection -> allow future manual retry
           await Meeting.updateOne(
             { _id: meeting._id },
-            { $pull: { emailDispatchedRecipients: normalizedEmail } }
+            { $pull: { emailDispatchedRecipients: claimKey } }
           );
           return 'failed' as const;
         }
@@ -198,10 +307,28 @@ export async function dispatchMeetingInvitations(
 
   Logger.info('[MeetingInvite] Dispatch completed', {
     meetingId: meeting._id.toString(),
+    eventType,
+    meetingVersion: version,
     acceptedCount,
     failedCount,
     skippedCount,
   });
 
   return { notifiedCount, acceptedCount, failedCount, skippedCount };
+}
+
+export async function dispatchMeetingInvitations(
+  params: DispatchMeetingInvitationsParams
+): Promise<DispatchMeetingInvitationsResult> {
+  return dispatchMeetingLifecycleNotifications({
+    meeting: params.meeting,
+    eventType: 'invite',
+    actorId: params.organizerId,
+    actorName: params.organizerName,
+    brandOrRoomName: params.brandOrRoomName,
+    dedupPrefix: params.dedupPrefix,
+    notificationType: params.notificationType,
+    dealRoomId: params.dealRoomId,
+    actionUrlResolver: params.actionUrlResolver,
+  });
 }

@@ -11,6 +11,15 @@ import { User } from '../models/User';
 import { AuditLog } from '../models/AuditLog';
 import { Notification } from '../models/Notification';
 import { DealRoom } from '../models/DealRoom';
+import { dispatchMeetingInvitations } from '../services/meetingNotificationService';
+import {
+  MeetingLifecycleError,
+  authorizeMeetingAction,
+  atomicMeetingVersionUpdate,
+  sanitizeMeetingForViewer,
+  validateMeetingScheduleInputs,
+  validateMeetingStatusTransition,
+} from '../services/meetingLifecycleService';
 import {
   validateMandatoryDueDiligence,
   initializeTrustedSignatureParticipants,
@@ -966,7 +975,7 @@ export async function getCrmMeetings(req: Request, res: Response): Promise<any> 
   if (dealId) filter.relatedDeal = dealId;
   if (leadId) filter.relatedLead = leadId;
 
-  if (user.role === 'broker' && !brokerId) {
+  if (user.role === 'broker') {
     filter.participants = user._id;
   } else if (brokerId && brokerId !== 'ALL' && brokerId !== 'all') {
     filter.participants = brokerId;
@@ -976,11 +985,32 @@ export async function getCrmMeetings(req: Request, res: Response): Promise<any> 
     .populate('organizer', 'fullName email')
     .populate('participants', 'fullName email phone role')
     .populate('relatedFranchise', 'brandName logoUrl')
-    .populate('relatedDeal', 'dealTitle stage')
+    .populate('relatedDeal', 'dealTitle stage assignedBroker')
+    .populate('dealRoom', 'roomName assignedBroker broker')
     .populate('relatedLead', 'fullName company')
     .sort({ scheduledStartTime: -1 });
 
-  return sendSuccess(res, meetings);
+  const scopedMeetings =
+    user.role === 'broker'
+      ? meetings.filter((m: any) => {
+          const userId = user._id.toString();
+          if (m.dealRoom) {
+            const roomBroker = (
+              m.dealRoom.assignedBroker || m.dealRoom.broker
+            )?.toString();
+            return Boolean(roomBroker && roomBroker === userId);
+          }
+          if (m.relatedDeal?.assignedBroker) {
+            return m.relatedDeal.assignedBroker.toString() === userId;
+          }
+          return true;
+        })
+      : meetings;
+
+  return sendSuccess(
+    res,
+    scopedMeetings.map((m) => sanitizeMeetingForViewer(m, user.role))
+  );
 }
 
 export async function scheduleCrmMeeting(req: Request, res: Response): Promise<any> {
@@ -1000,80 +1030,103 @@ export async function scheduleCrmMeeting(req: Request, res: Response): Promise<a
     locationDetails,
   } = req.body;
 
-  const participants = Array.from(new Set([...(participantIds || []), user._id.toString()]));
-
-  const meeting = await Meeting.create({
-    title,
-    meetingType: meetingType || 'franchise_intro',
-    organizer: user._id,
-    participants,
-    scheduledStartTime: new Date(scheduledStartTime),
-    scheduledEndTime: new Date(scheduledEndTime),
-    relatedDeal: relatedDeal || undefined,
-    relatedLead: relatedLead || undefined,
-    relatedFranchise: relatedFranchise || undefined,
-    agenda,
-    notes: notes || '',
-    meetingUrl,
-    locationDetails,
-    status: 'scheduled',
-  });
-
-  // Log activity on linked Lead or Deal
-  if (relatedLead) {
-    await Lead.findByIdAndUpdate(relatedLead, {
-      $push: {
-        activities: {
-          type: 'meeting',
-          summary: `Meeting scheduled: "${title}" for ${new Date(scheduledStartTime).toLocaleString()}`,
-          performedBy: user._id,
-          timestamp: new Date(),
-        },
-      },
+  try {
+    const validated = validateMeetingScheduleInputs({
+      title,
+      agenda,
+      scheduledStartTime,
+      scheduledEndTime,
+      meetingUrl,
+      requireFutureStart: true,
+      requireTitleAndAgenda: true,
     });
-  }
 
-  if (relatedDeal) {
-    await BrokerageDeal.findByIdAndUpdate(relatedDeal, {
-      $push: {
-        activities: {
-          type: 'meeting',
-          summary: `Meeting scheduled: "${title}"`,
-          performedBy: user._id,
-          timestamp: new Date(),
-        },
-      },
+    const participants = Array.from(new Set([...(participantIds || []), user._id.toString()]));
+
+    const meeting = await Meeting.create({
+      title: String(title).trim(),
+      meetingType: meetingType || 'franchise_intro',
+      organizer: user._id,
+      participants,
+      scheduledStartTime: validated.start!,
+      scheduledEndTime: validated.end!,
+      relatedDeal: relatedDeal || undefined,
+      relatedLead: relatedLead || undefined,
+      relatedFranchise: relatedFranchise || undefined,
+      agenda: String(agenda).trim(),
+      notes: typeof notes === 'string' ? notes.trim() : '',
+      meetingUrl: validated.sanitizedUrl ?? '',
+      locationDetails: typeof locationDetails === 'string' ? locationDetails.trim() : '',
+      status: 'scheduled',
+      meetingVersion: 1,
     });
-  }
 
-  // Notify participants
-  for (const pid of participants) {
-    if (pid.toString() !== user._id.toString()) {
-      await Notification.create({
-        recipient: pid,
-        type: 'meeting',
-        title: `Meeting Scheduled: ${title}`,
-        message: `Meeting on ${new Date(scheduledStartTime).toLocaleString()} with ${user.fullName}`,
-        actionUrl: `/dashboard/meetings`,
+    // Log activity on linked Lead or Deal
+    if (relatedLead) {
+      await Lead.findByIdAndUpdate(relatedLead, {
+        $push: {
+          activities: {
+            type: 'meeting',
+            summary: `Meeting scheduled: "${meeting.title}" for ${new Date(meeting.scheduledStartTime).toLocaleString()}`,
+            performedBy: user._id,
+            timestamp: new Date(),
+          },
+        },
       });
     }
+
+    if (relatedDeal) {
+      await BrokerageDeal.findByIdAndUpdate(relatedDeal, {
+        $push: {
+          activities: {
+            type: 'meeting',
+            summary: `Meeting scheduled: "${meeting.title}"`,
+            performedBy: user._id,
+            timestamp: new Date(),
+          },
+        },
+      });
+    }
+
+    await meeting.populate('organizer', 'fullName email role');
+    await meeting.populate('participants', 'fullName email role');
+
+    await dispatchMeetingInvitations({
+      meeting,
+      organizerId: user._id.toString(),
+      organizerName: user.fullName || 'FranchiseBridge Advisory',
+      brandOrRoomName: 'FranchiseBridge Brokerage Consultation',
+      dedupPrefix: 'crm_meeting',
+      notificationType: 'meeting_invite',
+    });
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'MEETING_SCHEDULED',
+      entityType: 'Meeting',
+      entityId: meeting._id.toString(),
+      details: { meetingVersion: 1 },
+    });
+
+    return sendSuccess(
+      res,
+      sanitizeMeetingForViewer(meeting, user.role),
+      'Meeting scheduled successfully',
+      201
+    );
+  } catch (err: any) {
+    if (err instanceof MeetingLifecycleError) {
+      return sendError(res, err.message, err.statusCode);
+    }
+    throw err;
   }
-
-  await AuditLog.create({
-    actor: user._id,
-    actorRole: user.role,
-    actorEmail: user.email,
-    action: 'MEETING_SCHEDULED',
-    entityType: 'Meeting',
-    entityId: meeting._id.toString(),
-  });
-
-  return sendSuccess(res, meeting, 'Meeting scheduled successfully', 201);
 }
 
 export async function updateCrmMeetingStatus(req: Request, res: Response): Promise<any> {
   const { id } = req.params;
-  const { status, notes, actionItems } = req.body;
+  const { status, notes, actionItems, expectedVersion } = req.body;
   const user = req.user!;
 
   if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -1085,22 +1138,62 @@ export async function updateCrmMeetingStatus(req: Request, res: Response): Promi
     return sendError(res, 'Meeting not found', 404);
   }
 
-  meeting.status = status;
-  if (notes) meeting.notes = notes;
-  if (actionItems) meeting.actionItems = actionItems;
-  await meeting.save();
+  try {
+    const action =
+      status === 'completed' || status === 'no_show'
+        ? status
+        : status === 'cancelled'
+        ? 'cancel'
+        : 'edit';
+    await authorizeMeetingAction({ user, meeting, action });
 
-  await AuditLog.create({
-    actor: user._id,
-    actorRole: user.role,
-    actorEmail: user.email,
-    action: 'MEETING_STATUS_UPDATED',
-    entityType: 'Meeting',
-    entityId: meeting._id.toString(),
-    details: { status, notes },
-  });
+    if (status) {
+      validateMeetingStatusTransition(meeting.status, status, meeting);
+    }
 
-  return sendSuccess(res, meeting, 'Meeting status updated successfully');
+    const versionToCheck =
+      expectedVersion !== undefined ? Number(expectedVersion) : meeting.meetingVersion || 1;
+    const $set: Record<string, any> = {};
+    if (status) {
+      $set.status = status;
+      if (status === 'completed') {
+        $set.completedAt = new Date();
+        $set.completedBy = user._id;
+      } else if (status === 'no_show') {
+        $set.noShowAt = new Date();
+        $set.noShowBy = user._id;
+      }
+    }
+    if (typeof notes === 'string') $set.notes = notes.trim();
+    if (Array.isArray(actionItems)) $set.actionItems = actionItems;
+
+    const updated = await atomicMeetingVersionUpdate({
+      meetingId: meeting._id.toString(),
+      expectedVersion: versionToCheck,
+      update: { $set },
+    });
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'MEETING_STATUS_UPDATED',
+      entityType: 'Meeting',
+      entityId: updated._id.toString(),
+      details: { status: updated.status, meetingVersion: updated.meetingVersion },
+    });
+
+    return sendSuccess(
+      res,
+      sanitizeMeetingForViewer(updated, user.role),
+      'Meeting status updated successfully'
+    );
+  } catch (err: any) {
+    if (err instanceof MeetingLifecycleError) {
+      return sendError(res, err.message, err.statusCode);
+    }
+    throw err;
+  }
 }
 
 // -----------------------------------------------------------------------------

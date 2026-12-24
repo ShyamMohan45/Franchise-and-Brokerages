@@ -461,6 +461,243 @@ export class EmailService {
     });
   }
 
+  public static async sendMeetingUpdatedEmail(
+    params: MeetingInvitationEmailParams
+  ): Promise<boolean> {
+    const safeMeetingUrl = sanitizeHttpsUrl(params.meetingUrl);
+    const safeDealRoomUrl =
+      sanitizeAppLinkUrl(params.dealRoomUrl) ||
+      `${String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '')}/dashboard`;
+
+    const { dateLabel, startTimeLabel, endTimeLabel } = formatIstDateRange(
+      params.scheduledStartTime,
+      params.scheduledEndTime
+    );
+    const typeLabel = formatMeetingTypeLabel(params.meetingType);
+
+    const safeRecipient = escapeHtml(params.recipientName || 'Partner');
+    const safeOrganizer = escapeHtml(params.organizerName || 'FranchiseBridge Advisory');
+    const safeContext = escapeHtml(params.brandOrRoomName || 'FranchiseBridge Deal Room');
+    const safeTitle = escapeHtml(params.title);
+    const safeAgenda = escapeHtml(params.agenda).replace(/\r?\n/g, '<br/>');
+
+    const joinBlockHtml = safeMeetingUrl
+      ? `<a href="${escapeHtml(safeMeetingUrl)}" style="background-color: #3563FF; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block; margin-right: 10px;">Join Meeting</a>`
+      : `<p style="color: #475569; font-size: 13px; background-color: #F1F5F9; padding: 10px 14px; border-radius: 6px; margin: 0 0 16px 0;">Meeting join details will be shared separately.</p>`;
+
+    return this.sendEmail({
+      to: params.to,
+      subject: `FranchiseBridge Meeting Updated: ${params.title} (${dateLabel})`,
+      idempotencyKey: params.idempotencyKey,
+      text: [
+        `Hello ${params.recipientName || 'Partner'},`,
+        '',
+        `${params.organizerName || 'FranchiseBridge Advisory'} updated the details for "${params.title}" (${params.brandOrRoomName || 'FranchiseBridge Deal Room'}).`,
+        `Date: ${dateLabel}`,
+        `Time: ${startTimeLabel} - ${endTimeLabel}`,
+        `Type: ${typeLabel}`,
+        `Agenda: ${params.agenda}`,
+        safeMeetingUrl
+          ? `Join Meeting: ${safeMeetingUrl}`
+          : 'Meeting join details will be shared separately.',
+        `View Deal Room: ${safeDealRoomUrl}`,
+      ].join('\n'),
+      html: `
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+        <body style="margin: 0; padding: 0; background-color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;">
+          <div style="max-width: 600px; margin: 32px auto; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden;">
+            <div style="background-color: #14243A; padding: 20px 28px;">
+              <span style="font-size: 20px; font-weight: 700; color: #FFFFFF;">Franchise<span style="color: #3563FF;">Bridge</span></span>
+              <span style="display: block; font-size: 11px; color: #94A3B8; text-transform: uppercase; letter-spacing: 0.8px; margin-top: 4px;">Meeting Details Updated</span>
+            </div>
+            <div style="padding: 28px;">
+              <p style="color: #334155; font-size: 14px; margin: 0 0 12px 0;">Hello <strong>${safeRecipient}</strong>,</p>
+              <p style="color: #475569; font-size: 14px; line-height: 22px; margin: 0 0 20px 0;">
+                <strong>${safeOrganizer}</strong> updated the meeting details for <strong>${safeContext}</strong>.
+              </p>
+              <div style="background-color: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; padding: 16px 20px; margin-bottom: 20px;">
+                <div style="font-size: 16px; font-weight: 700; color: #0F172A; margin-bottom: 10px;">${safeTitle}</div>
+                <div style="font-size: 13px; color: #334155; line-height: 22px;">
+                  <div><strong>Date:</strong> ${escapeHtml(dateLabel)}</div>
+                  <div><strong>Time:</strong> ${escapeHtml(startTimeLabel)} – ${escapeHtml(endTimeLabel)}</div>
+                  <div><strong>Type:</strong> ${escapeHtml(typeLabel)}</div>
+                </div>
+                <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid #E2E8F0; font-size: 13px; color: #475569;">
+                  <strong>Updated Agenda:</strong><br/>${safeAgenda}
+                </div>
+              </div>
+              <div style="margin: 22px 0;">
+                ${joinBlockHtml}
+                <a href="${escapeHtml(safeDealRoomUrl)}" style="background-color: #0F172A; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">View Deal Room</a>
+              </div>
+            </div>
+          </div>
+        </body>
+        </html>
+      `,
+    });
+  }
+
+  public static async sendMeetingRescheduledEmail(
+    params: MeetingInvitationEmailParams & {
+      previousStartTime: Date | string;
+      previousEndTime: Date | string;
+      reason: string;
+    }
+  ): Promise<boolean> {
+    const safeMeetingUrl = sanitizeHttpsUrl(params.meetingUrl);
+    const safeDealRoomUrl =
+      sanitizeAppLinkUrl(params.dealRoomUrl) ||
+      `${String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '')}/dashboard`;
+
+    const prevIst = formatIstDateRange(params.previousStartTime, params.previousEndTime);
+    const nextIst = formatIstDateRange(params.scheduledStartTime, params.scheduledEndTime);
+    const typeLabel = formatMeetingTypeLabel(params.meetingType);
+
+    const safeRecipient = escapeHtml(params.recipientName || 'Partner');
+    const safeOrganizer = escapeHtml(params.organizerName || 'FranchiseBridge Advisory');
+    const safeContext = escapeHtml(params.brandOrRoomName || 'FranchiseBridge Deal Room');
+    const safeTitle = escapeHtml(params.title);
+    const safeReason = escapeHtml(params.reason).replace(/\r?\n/g, '<br/>');
+    const safeAgenda = escapeHtml(params.agenda).replace(/\r?\n/g, '<br/>');
+
+    const joinBlockHtml = safeMeetingUrl
+      ? `<a href="${escapeHtml(safeMeetingUrl)}" style="background-color: #3563FF; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block; margin-right: 10px;">Join Meeting</a>`
+      : `<p style="color: #475569; font-size: 13px; background-color: #F1F5F9; padding: 10px 14px; border-radius: 6px; margin: 0 0 16px 0;">Meeting join details will be shared separately.</p>`;
+
+    return this.sendEmail({
+      to: params.to,
+      subject: `FranchiseBridge Meeting Rescheduled: ${params.title} (${nextIst.dateLabel})`,
+      idempotencyKey: params.idempotencyKey,
+      text: [
+        `Hello ${params.recipientName || 'Partner'},`,
+        '',
+        `${params.organizerName || 'FranchiseBridge Advisory'} has rescheduled "${params.title}" (${params.brandOrRoomName || 'FranchiseBridge Deal Room'}).`,
+        '',
+        `Previous Time: ${prevIst.dateLabel}, ${prevIst.startTimeLabel} - ${prevIst.endTimeLabel}`,
+        `New Time: ${nextIst.dateLabel}, ${nextIst.startTimeLabel} - ${nextIst.endTimeLabel}`,
+        `Type: ${typeLabel}`,
+        `Reason: ${params.reason}`,
+        `Agenda: ${params.agenda}`,
+        '',
+        safeMeetingUrl
+          ? `Join Meeting: ${safeMeetingUrl}`
+          : 'Meeting join details will be shared separately.',
+        `View Deal Room: ${safeDealRoomUrl}`,
+      ].join('\n'),
+      html: `
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+        <body style="margin: 0; padding: 0; background-color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;">
+          <div style="max-width: 600px; margin: 32px auto; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden;">
+            <div style="background-color: #14243A; padding: 20px 28px;">
+              <span style="font-size: 20px; font-weight: 700; color: #FFFFFF;">Franchise<span style="color: #3563FF;">Bridge</span></span>
+              <span style="display: block; font-size: 11px; color: #FBBF24; text-transform: uppercase; letter-spacing: 0.8px; margin-top: 4px;">Meeting Rescheduled</span>
+            </div>
+            <div style="padding: 28px;">
+              <p style="color: #334155; font-size: 14px; margin: 0 0 12px 0;">Hello <strong>${safeRecipient}</strong>,</p>
+              <p style="color: #475569; font-size: 14px; line-height: 22px; margin: 0 0 20px 0;">
+                <strong>${safeOrganizer}</strong> has rescheduled your session for <strong>${safeContext}</strong>.
+              </p>
+              <div style="background-color: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; padding: 16px 20px; margin-bottom: 20px;">
+                <div style="font-size: 16px; font-weight: 700; color: #0F172A; margin-bottom: 10px;">${safeTitle}</div>
+                <div style="font-size: 13px; color: #64748B; text-decoration: line-through; margin-bottom: 6px;">
+                  <strong>Previous:</strong> ${escapeHtml(prevIst.dateLabel)}, ${escapeHtml(prevIst.startTimeLabel)} – ${escapeHtml(prevIst.endTimeLabel)}
+                </div>
+                <div style="font-size: 13px; color: #0F172A; font-weight: 600; margin-bottom: 8px;">
+                  <strong>New Time:</strong> ${escapeHtml(nextIst.dateLabel)}, ${escapeHtml(nextIst.startTimeLabel)} – ${escapeHtml(nextIst.endTimeLabel)}
+                </div>
+                <div style="font-size: 13px; color: #334155;"><strong>Type:</strong> ${escapeHtml(typeLabel)}</div>
+                <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid #E2E8F0; font-size: 13px; color: #334155;">
+                  <strong>Reason:</strong> ${safeReason}
+                </div>
+                <div style="margin-top: 10px; font-size: 13px; color: #475569;">
+                  <strong>Agenda:</strong><br/>${safeAgenda}
+                </div>
+              </div>
+              <div style="margin: 22px 0;">
+                ${joinBlockHtml}
+                <a href="${escapeHtml(safeDealRoomUrl)}" style="background-color: #0F172A; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">View Deal Room</a>
+              </div>
+            </div>
+          </div>
+        </body>
+        </html>
+      `,
+    });
+  }
+
+  public static async sendMeetingCancelledEmail(
+    params: Omit<MeetingInvitationEmailParams, 'meetingUrl'> & { reason: string }
+  ): Promise<boolean> {
+    const safeDealRoomUrl =
+      sanitizeAppLinkUrl(params.dealRoomUrl) ||
+      `${String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '')}/dashboard`;
+
+    const { dateLabel, startTimeLabel, endTimeLabel } = formatIstDateRange(
+      params.scheduledStartTime,
+      params.scheduledEndTime
+    );
+
+    const safeRecipient = escapeHtml(params.recipientName || 'Partner');
+    const safeOrganizer = escapeHtml(params.organizerName || 'FranchiseBridge Advisory');
+    const safeContext = escapeHtml(params.brandOrRoomName || 'FranchiseBridge Deal Room');
+    const safeTitle = escapeHtml(params.title);
+    const safeReason = escapeHtml(params.reason).replace(/\r?\n/g, '<br/>');
+
+    return this.sendEmail({
+      to: params.to,
+      subject: `FranchiseBridge Meeting Cancelled: ${params.title} (${dateLabel})`,
+      idempotencyKey: params.idempotencyKey,
+      text: [
+        `Hello ${params.recipientName || 'Partner'},`,
+        '',
+        `STATUS: CANCELLED`,
+        `${params.organizerName || 'FranchiseBridge Advisory'} has cancelled "${params.title}" for ${params.brandOrRoomName || 'FranchiseBridge Deal Room'}.`,
+        `Scheduled Time: ${dateLabel}, ${startTimeLabel} - ${endTimeLabel}`,
+        `Cancellation Reason: ${params.reason}`,
+        '',
+        `View Deal Room: ${safeDealRoomUrl}`,
+      ].join('\n'),
+      html: `
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+        <body style="margin: 0; padding: 0; background-color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;">
+          <div style="max-width: 600px; margin: 32px auto; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden;">
+            <div style="background-color: #14243A; padding: 20px 28px;">
+              <span style="font-size: 20px; font-weight: 700; color: #FFFFFF;">Franchise<span style="color: #3563FF;">Bridge</span></span>
+              <span style="display: block; font-size: 11px; color: #FDA4AF; text-transform: uppercase; letter-spacing: 0.8px; margin-top: 4px;">Meeting Cancelled</span>
+            </div>
+            <div style="padding: 28px;">
+              <p style="color: #334155; font-size: 14px; margin: 0 0 12px 0;">Hello <strong>${safeRecipient}</strong>,</p>
+              <p style="color: #475569; font-size: 14px; line-height: 22px; margin: 0 0 20px 0;">
+                <strong>${safeOrganizer}</strong> has cancelled the scheduled meeting for <strong>${safeContext}</strong>.
+              </p>
+              <div style="background-color: #FFF1F2; border: 1px solid #FECDD3; border-radius: 10px; padding: 16px 20px; margin-bottom: 20px;">
+                <div style="font-size: 11px; font-weight: 700; color: #BE123C; text-transform: uppercase; margin-bottom: 6px;">Status: Cancelled</div>
+                <div style="font-size: 16px; font-weight: 700; color: #0F172A; margin-bottom: 8px;">${safeTitle}</div>
+                <div style="font-size: 13px; color: #334155; margin-bottom: 8px;">
+                  <strong>Original Time:</strong> ${escapeHtml(dateLabel)}, ${escapeHtml(startTimeLabel)} – ${escapeHtml(endTimeLabel)}
+                </div>
+                <div style="font-size: 13px; color: #881337;">
+                  <strong>Cancellation Reason:</strong> ${safeReason}
+                </div>
+              </div>
+              <div style="margin: 22px 0;">
+                <a href="${escapeHtml(safeDealRoomUrl)}" style="background-color: #0F172A; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">View Deal Room</a>
+              </div>
+            </div>
+          </div>
+        </body>
+        </html>
+      `,
+    });
+  }
+
   public static async sendFinancialEventEmail(params: {
     to: string;
     subject: string;
