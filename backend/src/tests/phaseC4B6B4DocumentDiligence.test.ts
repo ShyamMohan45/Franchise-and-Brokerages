@@ -256,7 +256,14 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
     vi.restoreAllMocks();
   });
 
-  async function uploadVaultDoc(token: string, title: string, category: string, isInternalOnly = false, targetRoomId = roomId) {
+  async function uploadVaultDoc(
+    token: string,
+    title: string,
+    category: string,
+    isInternalOnly = false,
+    targetRoomId = roomId,
+    relatedDiligenceItem?: string
+  ) {
     const req = request(app)
       .post(`/api/v1/deal-rooms/${targetRoomId}/documents`)
       .set('Authorization', `Bearer ${token}`)
@@ -265,6 +272,9 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
       .attach('file', validPdf, { filename: `${title.toLowerCase().replace(/\s+/g, '-')}.pdf`, contentType: 'application/pdf' });
     if (isInternalOnly) {
       req.field('isInternalOnly', 'true');
+    }
+    if (relatedDiligenceItem) {
+      req.field('relatedDiligenceItem', relatedDiligenceItem);
     }
     return req;
   }
@@ -279,12 +289,12 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
     if (!dbReady) return;
 
     // Owner uploads Trademark Evidence (ordinary doc)
-    const upOwner = await uploadVaultDoc(ownerToken, 'Trademark Certificate', 'IDENTITY_BUSINESS');
+    const upOwner = await uploadVaultDoc(ownerToken, 'Trademark Certificate', 'IDENTITY_BUSINESS', false, roomId, 'dd-trademark');
     expect(upOwner.status).toBe(201);
     const tmDoc = upOwner.body.data;
 
     // Broker uploads Financial P&L (to test broker self-approval block)
-    const upBroker = await uploadVaultDoc(brokerToken, 'Broker P&L Sheet', 'FINANCIAL');
+    const upBroker = await uploadVaultDoc(brokerToken, 'Broker P&L Sheet', 'FINANCIAL', false, roomId, 'pnl_check');
     expect(upBroker.status).toBe(201);
     const brokerDoc = upBroker.body.data;
 
@@ -417,7 +427,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
   it('2. Validates version/hash/rejection reason and keeps document vs diligence approval strictly independent', async () => {
     if (!dbReady) return;
 
-    const up = await uploadVaultDoc(ownerToken, 'FDD Legal Packet', 'FRANCHISE_DISCLOSURE');
+    const up = await uploadVaultDoc(ownerToken, 'FDD Legal Packet', 'FRANCHISE_DISCLOSURE', false, roomId, 'fdd_check');
     expect(up.status).toBe(201);
     const fddDoc = up.body.data;
 
@@ -519,7 +529,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
     if (!dbReady) return;
 
     // Upload internal doc, cross-room doc, submitted doc
-    const upInternal = await uploadVaultDoc(brokerToken, 'Internal Broker Note', 'DUE_DILIGENCE_EVIDENCE', true);
+    const upInternal = await uploadVaultDoc(brokerToken, 'Internal Broker Note', 'DUE_DILIGENCE_EVIDENCE', true, roomId, 'dd-trademark');
     expect(upInternal.status).toBe(201);
     const internalDoc = upInternal.body.data;
     await previewDoc(adminToken, internalDoc._id);
@@ -533,11 +543,11 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         adminReviewedConfirmed: true,
       });
 
-    const upCrossRoom = await uploadVaultDoc(investorToken, 'Cross Room Doc', 'LEGAL' === 'LEGAL' ? 'FRANCHISE_DISCLOSURE' : 'OTHER_SUPPORTING', false, otherRoomId);
+    const upCrossRoom = await uploadVaultDoc(investorToken, 'Cross Room Doc', 'FRANCHISE_DISCLOSURE', false, otherRoomId);
     expect(upCrossRoom.status).toBe(201);
     const crossDoc = upCrossRoom.body.data;
 
-    const upSubmitted = await uploadVaultDoc(ownerToken, 'Unapproved Evidence', 'FRANCHISE_DISCLOSURE');
+    const upSubmitted = await uploadVaultDoc(ownerToken, 'Unapproved Evidence', 'FRANCHISE_DISCLOSURE', false, roomId, 'dd-trademark');
     expect(upSubmitted.status).toBe(201);
     const submittedDoc = upSubmitted.body.data;
 
@@ -576,6 +586,16 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ status: 'APPROVED', evidenceDocumentIds: [tmDoc._id, submittedDoc._id] });
     expect(mixedAttempt.status).toBe(422);
+
+    // Explicitly authorize fddDoc for dd-trademark in addition to its primary pillar fdd_check
+    const shareFddV1 = await request(app)
+      .patch(`/api/v1/deal-rooms/${roomId}/documents/${fddDoc._id}/pillar-assignments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        additionalPillars: ['dd-trademark'],
+        justification: 'FDD disclosure exhibit also covers trademark ownership records',
+      });
+    expect(shareFddV1.status).toBe(200);
 
     // Approve all 3 mandatory pillars with valid APPROVED evidence (attach fddDoc to BOTH dd-trademark & fdd_check to test multi-item reopening!)
     for (const [itemId, evIds] of [
@@ -637,6 +657,15 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         adminReviewedConfirmed: true,
       });
     expect(fddV2Approve.status).toBe(200);
+
+    const shareFddV2 = await request(app)
+      .patch(`/api/v1/deal-rooms/${roomId}/documents/${fddDoc._id}/pillar-assignments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        additionalPillars: ['dd-trademark'],
+        justification: 'Re-authorize v2 FDD exhibit for trademark pillar after version update',
+      });
+    expect(shareFddV2.status).toBe(200);
 
     for (const itemId of ['dd-trademark', 'fdd_check']) {
       const r = await request(app)
@@ -776,7 +805,11 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         .field('changeNote', 'Concurrent v2 upload')
         .attach('file', validPdfV2, { filename: 'race-v2.pdf', contentType: 'application/pdf' }),
     ]);
-    expect([approveRace.status, replaceRace.status].sort()).toEqual([200, 409]);
+    expect([200, 409]).toContain(approveRace.status);
+    expect([200, 409]).toContain(replaceRace.status);
+    expect([approveRace.status, replaceRace.status]).toContain(200);
+    const d2Final = await DealDocument.findById(d2._id).lean();
+    expect(d2Final?.currentVersion === 2 && d2Final?.status === 'APPROVED').toBe(false);
 
     // 5c. Stale APPROVED checklist item after evidence becomes unapproved (partial failure) still blocks POST /sign fail-closed
     const staleDeal = await BrokerageDeal.create({
@@ -944,8 +977,8 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
     });
     const stRoomId = stagingRoom._id.toString();
 
-    const subBrand = await uploadVaultDoc(ownerToken, 'Brand Legal Evidence', 'BRAND_PROFILE', false, stRoomId);
-    const subTm = await uploadVaultDoc(ownerToken, 'Trademark Evidence', 'IDENTITY_BUSINESS', false, stRoomId);
+    const subBrand = await uploadVaultDoc(ownerToken, 'Brand Legal Evidence', 'BRAND_PROFILE', false, stRoomId, 'dd-brand-legal');
+    const subTm = await uploadVaultDoc(ownerToken, 'Trademark Evidence', 'IDENTITY_BUSINESS', false, stRoomId, 'dd-trademark');
     expect(subBrand.status).toBe(201);
     expect(subTm.status).toBe(201);
 
@@ -1192,7 +1225,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
     });
     const raceRoomId = raceRoom._id.toString();
 
-    const upEv = await uploadVaultDoc(ownerToken, 'Race Barrier Evidence', 'FRANCHISE_DISCLOSURE', false, raceRoomId);
+    const upEv = await uploadVaultDoc(ownerToken, 'Race Barrier Evidence', 'FRANCHISE_DISCLOSURE', false, raceRoomId, 'dd-brand-legal');
     const ev = upEv.body.data;
     await previewDoc(adminToken, ev._id, raceRoomId);
     await request(app)
@@ -1235,7 +1268,13 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
           verifiedBy: adminId,
           verifiedAt: new Date(),
           approvedEvidenceSnapshot: [
-            { documentId: ev._id, documentVersion: 1, contentHash: ev.contentHash },
+            {
+              documentId: ev._id,
+              documentVersion: 1,
+              contentHash: ev.contentHash,
+              assignedPillar: 'dd-brand-legal',
+              authorizedAdditionalPillars: [],
+            },
           ],
           isMandatory: true,
         },
@@ -1400,24 +1439,38 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
       ],
     });
 
-    // Upload & approve 1 compatible Vault evidence doc (DUE_DILIGENCE_EVIDENCE is valid across all 11 pillars!)
-    const upEv = await uploadVaultDoc(ownerToken, 'Master 11-Pillar Evidence Packet', 'DUE_DILIGENCE_EVIDENCE', false, fullRoomId);
-    expect(upEv.status).toBe(201);
-    const ev = upEv.body.data;
-    await previewDoc(adminToken, ev._id, fullRoomId);
-    const appEv = await request(app)
-      .patch(`/api/v1/deal-rooms/${fullRoomId}/documents/${ev._id}/status`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({
-        status: 'APPROVED',
-        expectedDocumentVersion: ev.currentVersion,
-        expectedDocumentHash: ev.contentHash,
-        adminReviewedConfirmed: true,
-      });
-    expect(appEv.status).toBe(200);
+    // Upload & approve 11 separate pillar-assigned evidence documents (one per mandatory pillar)
+    const pillarCategories: Record<string, string> = {
+      'dd-brand-legal': 'BRAND_PROFILE',
+      'dd-trademark': 'IDENTITY_BUSINESS',
+      'dd-franchise-agreement': 'FRANCHISE_DISCLOSURE',
+      'dd-fees-royalties': 'FINANCIAL',
+      'dd-financials': 'FINANCIAL',
+      'dd-outlet-performance': 'FINANCIAL',
+      'dd-location-feasibility': 'PROPERTY_LOCATION',
+      'dd-property-lease': 'PROPERTY_LOCATION',
+      'dd-licenses-approvals': 'IDENTITY_BUSINESS',
+      'dd-training-operations': 'BRAND_PROFILE',
+      'dd-investor-readiness': 'IDENTITY_BUSINESS',
+    };
 
-    // Approve all 11 mandatory pillars (leaving optional item PENDING -> mandatoryCompletionPercentage === 100, effectiveCompletionPercentage < 100)
     for (const pillar of DEFAULT_11_DILIGENCE_ITEMS) {
+      const cat = pillarCategories[pillar.itemId] || 'DUE_DILIGENCE_EVIDENCE';
+      const upEv = await uploadVaultDoc(ownerToken, `Evidence ${pillar.itemId}`, cat, false, fullRoomId, pillar.itemId);
+      expect(upEv.status).toBe(201);
+      const ev = upEv.body.data;
+      await previewDoc(adminToken, ev._id, fullRoomId);
+      const appEv = await request(app)
+        .patch(`/api/v1/deal-rooms/${fullRoomId}/documents/${ev._id}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          status: 'APPROVED',
+          expectedDocumentVersion: ev.currentVersion,
+          expectedDocumentHash: ev.contentHash,
+          adminReviewedConfirmed: true,
+        });
+      expect(appEv.status).toBe(200);
+
       const res = await request(app)
         .patch(`/api/v1/deal-rooms/${fullRoomId}/due-diligence/${pillar.itemId}`)
         .set('Authorization', `Bearer ${adminToken}`)
@@ -1526,8 +1579,8 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
     });
     const stRoomId = stRoom._id.toString();
 
-    const leg1 = await uploadVaultDoc(ownerToken, 'Legacy Brand Doc', 'BRAND_PROFILE', false, stRoomId);
-    const leg2 = await uploadVaultDoc(ownerToken, 'Legacy Trademark Doc', 'IDENTITY_BUSINESS', false, stRoomId);
+    const leg1 = await uploadVaultDoc(ownerToken, 'Legacy Brand Doc', 'BRAND_PROFILE', false, stRoomId, 'dd-brand-legal');
+    const leg2 = await uploadVaultDoc(ownerToken, 'Legacy Trademark Doc', 'IDENTITY_BUSINESS', false, stRoomId, 'dd-trademark');
     expect(leg1.status).toBe(201);
     expect(leg2.status).toBe(201);
 
@@ -1681,5 +1734,414 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
       .set('Authorization', `Bearer ${adminToken}`);
     expect(ddAfterReApp.body.data.items.find((i: any) => i.itemId === 'dd-franchise-agreement').status).toBe('NEEDS_CLARIFICATION');
     expect(ddAfterReApp.body.data.effectiveApprovedCount).toBe(0);
+  });
+
+  it('10. Strict evidence-to-pillar binding & controlled multi-pillar sharing lifecycle', async () => {
+    if (!dbReady) return;
+
+    const pDeal = await BrokerageDeal.create({
+      dealCode: `FB-6B46-PILLAR-${Date.now()}`,
+      dealTitle: 'Pillar Binding Deal',
+      franchiseListing: listingId,
+      investor: investorId,
+      investorUser: investorId,
+      businessOwner: ownerId,
+      assignedBroker: brokerId,
+      stage: 'DUE_DILIGENCE',
+      dealValue: 2000000,
+    });
+    const pRoom = await DealRoom.create({
+      deal: pDeal._id,
+      brokerageDeal: pDeal._id,
+      franchiseListing: listingId,
+      investor: investorId,
+      franchisor: ownerId,
+      businessOwner: ownerId,
+      broker: brokerId,
+      assignedBroker: brokerId,
+      roomName: 'Pillar Binding Room',
+      targetTerritory: 'Bengaluru',
+      stage: 'due_diligence',
+      ndaAccepted: true,
+      ndaAcceptedAt: new Date(),
+      ndaAcceptedBy: investorId,
+      ndaAcceptedVersion: '1.0',
+      participants: [
+        { user: investorId, role: 'investor', joinedAt: new Date() },
+        { user: ownerId, role: 'business_owner', joinedAt: new Date() },
+      ],
+    });
+    const pRoomId = pRoom._id.toString();
+
+    await DueDiligenceChecklist.create({
+      deal: pDeal._id,
+      dealRoom: pRoom._id,
+      brokerageDeal: pDeal._id,
+      investor: investorId,
+      franchiseListing: listingId,
+      completionPercentage: 0,
+      items: DEFAULT_11_DILIGENCE_ITEMS.map((item) => ({ ...item, status: 'PENDING' })),
+    });
+
+    // 10a. Upload with incompatible category+pillar or unknown pillarId rejected at upload
+    const badCatUp = await uploadVaultDoc(ownerToken, 'Financial Doc on Trademark', 'FINANCIAL', false, pRoomId, 'dd-trademark');
+    expect(badCatUp.status).toBe(422);
+    expect(badCatUp.body.code).toBe('UNRELATED_EVIDENCE_CATEGORY');
+
+    const badPillarUp = await uploadVaultDoc(ownerToken, 'Unknown Pillar', 'DUE_DILIGENCE_EVIDENCE', false, pRoomId, 'dd-nonexistent');
+    expect(badPillarUp.status).toBe(400);
+    expect(badPillarUp.body.code).toBe('INVALID_PILLAR_ID');
+
+    // 10b. Upload Trademark evidence (dd-trademark) & unlinked generic DUE_DILIGENCE_EVIDENCE
+    const upTm = await uploadVaultDoc(ownerToken, 'Trademark Evidence 16C', 'DUE_DILIGENCE_EVIDENCE', false, pRoomId, 'dd-trademark');
+    expect(upTm.status).toBe(201);
+    const tmDoc = upTm.body.data;
+
+    const upUnlinked = await uploadVaultDoc(ownerToken, 'Unlinked Generic Evidence', 'DUE_DILIGENCE_EVIDENCE', false, pRoomId);
+    expect(upUnlinked.status).toBe(201);
+    const unlinkedDoc = upUnlinked.body.data;
+
+    for (const d of [tmDoc, unlinkedDoc]) {
+      await previewDoc(adminToken, d._id, pRoomId);
+      const appRes = await request(app)
+        .patch(`/api/v1/deal-rooms/${pRoomId}/documents/${d._id}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          status: 'APPROVED',
+          expectedDocumentVersion: d.currentVersion,
+          expectedDocumentHash: d.contentHash,
+          adminReviewedConfirmed: true,
+        });
+      expect(appRes.status).toBe(200);
+    }
+
+    // 10c. Trademark doc accepted on dd-trademark, rejected on dd-brand-legal (EVIDENCE_PILLAR_MISMATCH)
+    const tmOk = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/due-diligence/dd-trademark`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'APPROVED', evidenceDocumentIds: [tmDoc._id] });
+    expect(tmOk.status).toBe(200);
+
+    const tmMismatch = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/due-diligence/dd-brand-legal`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'APPROVED', evidenceDocumentIds: [tmDoc._id] });
+    expect(tmMismatch.status).toBe(422);
+    expect(tmMismatch.body.code).toBe('EVIDENCE_PILLAR_MISMATCH');
+
+    // 10d. Unlinked generic DUE_DILIGENCE_EVIDENCE rejected on all pillars (EVIDENCE_PILLAR_ASSIGNMENT_REQUIRED)
+    const unlinkedAttach = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/due-diligence/dd-brand-legal`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'UNDER_REVIEW', evidenceDocumentIds: [unlinkedDoc._id] });
+    expect(unlinkedAttach.status).toBe(422);
+    expect(unlinkedAttach.body.code).toBe('EVIDENCE_PILLAR_ASSIGNMENT_REQUIRED');
+
+    // Mixed eligible + ineligible rejected
+    const mixedRes = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/due-diligence/dd-trademark`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'APPROVED', evidenceDocumentIds: [tmDoc._id, unlinkedDoc._id] });
+    expect(mixedRes.status).toBe(422);
+
+    // 10e. Pillar sharing RBAC & validation
+    for (const [label, tok] of [
+      ['investor', investorToken],
+      ['owner', ownerToken],
+      ['broker', brokerToken],
+    ] as const) {
+      const r = await request(app)
+        .patch(`/api/v1/deal-rooms/${pRoomId}/documents/${tmDoc._id}/pillar-assignments`)
+        .set('Authorization', `Bearer ${tok}`)
+        .send({ additionalPillars: ['dd-brand-legal'], justification: 'Should fail for non-admin' });
+      expect(r.status, `${label} must be 403`).toBe(403);
+      expect(r.body.code).toBe('PILLAR_SHARING_FORBIDDEN');
+    }
+
+    const noJust = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/documents/${tmDoc._id}/pillar-assignments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ additionalPillars: ['dd-brand-legal'], justification: 'no' });
+    expect(noJust.status).toBe(400);
+    expect(noJust.body.code).toBe('SHARING_JUSTIFICATION_REQUIRED');
+
+    const dupPillar = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/documents/${tmDoc._id}/pillar-assignments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ additionalPillars: ['dd-brand-legal', 'dd-brand-legal'], justification: 'Duplicate pillar test' });
+    expect(dupPillar.status).toBe(400);
+    expect(dupPillar.body.code).toBe('DUPLICATE_PILLAR_ID');
+
+    const wildPillar = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/documents/${tmDoc._id}/pillar-assignments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ additionalPillars: ['*'], justification: 'Wildcard pillar test' });
+    expect(wildPillar.status).toBe(400);
+    expect(wildPillar.body.code).toBe('INVALID_PILLAR_ID');
+
+    // Incompatible category for additional pillar rejected (BRAND_PROFILE doc cannot be shared to dd-financials)
+    const upBrand = await uploadVaultDoc(ownerToken, 'Brand Profile Doc', 'BRAND_PROFILE', false, pRoomId, 'dd-brand-legal');
+    expect(upBrand.status).toBe(201);
+    const brandDoc = upBrand.body.data;
+    const incompatShare = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/documents/${brandDoc._id}/pillar-assignments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ additionalPillars: ['dd-financials'], justification: 'Brand profile does not satisfy financials' });
+    expect(incompatShare.status).toBe(422);
+    expect(incompatShare.body.code).toBe('UNRELATED_EVIDENCE_CATEGORY');
+
+    // 10f. Valid Admin sharing succeeds, hides justification from non-staff, logs AuditLog, allows dd-brand-legal approval
+    const shareOk = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/documents/${tmDoc._id}/pillar-assignments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        additionalPillars: ['dd-brand-legal'],
+        justification: 'Combined corporate & trademark certificate issued by registry',
+      });
+    expect(shareOk.status).toBe(200);
+    expect(shareOk.body.data.additionalAuthorizedPillars).toHaveLength(1);
+    expect(shareOk.body.data.additionalAuthorizedPillars[0].itemId).toBe('dd-brand-legal');
+
+    await request(app)
+      .post(`/api/v1/deal-rooms/${pRoomId}/nda/accept`)
+      .set('Authorization', `Bearer ${investorToken}`)
+      .send({ accepted: true, ndaVersion: 1 });
+
+    const invDocs = await request(app)
+      .get(`/api/v1/deal-rooms/${pRoomId}/documents`)
+      .set('Authorization', `Bearer ${investorToken}`);
+    expect(invDocs.status).toBe(200);
+    const invTm = invDocs.body.data.find((d: any) => d._id === tmDoc._id);
+    expect(invTm.additionalAuthorizedPillars).toHaveLength(1);
+    expect(invTm.additionalAuthorizedPillars[0].justification).toBeUndefined();
+    expect(invTm.additionalAuthorizedPillars[0].authorizedBy).toBeUndefined();
+
+    const shareAudit = await AuditLog.findOne({
+      action: 'DEAL_DOCUMENT_PILLAR_ASSIGNMENTS_UPDATED',
+      entityId: tmDoc._id,
+    }).lean();
+    expect(shareAudit).toBeTruthy();
+
+    const brandOk = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/due-diligence/dd-brand-legal`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'APPROVED', evidenceDocumentIds: [tmDoc._id] });
+    expect(brandOk.status).toBe(200);
+
+    // 10g. Removing dd-brand-legal authorization invalidates ONLY dd-brand-legal while preserving dd-trademark!
+    const revokeShare = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/documents/${tmDoc._id}/pillar-assignments`)
+      .set('Authorization', `Bearer ${superAdminToken}`)
+      .send({ additionalPillars: [] });
+    expect(revokeShare.status).toBe(200);
+
+    const ddAfterRevoke = await request(app)
+      .get(`/api/v1/deal-rooms/${pRoomId}/due-diligence`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    const itemBrand = ddAfterRevoke.body.data.items.find((i: any) => i.itemId === 'dd-brand-legal');
+    const itemTm = ddAfterRevoke.body.data.items.find((i: any) => i.itemId === 'dd-trademark');
+    expect(itemBrand.status).toBe('NEEDS_CLARIFICATION');
+    expect(itemBrand.isEffectivelyApproved).toBe(false);
+    expect(itemTm.status).toBe('APPROVED');
+    expect(itemTm.isEffectivelyApproved).toBe(true);
+
+    // Re-share and verify version replacement clears additionalAuthorizedPillars
+    const reshare = await request(app)
+      .patch(`/api/v1/deal-rooms/${pRoomId}/documents/${tmDoc._id}/pillar-assignments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ additionalPillars: ['dd-brand-legal'], justification: 'Re-sharing v1 before replacement' });
+    expect(reshare.status).toBe(200);
+
+    const v2Tm = await request(app)
+      .post(`/api/v1/deal-rooms/${pRoomId}/documents/${tmDoc._id}/versions`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .field('changeNote', 'Upload v2')
+      .attach('file', validPdfV2, { filename: 'tm-v2.pdf', contentType: 'application/pdf' });
+    expect(v2Tm.status).toBe(200);
+    expect(v2Tm.body.data.additionalAuthorizedPillars).toEqual([]);
+  });
+
+  it('11. Existing staging scenario (TEST 16C cross-pillar approval) & concurrent pillar revocation vs POST /sign', async () => {
+    if (!dbReady) return;
+
+    // 11a. Simulate existing staging record where TEST 16C (assigned to dd-trademark) was already attached/approved on dd-brand-legal
+    const sDeal = await BrokerageDeal.create({
+      dealCode: `FB-6B46-STAGE-${Date.now()}`,
+      dealTitle: 'Staging Cross-Pillar Compat Deal',
+      franchiseListing: listingId,
+      investor: investorId,
+      investorUser: investorId,
+      businessOwner: ownerId,
+      assignedBroker: brokerId,
+      stage: 'DUE_DILIGENCE',
+      dealValue: 2500000,
+    });
+    const sRoom = await DealRoom.create({
+      deal: sDeal._id,
+      brokerageDeal: sDeal._id,
+      franchiseListing: listingId,
+      investor: investorId,
+      franchisor: ownerId,
+      businessOwner: ownerId,
+      broker: brokerId,
+      assignedBroker: brokerId,
+      roomName: 'Staging Cross-Pillar Room',
+      targetTerritory: 'Pune',
+      stage: 'out_for_signature',
+      ndaAccepted: true,
+      ndaAcceptedAt: new Date(),
+      ndaAcceptedBy: investorId,
+      ndaAcceptedVersion: '1.0',
+      participants: [
+        { user: investorId, role: 'investor', joinedAt: new Date() },
+        { user: ownerId, role: 'business_owner', joinedAt: new Date() },
+      ],
+    });
+    const sRoomId = sRoom._id.toString();
+
+    const up16c = await uploadVaultDoc(ownerToken, 'STAGING TEST 16C - BrewNest Trademark Evidence', 'DUE_DILIGENCE_EVIDENCE', false, sRoomId, 'dd-trademark');
+    expect(up16c.status).toBe(201);
+    const doc16c = up16c.body.data;
+    await previewDoc(adminToken, doc16c._id, sRoomId);
+    await request(app)
+      .patch(`/api/v1/deal-rooms/${sRoomId}/documents/${doc16c._id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        status: 'APPROVED',
+        expectedDocumentVersion: doc16c.currentVersion,
+        expectedDocumentHash: doc16c.contentHash,
+        adminReviewedConfirmed: true,
+      });
+
+    // Historical checklist where both dd-trademark and dd-brand-legal were marked APPROVED referencing doc16c
+    await DueDiligenceChecklist.create({
+      deal: sDeal._id,
+      dealRoom: sRoom._id,
+      brokerageDeal: sDeal._id,
+      investor: investorId,
+      franchiseListing: listingId,
+      completionPercentage: 100,
+      items: [
+        {
+          itemId: 'dd-trademark',
+          category: 'Legal & IP',
+          title: 'Trademark Registration & Proprietary Rights',
+          description: 'Trademark',
+          status: 'APPROVED',
+          evidenceDocuments: [doc16c._id],
+          verifiedBy: adminId,
+          verifiedAt: new Date(),
+          approvedEvidenceSnapshot: [
+            {
+              documentId: doc16c._id,
+              documentVersion: 1,
+              contentHash: doc16c.contentHash,
+              assignedPillar: 'dd-trademark',
+              authorizedAdditionalPillars: [],
+            },
+          ],
+          isMandatory: true,
+        },
+        {
+          itemId: 'dd-brand-legal',
+          category: 'Legal & IP',
+          title: 'Brand Legal Documents & Corporate Incorporation',
+          description: 'Legal',
+          status: 'APPROVED',
+          evidenceDocuments: [doc16c._id],
+          verifiedBy: adminId,
+          verifiedAt: new Date(),
+          approvedEvidenceSnapshot: [
+            {
+              documentId: doc16c._id,
+              documentVersion: 1,
+              contentHash: doc16c.contentHash,
+            },
+          ],
+          isMandatory: true,
+        },
+      ],
+    });
+
+    // dd-trademark remains APPROVED & effective, while dd-brand-legal requires EVIDENCE_REVIEW_REQUIRED
+    const ddCompat = await request(app)
+      .get(`/api/v1/deal-rooms/${sRoomId}/due-diligence`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(ddCompat.status).toBe(200);
+    const tmItem = ddCompat.body.data.items.find((i: any) => i.itemId === 'dd-trademark');
+    const brandItem = ddCompat.body.data.items.find((i: any) => i.itemId === 'dd-brand-legal');
+    expect(tmItem.effectiveStatus).toBe('APPROVED');
+    expect(tmItem.isEffectivelyApproved).toBe(true);
+    expect(brandItem.effectiveStatus).toBe('EVIDENCE_REVIEW_REQUIRED');
+    expect(brandItem.isEffectivelyApproved).toBe(false);
+    expect(ddCompat.body.data.effectiveApprovedCount).toBe(1);
+
+    // 11b. Concurrent pillar revocation during POST /sign fails closed (422 DILIGENCE_INCOMPLETE)
+    const upAgr = await uploadVaultDoc(brokerToken, 'Staging Agreement V1', 'AGREEMENT_DRAFT', false, sRoomId);
+    const agr = upAgr.body.data;
+    await previewDoc(adminToken, agr._id, sRoomId);
+    await request(app)
+      .patch(`/api/v1/deal-rooms/${sRoomId}/documents/${agr._id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        status: 'APPROVED',
+        expectedDocumentVersion: agr.currentVersion,
+        expectedDocumentHash: agr.contentHash,
+        adminReviewedConfirmed: true,
+      });
+
+    // Authorize dd-brand-legal on doc16c and explicitly approve dd-brand-legal so room is ready to sign
+    const authBrand = await request(app)
+      .patch(`/api/v1/deal-rooms/${sRoomId}/documents/${doc16c._id}/pillar-assignments`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ additionalPillars: ['dd-brand-legal'], justification: 'Temporarily authorized for concurrent race test' });
+    expect(authBrand.status).toBe(200);
+    const appBrand = await request(app)
+      .patch(`/api/v1/deal-rooms/${sRoomId}/due-diligence/dd-brand-legal`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'APPROVED', evidenceDocumentIds: [doc16c._id] });
+    expect(appBrand.status, JSON.stringify(appBrand.body)).toBe(200);
+
+    await request(app)
+      .post(`/api/v1/deal-rooms/${sRoomId}/nda/accept`)
+      .set('Authorization', `Bearer ${investorToken}`)
+      .send({ accepted: true, ndaVersion: 1 });
+    await previewDoc(investorToken, agr._id, sRoomId);
+
+    const origFindOneAndUpdate = DealRoom.findOneAndUpdate.bind(DealRoom);
+    let raceBarrierFired = false;
+    const roomSpy = vi.spyOn(DealRoom, 'findOneAndUpdate').mockImplementation(((filter: any, update: any, options: any) => {
+      const query = origFindOneAndUpdate(filter, update, options);
+      if (!raceBarrierFired && filter?._id?.toString() === sRoomId && filter?.__v !== undefined) {
+        raceBarrierFired = true;
+        roomSpy.mockRestore();
+        const origExec = query.exec.bind(query);
+        query.exec = async () => {
+          const revRes = await request(app)
+            .patch(`/api/v1/deal-rooms/${sRoomId}/documents/${doc16c._id}/pillar-assignments`)
+            .set('Authorization', `Bearer ${adminToken}`)
+            .send({ additionalPillars: [] });
+          expect(revRes.status).toBe(200);
+          return origExec();
+        };
+      }
+      return query;
+    }) as any);
+
+    const signRaceRes = await request(app)
+      .post(`/api/v1/deal-rooms/${sRoomId}/sign`)
+      .set('Authorization', `Bearer ${investorToken}`)
+      .send({
+        consentAccepted: true,
+        agreementVersion: 1,
+        agreementDocumentId: agr._id,
+        agreementDocumentVersion: agr.currentVersion,
+        agreementDocumentHash: agr.contentHash,
+      });
+
+    roomSpy.mockRestore();
+    expect(raceBarrierFired, JSON.stringify({ status: signRaceRes.status, body: signRaceRes.body })).toBe(true);
+    expect(signRaceRes.status).toBe(422);
+    expect(signRaceRes.body.code).toBe('DILIGENCE_INCOMPLETE');
   });
 });

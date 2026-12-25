@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -15,12 +15,51 @@ import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../theme';
 import { Button } from '../Button';
 import { Input } from '../Input';
-import { DueDiligenceCategoryItem, DueDiligenceItemStatus } from '../../types/dealRoom';
+import { DealDocument, DueDiligenceCategoryItem, DueDiligenceItemStatus } from '../../types/dealRoom';
 import { UpdateDiligenceItemParams } from '../../services/dealRoomService';
+
+const PILLAR_ALLOWED_CATEGORIES: Record<string, string[]> = {
+  'dd-brand-legal': ['BRAND_PROFILE', 'FRANCHISE_DISCLOSURE', 'IDENTITY_BUSINESS', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-trademark': ['IDENTITY_BUSINESS', 'BRAND_PROFILE', 'FRANCHISE_DISCLOSURE', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-franchise-agreement': ['AGREEMENT_DRAFT', 'FRANCHISE_DISCLOSURE', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-fees-royalties': ['FINANCIAL', 'FRANCHISE_DISCLOSURE', 'AGREEMENT_DRAFT', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-financials': ['FINANCIAL', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-outlet-performance': ['FINANCIAL', 'BRAND_PROFILE', 'FRANCHISE_DISCLOSURE', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-location-feasibility': ['PROPERTY_LOCATION', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-property-lease': ['PROPERTY_LOCATION', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-licenses-approvals': ['IDENTITY_BUSINESS', 'PROPERTY_LOCATION', 'FRANCHISE_DISCLOSURE', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-training-operations': ['BRAND_PROFILE', 'FRANCHISE_DISCLOSURE', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-investor-readiness': ['FINANCIAL', 'IDENTITY_BUSINESS', 'DUE_DILIGENCE_EVIDENCE'],
+};
+
+function checkMobileDocEligibility(doc: DealDocument, itemId: string): { eligible: boolean; reason?: string } {
+  if (doc.isInternalOnly) {
+    return { eligible: false, reason: 'Internal broker document' };
+  }
+  const allowed = PILLAR_ALLOWED_CATEGORIES[itemId];
+  if (allowed && !allowed.includes(doc.category)) {
+    return { eligible: false, reason: `Incompatible category (${doc.category})` };
+  }
+  const primary = String(doc.relatedDiligenceItem || '').trim();
+  const ver = Number(doc.currentVersion || 1);
+  const additional = Array.isArray(doc.additionalAuthorizedPillars)
+    ? doc.additionalAuthorizedPillars
+        .filter((ap) => ap?.itemId && (ap.documentVersion === undefined || Number(ap.documentVersion) === ver))
+        .map((ap) => String(ap.itemId).trim())
+    : [];
+  if (!primary && additional.length === 0) {
+    return { eligible: false, reason: 'Unassigned generic document' };
+  }
+  if (primary !== itemId && !additional.includes(itemId)) {
+    return { eligible: false, reason: `Assigned to ${primary || 'another pillar'}` };
+  }
+  return { eligible: true };
+}
 
 interface UpdateDiligenceModalProps {
   visible: boolean;
   item: DueDiligenceCategoryItem | null;
+  documents?: DealDocument[];
   onClose: () => void;
   onUpdate: (itemId: string, params: UpdateDiligenceItemParams) => Promise<any>;
   isInternalPrivileged?: boolean;
@@ -37,6 +76,7 @@ const STATUS_OPTIONS: { label: string; value: DueDiligenceItemStatus; color: str
 export const UpdateDiligenceModal: React.FC<UpdateDiligenceModalProps> = ({
   visible,
   item,
+  documents = [],
   onClose,
   onUpdate,
   isInternalPrivileged = false,
@@ -48,7 +88,22 @@ export const UpdateDiligenceModal: React.FC<UpdateDiligenceModalProps> = ({
   const [clarificationRequest, setClarificationRequest] = useState(
     item?.clarificationRequest || ''
   );
+  const [selectedEvidenceIds, setSelectedEvidenceIds] = useState<string[]>([]);
   const [isUpdating, setIsUpdating] = useState(false);
+
+  useEffect(() => {
+    if (item) {
+      setStatus(item.status || 'PENDING');
+      setNotes(item.notes || '');
+      setReviewerNotes(item.reviewerNotes || '');
+      setClarificationRequest(item.clarificationRequest || '');
+      setSelectedEvidenceIds(
+        Array.isArray(item.evidenceDocuments)
+          ? item.evidenceDocuments.map((d: any) => String(d?._id || d)).filter(Boolean)
+          : []
+      );
+    }
+  }, [item, visible]);
 
   if (!item) return null;
 
@@ -60,6 +115,7 @@ export const UpdateDiligenceModal: React.FC<UpdateDiligenceModalProps> = ({
         notes: notes.trim() || undefined,
         reviewerNotes: reviewerNotes.trim() || undefined,
         clarificationRequest: clarificationRequest.trim() || undefined,
+        evidenceDocumentIds: selectedEvidenceIds,
       });
       onClose();
     } catch (err: any) {
@@ -146,6 +202,72 @@ export const UpdateDiligenceModal: React.FC<UpdateDiligenceModalProps> = ({
               multiline
               numberOfLines={3}
             />
+
+            {/* Supporting Evidence Documents */}
+            <Text style={styles.fieldLabel}>Supporting Evidence Documents</Text>
+            <View style={{ marginBottom: spacing.md, gap: spacing.xs }}>
+              {documents.filter((d) => !d.isInternalOnly).length === 0 ? (
+                <Text style={{ ...typography.caption, color: colors.text.muted }}>
+                  No non-internal Vault documents available.
+                </Text>
+              ) : (
+                documents
+                  .filter((d) => !d.isInternalOnly)
+                  .map((d) => {
+                    const checked = selectedEvidenceIds.includes(d._id);
+                    const eligibility = checkMobileDocEligibility(d, item.itemId);
+                    if (!eligibility.eligible && !checked) {
+                      return (
+                        <View
+                          key={d._id}
+                          style={{
+                            padding: spacing.xs,
+                            borderRadius: borderRadius.sm,
+                            backgroundColor: colors.background,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            opacity: 0.6,
+                          }}
+                        >
+                          <Text style={{ ...typography.caption, color: colors.text.muted }}>
+                            {d.title} (v{d.currentVersion} • {d.status}) — {eligibility.reason}
+                          </Text>
+                        </View>
+                      );
+                    }
+                    return (
+                      <Pressable
+                        key={d._id}
+                        onPress={() =>
+                          setSelectedEvidenceIds((prev) =>
+                            checked ? prev.filter((x) => x !== d._id) : [...prev, d._id]
+                          )
+                        }
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: spacing.xs,
+                          padding: spacing.xs,
+                          borderRadius: borderRadius.sm,
+                          borderWidth: 1,
+                          borderColor: !eligibility.eligible ? colors.error : colors.border,
+                          backgroundColor: !eligibility.eligible ? '#FEE2E2' : colors.surface,
+                        }}
+                      >
+                        <Ionicons
+                          name={checked ? 'checkbox' : 'square-outline'}
+                          size={18}
+                          color={!eligibility.eligible ? colors.error : colors.primary.DEFAULT}
+                        />
+                        <Text style={{ ...typography.caption, color: colors.text.primary, flex: 1 }}>
+                          {d.title} (v{d.currentVersion} • {d.status})
+                          {!eligibility.eligible ? ` — Incompatible (${eligibility.reason}) — tap to remove` : ''}
+                        </Text>
+                      </Pressable>
+                    );
+                  })
+              )}
+            </View>
 
             {/* Reviewer Notes (for brokers / admins) */}
             {isInternalPrivileged && (

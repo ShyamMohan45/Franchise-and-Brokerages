@@ -229,6 +229,26 @@ export class DealRoomService {
     await apiClient.delete(`/deal-rooms/${id}/documents/${docId}`);
   }
 
+  public static async updateDocumentPillarAssignments(
+    id: string,
+    docId: string,
+    payload: {
+      primaryPillar?: string;
+      additionalPillars?: string[];
+      justification?: string;
+      expectedDocumentVersion?: number;
+    }
+  ): Promise<DealDocument> {
+    const response = await apiClient.patch<DealDocument>(
+      `/deal-rooms/${id}/documents/${docId}/pillar-assignments`,
+      payload
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to update pillar assignments');
+    }
+    return response.data;
+  }
+
   /**
    * 9. Fetch Due Diligence Checklist
    */

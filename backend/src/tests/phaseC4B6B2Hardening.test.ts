@@ -249,6 +249,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
       storageKey: ddStorageKey,
       filePath: ddFilePath,
       category: 'FRANCHISE_DISCLOSURE',
+      relatedDiligenceItem: 'dd_item_1',
       uploadedBy: ownerId,
       fileSize: validPdf.length,
       mimeType: 'application/pdf',
@@ -289,7 +290,13 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
           verifiedBy: broker1Id,
           verifiedAt: new Date(),
           approvedEvidenceSnapshot: [
-            { documentId: ddEvidenceDoc._id, documentVersion: 1, contentHash: ddHash },
+            {
+              documentId: ddEvidenceDoc._id,
+              documentVersion: 1,
+              contentHash: ddHash,
+              assignedPillar: 'dd_item_1',
+              authorizedAdditionalPillars: [],
+            },
           ],
           isMandatory: true,
         },

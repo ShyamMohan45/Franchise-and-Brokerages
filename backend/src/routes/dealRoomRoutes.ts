@@ -7,6 +7,7 @@ import {
   uploadDealDocumentVersion,
   downloadDealDocument,
   updateDealDocumentStatus,
+  updateDocumentPillarAssignments,
   deleteDealDocument,
   getDealRoomDueDiligence,
   updateDealRoomDueDiligenceItem,
@@ -28,6 +29,7 @@ import { validate } from '../middleware/validate';
 import {
   createDealDocumentSchema,
   updateDealDocumentStatusSchema,
+  updateDocumentPillarAssignmentsSchema,
   updateDiligenceItemSchema,
   createDealMessageSchema,
 } from '../validators/dealRoomValidators';
@@ -61,6 +63,12 @@ router.patch(
   requireAuth,
   validate(updateDealDocumentStatusSchema),
   updateDealDocumentStatus
+);
+router.patch(
+  '/:id/documents/:docId/pillar-assignments',
+  requireAuth,
+  validate(updateDocumentPillarAssignmentsSchema),
+  updateDocumentPillarAssignments
 );
 router.delete('/:id/documents/:docId', requireAuth, deleteDealDocument);
 

@@ -18,6 +18,7 @@ import {
   canAdminReviewAgreement,
   canConfirmAgreement,
   canUploadAgreementDraftCategory,
+  evaluateDocumentEligibilityForPillar,
   formatAgreementRoleLabel,
   formatIstTimestamp,
   getAgreementConfirmationHelperText,
@@ -60,6 +61,8 @@ interface DealDoc {
   mimeType: string;
   status: string;
   isInternalOnly: boolean;
+  relatedDiligenceItem?: string;
+  additionalAuthorizedPillars?: Array<{ itemId: string; documentVersion?: number; authorizedAt?: string }>;
   currentVersion: number;
   contentHash?: string;
   approvedVersion?: number;
@@ -1172,6 +1175,10 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                               item.evidenceDocuments.some((ev: any) => String(ev?._id || ev) === doc._id)
                             )
                             .map((item) => item.title)}
+                          checklistItems={diligenceItems.map((item) => ({
+                            itemId: item.itemId,
+                            title: item.title,
+                          }))}
                           onReviewDocument={(docId, mode) => handleReviewDocumentById(docId, mode, doc.title)}
                           onActionComplete={fetchRoomData}
                           reviewingDoc={reviewingAgreement}
@@ -1665,6 +1672,9 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                       </option>
                     ))}
                   </select>
+                  <p className="mt-1 text-[11px] text-[#64748B]">
+                    Evidence must be assigned to its relevant diligence pillar before it can be approved as checklist evidence.
+                  </p>
                 </div>
 
                 <div>
@@ -1763,14 +1773,41 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                   {documents.filter((d) => !d.isInternalOnly).length === 0 ? (
                     <p className="text-[11px] text-[#64748B] italic">Upload non-internal evidence in the Documents tab before marking APPROVED.</p>
                   ) : (
-                    <div className="max-h-36 overflow-y-auto space-y-1.5 border border-[#E7ECF2] rounded-xl p-2.5">
+                    <div className="max-h-44 overflow-y-auto space-y-1.5 border border-[#E7ECF2] rounded-xl p-2.5">
                       {documents
                         .filter((d) => !d.isInternalOnly)
                         .map((d) => {
                           const checked = selectedEvidenceIds.includes(d._id);
                           const isDocApproved = String(d.status || '').toUpperCase() === 'APPROVED';
+                          const eligibility = evaluateDocumentEligibilityForPillar(
+                            d,
+                            editingItem.itemId,
+                            editingItem.title
+                          );
+                          if (!eligibility.eligible && !checked) {
+                            return (
+                              <div
+                                key={d._id}
+                                className="flex items-center justify-between gap-2 text-[11px] text-[#94A3B8] bg-slate-50 px-2 py-1 rounded-lg border border-slate-200/70"
+                              >
+                                <span className="truncate">
+                                  {d.title} (v{d.currentVersion} • {d.category.replace(/_/g, ' ')}) — {eligibility.reason}
+                                </span>
+                                <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">
+                                  Ineligible
+                                </span>
+                              </div>
+                            );
+                          }
                           return (
-                            <label key={d._id} className="flex items-center justify-between gap-2 text-[11px] text-[#14243A] cursor-pointer">
+                            <label
+                              key={d._id}
+                              className={`flex items-center justify-between gap-2 text-[11px] cursor-pointer px-2 py-1 rounded-lg ${
+                                !eligibility.eligible
+                                  ? 'bg-rose-50 border border-rose-200 text-rose-800'
+                                  : 'text-[#14243A]'
+                              }`}
+                            >
                               <span className="flex items-center gap-2 min-w-0">
                                 <input
                                   type="checkbox"
@@ -1783,11 +1820,16 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                                     }
                                   }}
                                 />
-                                <span className="truncate">{d.title} (v{d.currentVersion} • {d.category.replace(/_/g, ' ')})</span>
+                                <span className="truncate">
+                                  {d.title} (v{d.currentVersion} • {d.category.replace(/_/g, ' ')})
+                                  {!eligibility.eligible && ` — Incompatible (${eligibility.reason}) — Uncheck to Remove`}
+                                </span>
                               </span>
                               <span
                                 className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                                  isDocApproved
+                                  !eligibility.eligible
+                                    ? 'bg-rose-100 text-rose-700'
+                                    : isDocApproved
                                     ? 'bg-emerald-50 text-emerald-700'
                                     : 'bg-amber-50 text-amber-700'
                                 }`}

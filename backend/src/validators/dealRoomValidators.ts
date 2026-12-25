@@ -27,6 +27,13 @@ export const updateDealDocumentStatusSchema = z.object({
   adminReviewedConfirmed: z.boolean().optional(),
 });
 
+export const updateDocumentPillarAssignmentsSchema = z.object({
+  primaryPillar: z.string().optional(),
+  additionalPillars: z.array(z.string()).optional(),
+  justification: z.string().optional(),
+  expectedDocumentVersion: z.number().int().positive().optional(),
+});
+
 export const updateDiligenceItemSchema = z.object({
   status: z.enum([
     'PENDING',

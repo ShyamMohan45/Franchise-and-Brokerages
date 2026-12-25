@@ -213,3 +213,86 @@ export function getAgreementConfirmationHelperText(params: {
   }
   return 'Ready to record your commercial confirmation';
 }
+
+export const PILLAR_ALLOWED_CATEGORIES: Record<string, string[]> = {
+  'dd-brand-legal': ['BRAND_PROFILE', 'FRANCHISE_DISCLOSURE', 'IDENTITY_BUSINESS', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-trademark': ['IDENTITY_BUSINESS', 'BRAND_PROFILE', 'FRANCHISE_DISCLOSURE', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-franchise-agreement': ['AGREEMENT_DRAFT', 'FRANCHISE_DISCLOSURE', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-fees-royalties': ['FINANCIAL', 'FRANCHISE_DISCLOSURE', 'AGREEMENT_DRAFT', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-financials': ['FINANCIAL', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-outlet-performance': ['FINANCIAL', 'BRAND_PROFILE', 'FRANCHISE_DISCLOSURE', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-location-feasibility': ['PROPERTY_LOCATION', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-property-lease': ['PROPERTY_LOCATION', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-licenses-approvals': ['IDENTITY_BUSINESS', 'PROPERTY_LOCATION', 'FRANCHISE_DISCLOSURE', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-training-operations': ['BRAND_PROFILE', 'FRANCHISE_DISCLOSURE', 'DUE_DILIGENCE_EVIDENCE'],
+  'dd-investor-readiness': ['FINANCIAL', 'IDENTITY_BUSINESS', 'DUE_DILIGENCE_EVIDENCE'],
+};
+
+const DEFAULT_CUSTOM_PILLAR_CATEGORIES = [
+  'DUE_DILIGENCE_EVIDENCE',
+  'FINANCIAL',
+  'FRANCHISE_DISCLOSURE',
+  'BRAND_PROFILE',
+  'IDENTITY_BUSINESS',
+  'PROPERTY_LOCATION',
+];
+
+export function isCategoryAllowedForPillar(itemId: string, category: string): boolean {
+  const allowed = PILLAR_ALLOWED_CATEGORIES[itemId] || DEFAULT_CUSTOM_PILLAR_CATEGORIES;
+  return allowed.includes(category);
+}
+
+export function getActiveAdditionalPillarIds(doc: {
+  currentVersion?: number;
+  additionalAuthorizedPillars?: Array<{ itemId: string; documentVersion?: number }>;
+}): string[] {
+  if (!Array.isArray(doc.additionalAuthorizedPillars)) return [];
+  const ver = Number(doc.currentVersion || 1);
+  return Array.from(
+    new Set(
+      doc.additionalAuthorizedPillars
+        .filter((ap) => ap?.itemId && (ap.documentVersion === undefined || Number(ap.documentVersion) === ver))
+        .map((ap) => String(ap.itemId).trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+export function evaluateDocumentEligibilityForPillar(
+  doc: {
+    title?: string;
+    category: string;
+    isInternalOnly?: boolean;
+    currentVersion?: number;
+    relatedDiligenceItem?: string;
+    additionalAuthorizedPillars?: Array<{ itemId: string; documentVersion?: number }>;
+  },
+  itemId: string,
+  itemTitle?: string
+): { eligible: boolean; reason?: string } {
+  const targetTitle = itemTitle || itemId;
+  if (doc.isInternalOnly) {
+    return { eligible: false, reason: 'Internal broker documents cannot be used as shared diligence evidence.' };
+  }
+  if (!isCategoryAllowedForPillar(itemId, doc.category)) {
+    return {
+      eligible: false,
+      reason: `Category "${doc.category}" is not compatible with "${targetTitle}".`,
+    };
+  }
+  const primary = String(doc.relatedDiligenceItem || '').trim();
+  const additional = getActiveAdditionalPillarIds(doc);
+  if (!primary && additional.length === 0) {
+    return {
+      eligible: false,
+      reason: 'Unassigned generic document — assign it to this pillar before using it as evidence.',
+    };
+  }
+  if (primary !== itemId && !additional.includes(itemId)) {
+    return {
+      eligible: false,
+      reason: `Assigned to "${primary || 'another pillar'}" — not authorized for "${targetTitle}".`,
+    };
+  }
+  return { eligible: true };
+}

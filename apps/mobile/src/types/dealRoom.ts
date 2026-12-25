@@ -88,6 +88,11 @@ export interface DealDocument {
   reviewedAt?: string;
   isLegallyCertified?: boolean;
   relatedDiligenceItem?: string;
+  additionalAuthorizedPillars?: Array<{
+    itemId: string;
+    documentVersion?: number;
+    authorizedAt?: string;
+  }>;
   createdAt: string;
   updatedAt: string;
 }

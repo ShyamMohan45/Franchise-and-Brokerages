@@ -48,6 +48,8 @@ import {
   validateSupportingEvidenceForItem,
   invalidateDiligenceForChangedDocument,
   computeEffectiveChecklistSummary,
+  isCategoryAllowedForPillar,
+  getAuthorizedAdditionalPillarIds,
 } from '../services/diligenceEvidenceService';
 import {
   AgreementValidationError,
@@ -970,6 +972,37 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
       }
     }
 
+    if (relatedDiligenceItem) {
+      const targetPillarId = String(relatedDiligenceItem).trim();
+      if (!isCategoryAllowedForPillar(targetPillarId, category)) {
+        shouldCleanupFile = true;
+        res.status(422).json({
+          success: false,
+          code: 'UNRELATED_EVIDENCE_CATEGORY',
+          message: `Document category "${category}" is not eligible evidence for pillar "${targetPillarId}".`,
+        });
+        return;
+      }
+      const roomChecklist = await DueDiligenceChecklist.findOne({
+        $or: [
+          ...(room.dueDiligenceChecklist ? [{ _id: room.dueDiligenceChecklist }] : []),
+          { dealRoom: room._id },
+        ],
+      }).select('items.itemId');
+      if (
+        roomChecklist &&
+        !roomChecklist.items.some((i) => i.itemId === targetPillarId)
+      ) {
+        shouldCleanupFile = true;
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_PILLAR_ID',
+          message: `Unknown diligence pillar "${targetPillarId}" for this Deal Room.`,
+        });
+        return;
+      }
+    }
+
     const fileBuffer = await fs.promises.readFile(file.path);
     if (category === 'AGREEMENT_DRAFT') {
       try {
@@ -1373,6 +1406,7 @@ export const uploadDealDocumentVersion = async (req: Request, res: Response): Pr
     doc.status = 'UNDER_REVIEW';
     doc.approvedVersion = undefined;
     doc.approvedContentHash = undefined;
+    doc.additionalAuthorizedPillars = [];
 
     const updatedDoc = await DealDocument.findOneAndUpdate(
       { _id: doc._id, __v: doc.__v },
@@ -1387,6 +1421,7 @@ export const uploadDealDocumentVersion = async (req: Request, res: Response): Pr
           contentHash: doc.contentHash,
           status: doc.status,
           versions: doc.versions,
+          additionalAuthorizedPillars: [],
         },
         $unset: {
           approvedVersion: 1,
@@ -2125,6 +2160,275 @@ export const updateDealDocumentStatus = async (req: Request, res: Response): Pro
 };
 
 /**
+ * 7b. PATCH /api/v1/deal-rooms/:id/documents/:docId/pillar-assignments
+ * Controlled primary pillar & Admin/Super Admin cross-pillar sharing authorization
+ */
+export const updateDocumentPillarAssignments = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id, docId } = req.params;
+    const { primaryPillar, additionalPillars, justification, expectedDocumentVersion } = req.body;
+    const user = req.user!;
+
+    const roleLower = String(user.role || '').toLowerCase();
+    if (roleLower !== 'admin' && roleLower !== 'super_admin') {
+      res.status(403).json({
+        success: false,
+        code: 'PILLAR_SHARING_FORBIDDEN',
+        message: 'Only Admin or Super Admin may authorize or modify document pillar assignments and cross-pillar sharing.',
+      });
+      return;
+    }
+
+    const room = await DealRoom.findById(id);
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Deal room not found' });
+      return;
+    }
+
+    const doc = await DealDocument.findOne({ _id: docId, dealRoom: room._id });
+    if (!doc) {
+      res.status(404).json({ success: false, message: 'Document not found' });
+      return;
+    }
+
+    if (
+      doc.category === 'AGREEMENT_DRAFT' &&
+      (room.stage === 'deal_finalized' ||
+        room.signatureRequest?.status === 'completed' ||
+        room.stage === 'commercially_confirmed' ||
+        room.signatureRequest?.status === 'commercially_confirmed')
+    ) {
+      res.status(409).json({
+        success: false,
+        code: 'AGREEMENT_FINALIZED',
+        message: 'Cannot modify pillar assignments of a commercially confirmed or finalized agreement document.',
+      });
+      return;
+    }
+
+    if (
+      expectedDocumentVersion !== undefined &&
+      Number(expectedDocumentVersion) !== Number(doc.currentVersion)
+    ) {
+      res.status(409).json({
+        success: false,
+        code: 'STALE_DOCUMENT_VERSION',
+        message: `Document version changed to v${doc.currentVersion}. Please refresh before modifying pillar assignments.`,
+      });
+      return;
+    }
+
+    const checklist = await DueDiligenceChecklist.findOne({
+      $or: [
+        ...(room.dueDiligenceChecklist ? [{ _id: room.dueDiligenceChecklist }] : []),
+        { dealRoom: room._id },
+      ],
+    });
+    if (!checklist || !Array.isArray(checklist.items) || checklist.items.length === 0) {
+      res.status(404).json({ success: false, message: 'Due diligence checklist not found for this Deal Room.' });
+      return;
+    }
+
+    const validPillarIds = new Set(checklist.items.map((i) => i.itemId));
+    const nextPrimary =
+      primaryPillar !== undefined
+        ? String(primaryPillar).trim()
+        : String(doc.relatedDiligenceItem || '').trim();
+
+    if (nextPrimary && (nextPrimary === '*' || !validPillarIds.has(nextPrimary))) {
+      res.status(400).json({
+        success: false,
+        code: 'INVALID_PILLAR_ID',
+        message: `Unknown or invalid primary diligence pillar "${nextPrimary}".`,
+      });
+      return;
+    }
+    if (nextPrimary && !isCategoryAllowedForPillar(nextPrimary, doc.category)) {
+      res.status(422).json({
+        success: false,
+        code: 'UNRELATED_EVIDENCE_CATEGORY',
+        message: `Document category "${doc.category}" is not compatible with primary pillar "${nextPrimary}".`,
+      });
+      return;
+    }
+
+    let nextAdditionalList: string[] = [];
+    if (additionalPillars !== undefined) {
+      if (!Array.isArray(additionalPillars)) {
+        res.status(400).json({ success: false, message: 'additionalPillars must be an array.' });
+        return;
+      }
+      const trimmed = additionalPillars.map((p: any) => String(p || '').trim());
+      if (trimmed.some((p) => !p || p === '*' || !validPillarIds.has(p))) {
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_PILLAR_ID',
+          message: 'One or more additional diligence pillar IDs are unknown or invalid.',
+        });
+        return;
+      }
+      const deduped = Array.from(new Set(trimmed));
+      if (deduped.length !== trimmed.length) {
+        res.status(400).json({
+          success: false,
+          code: 'DUPLICATE_PILLAR_ID',
+          message: 'Duplicate pillar IDs are not permitted in additionalPillars.',
+        });
+        return;
+      }
+      if (nextPrimary && deduped.includes(nextPrimary)) {
+        res.status(400).json({
+          success: false,
+          code: 'DUPLICATE_PILLAR_ID',
+          message: `Primary pillar "${nextPrimary}" cannot be duplicated in additionalPillars.`,
+        });
+        return;
+      }
+      if (deduped.length >= checklist.items.length) {
+        res.status(400).json({
+          success: false,
+          code: 'WILDCARD_SHARING_FORBIDDEN',
+          message: 'Wildcard sharing across all checklist pillars is not permitted.',
+        });
+        return;
+      }
+      for (const targetId of deduped) {
+        if (!isCategoryAllowedForPillar(targetId, doc.category)) {
+          res.status(422).json({
+            success: false,
+            code: 'UNRELATED_EVIDENCE_CATEGORY',
+            message: `Document category "${doc.category}" is not compatible with additional pillar "${targetId}".`,
+          });
+          return;
+        }
+      }
+      if (deduped.length > 0 && (typeof justification !== 'string' || justification.trim().length < 5)) {
+        res.status(400).json({
+          success: false,
+          code: 'SHARING_JUSTIFICATION_REQUIRED',
+          message: 'A clear justification (at least 5 characters) is required when authorizing cross-pillar sharing.',
+        });
+        return;
+      }
+      nextAdditionalList = deduped;
+    } else {
+      nextAdditionalList = getAuthorizedAdditionalPillarIds(doc).filter((p) => p !== nextPrimary);
+    }
+
+    let resolvedHash = String(doc.contentHash || '').trim();
+    if (!resolvedHash || !/^[a-f0-9]{64}$/i.test(resolvedHash)) {
+      const hashRes = await computeDocumentStorageSha256(doc);
+      if (!hashRes.ok) {
+        res.status(hashRes.statusCode).json({
+          success: false,
+          code: hashRes.code,
+          message: hashRes.message,
+        });
+        return;
+      }
+      resolvedHash = hashRes.hash;
+    }
+
+    const now = new Date();
+    const existingById = new Map(
+      (doc.additionalAuthorizedPillars || []).map((ap: any) => [String(ap.itemId), ap])
+    );
+    const nextAuthorizedEntries = nextAdditionalList.map((itemId) => {
+      const prev = existingById.get(itemId);
+      if (
+        additionalPillars === undefined &&
+        prev &&
+        Number(prev.documentVersion) === Number(doc.currentVersion) &&
+        String(prev.contentHash || '') === resolvedHash
+      ) {
+        return prev;
+      }
+      return {
+        itemId,
+        justification: String(justification || prev?.justification || '').trim(),
+        authorizedBy: user._id,
+        authorizedByRole: user.role,
+        authorizedAt: now,
+        documentVersion: doc.currentVersion,
+        contentHash: resolvedHash,
+      };
+    });
+
+    const prevAuthorizedSet = new Set<string>(
+      [
+        String(doc.relatedDiligenceItem || '').trim(),
+        ...getAuthorizedAdditionalPillarIds(doc),
+      ].filter(Boolean)
+    );
+    const nextAuthorizedSet = new Set<string>([nextPrimary, ...nextAdditionalList].filter(Boolean));
+    const removedPillarIds = Array.from(prevAuthorizedSet).filter((p) => !nextAuthorizedSet.has(p));
+
+    const updatedDoc = await DealDocument.findOneAndUpdate(
+      { _id: doc._id, __v: doc.__v },
+      {
+        $set: {
+          relatedDiligenceItem: nextPrimary,
+          additionalAuthorizedPillars: nextAuthorizedEntries,
+          contentHash: resolvedHash,
+        },
+        $inc: { __v: 1 },
+      },
+      { new: true }
+    );
+    if (!updatedDoc) {
+      res.status(409).json({
+        success: false,
+        code: 'DOCUMENT_VERSION_CONFLICT',
+        message: 'Document was modified concurrently. Please refresh and try again.',
+      });
+      return;
+    }
+
+    if (removedPillarIds.length > 0) {
+      await invalidateDiligenceForChangedDocument({
+        roomId: room._id,
+        documentId: doc._id,
+        documentTitle: doc.title,
+        documentVersion: doc.currentVersion,
+        documentRevision: updatedDoc.__v,
+        documentHash: resolvedHash,
+        actorId: user._id,
+        actorRole: user.role,
+        actorEmail: user.email,
+        reason: `Pillar assignment for "${doc.title}" was removed for ${removedPillarIds.join(', ')}; explicit checklist re-review is required.`,
+        onlyItemIds: removedPillarIds,
+      });
+    }
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'DEAL_DOCUMENT_PILLAR_ASSIGNMENTS_UPDATED',
+      entityType: 'DealDocument',
+      entityId: doc._id.toString(),
+      details: {
+        dealRoomId: room._id.toString(),
+        documentVersion: updatedDoc.currentVersion,
+        contentHash: resolvedHash,
+        primaryPillar: nextPrimary,
+        additionalPillars: nextAdditionalList,
+        removedPillarIds,
+        ...(nextAdditionalList.length > 0 ? { justification: String(justification || '').trim() } : {}),
+      },
+    });
+
+    res.json({
+      success: true,
+      message: 'Document pillar assignments updated',
+      data: serializeDealDocumentForViewer(updatedDoc, user),
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
  * 8. DELETE /api/v1/deal-rooms/:id/documents/:docId
  * Delete document or supersede
  */
@@ -2283,7 +2587,8 @@ export const getDealRoomDueDiligence = async (req: Request, res: Response): Prom
       $or: [{ dealRoom: room._id }, { deal: room.deal || room.dealRef }],
     }).populate({
       path: 'items.evidenceDocuments',
-      select: 'title fileName fileSize category status isInternalOnly createdAt',
+      select:
+        'title fileName fileSize category status isInternalOnly currentVersion relatedDiligenceItem additionalAuthorizedPillars.itemId additionalAuthorizedPillars.documentVersion additionalAuthorizedPillars.authorizedAt createdAt',
     });
 
     if (!checklist) {
@@ -2463,6 +2768,7 @@ export const updateDealRoomDueDiligenceItem = async (req: Request, res: Response
         item,
         evidenceDocumentIds: nextEvidenceIds,
         requireApproved: isApprovingOrApproved,
+        skipSnapshotCheck: isApproving,
         verifyStorage: isApprovingOrApproved,
       });
       if (!evidenceValidation.valid) {
@@ -2504,6 +2810,8 @@ export const updateDealRoomDueDiligenceItem = async (req: Request, res: Response
         documentId: vd._id,
         documentVersion: vd.currentVersion,
         contentHash: vd.contentHash || '',
+        assignedPillar: String(vd.relatedDiligenceItem || '').trim(),
+        authorizedAdditionalPillars: getAuthorizedAdditionalPillarIds(vd),
       }));
       item.evidenceInvalidationReason = undefined;
       item.evidenceInvalidatedAt = undefined;

@@ -7,10 +7,12 @@ import {
   canAdminReviewAgreement,
   canConfirmAgreement,
   canUploadAgreementDraftCategory,
+  evaluateDocumentEligibilityForPillar,
   formatAgreementRoleLabel,
   formatIstTimestamp,
   getAgreementConfirmationHelperText,
   getAgreementStatusPresentation,
+  isCategoryAllowedForPillar,
   shouldShowSignatoryControls,
   AgreementSignatureSummary,
 } from './agreementWorkflow';
@@ -234,6 +236,59 @@ runTest('7. Source-Contract: Phase C.4B.6B.4 Web & Mobile non-agreement document
   assert.ok(mobileReviewModal.includes('expectedDocumentVersion') && mobileReviewModal.includes('rejectionReason'));
   assert.ok(mobileReviewModal.includes('Uploaded by you'), 'Mobile DocumentReviewModal must guard against broker self-approval');
   assert.ok(webPage.includes('EVIDENCE_REVIEW_REQUIRED') && webPage.includes('Checklist Guidance:'), 'Web Deal Room must distinguish effective review-required status and separate guidance from reviewerNotes');
+});
+
+runTest('8. Phase C.4B.6B.4.6: evaluateDocumentEligibilityForPillar enforces category + explicit/shared pillar binding', () => {
+  assert.equal(isCategoryAllowedForPillar('dd-trademark', 'IDENTITY_BUSINESS'), true);
+  assert.equal(isCategoryAllowedForPillar('dd-trademark', 'FINANCIAL'), false);
+
+  const tmDoc = {
+    category: 'DUE_DILIGENCE_EVIDENCE',
+    status: 'APPROVED',
+    isInternalOnly: false,
+    currentVersion: 1,
+    relatedDiligenceItem: 'dd-trademark',
+    additionalAuthorizedPillars: [],
+  };
+  assert.equal(evaluateDocumentEligibilityForPillar(tmDoc, 'dd-trademark').eligible, true);
+  assert.equal(evaluateDocumentEligibilityForPillar(tmDoc, 'dd-brand-legal').eligible, false);
+  assert.match(evaluateDocumentEligibilityForPillar(tmDoc, 'dd-brand-legal').reason || '', /Assigned to "dd-trademark"/);
+
+  const unlinkedDoc = {
+    category: 'DUE_DILIGENCE_EVIDENCE',
+    status: 'APPROVED',
+    isInternalOnly: false,
+    currentVersion: 1,
+  };
+  assert.equal(evaluateDocumentEligibilityForPillar(unlinkedDoc, 'dd-brand-legal').eligible, false);
+  assert.match(evaluateDocumentEligibilityForPillar(unlinkedDoc, 'dd-brand-legal').reason || '', /Unassigned generic document/);
+
+  const sharedDoc = {
+    ...tmDoc,
+    additionalAuthorizedPillars: [{ itemId: 'dd-brand-legal', documentVersion: 1 }],
+  };
+  assert.equal(evaluateDocumentEligibilityForPillar(sharedDoc, 'dd-brand-legal').eligible, true);
+
+  const staleSharedDoc = {
+    ...tmDoc,
+    currentVersion: 2,
+    additionalAuthorizedPillars: [{ itemId: 'dd-brand-legal', documentVersion: 1 }],
+  };
+  assert.equal(evaluateDocumentEligibilityForPillar(staleSharedDoc, 'dd-brand-legal').eligible, false);
+});
+
+runTest('9. Source-Contract: Phase C.4B.6B.4.6 Web & Mobile pillar sharing, upload guidance, and evidence selection parity', () => {
+  const webPage = fs.readFileSync(path.resolve(__dirname, '../app/deal-room/[id]/page.tsx'), 'utf8');
+  const docReviewControls = fs.readFileSync(path.resolve(__dirname, '../components/deal-room/DocumentReviewControls.tsx'), 'utf8');
+  const mobileModal = fs.readFileSync(path.resolve(__dirname, '../../../apps/mobile/src/components/deal-room/UpdateDiligenceModal.tsx'), 'utf8');
+  const mobileService = fs.readFileSync(path.resolve(__dirname, '../../../apps/mobile/src/services/dealRoomService.ts'), 'utf8');
+
+  assert.ok(docReviewControls.includes('Manage Pillar Sharing'), 'DocumentReviewControls must expose Manage Pillar Sharing');
+  assert.ok(docReviewControls.includes('pillar-assignments'), 'DocumentReviewControls must call pillar-assignments API');
+  assert.ok(webPage.includes('evaluateDocumentEligibilityForPillar'), 'Web Deal Room must use evaluateDocumentEligibilityForPillar');
+  assert.ok(webPage.includes('relatedDiligenceItem'), 'Web upload modal must bind relatedDiligenceItem');
+  assert.ok(mobileModal.includes('checkMobileDocEligibility') && mobileModal.includes('evidenceDocumentIds'), 'Mobile UpdateDiligenceModal must support evidence selection & eligibility');
+  assert.ok(mobileService.includes('updateDocumentPillarAssignments'), 'Mobile dealRoomService must expose updateDocumentPillarAssignments');
 });
 
 console.log(`All ${passed} agreement workflow tests passed.`);

@@ -626,6 +626,13 @@ export function serializeDealDocumentForViewer(
         return safeHist;
       });
     }
+    if (Array.isArray(obj.additionalAuthorizedPillars)) {
+      obj.additionalAuthorizedPillars = obj.additionalAuthorizedPillars.map((ap: any) => ({
+        itemId: ap.itemId,
+        documentVersion: ap.documentVersion,
+        authorizedAt: ap.authorizedAt,
+      }));
+    }
     if (obj.uploadedBy && typeof obj.uploadedBy === 'object') {
       const { email: _e, phone: _p, ...safeUploader } = obj.uploadedBy;
       obj.uploadedBy = safeUploader;

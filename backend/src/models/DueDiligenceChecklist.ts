@@ -19,6 +19,8 @@ export interface IApprovedEvidenceSnapshotItem {
   documentId: Types.ObjectId;
   documentVersion: number;
   contentHash: string;
+  assignedPillar?: string;
+  authorizedAdditionalPillars?: string[];
 }
 
 export interface IDueDiligenceCategoryItem {
@@ -101,6 +103,8 @@ const itemSchema = new Schema<IDueDiligenceCategoryItem>(
         documentId: { type: Schema.Types.ObjectId, ref: 'DealDocument', required: true },
         documentVersion: { type: Number, required: true },
         contentHash: { type: String, required: true },
+        assignedPillar: { type: String },
+        authorizedAdditionalPillars: [{ type: String }],
       },
     ],
     clarificationRequest: { type: String, default: '' },

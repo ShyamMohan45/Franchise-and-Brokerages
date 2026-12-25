@@ -34,6 +34,75 @@ export function isCategoryAllowedForPillar(itemId: string, category: string): bo
   return allowed.includes(category as DealDocumentCategory);
 }
 
+export function getAuthorizedAdditionalPillarIds(doc: Pick<IDealDocument, 'additionalAuthorizedPillars' | 'currentVersion' | 'contentHash'>): string[] {
+  if (!Array.isArray(doc.additionalAuthorizedPillars) || doc.additionalAuthorizedPillars.length === 0) {
+    return [];
+  }
+  const currentVersion = Number(doc.currentVersion || 1);
+  const currentHash = String(doc.contentHash || '').trim().toLowerCase();
+  return Array.from(
+    new Set(
+      doc.additionalAuthorizedPillars
+        .filter((entry) => {
+          if (!entry?.itemId) return false;
+          if (Number(entry.documentVersion) !== currentVersion) return false;
+          if (currentHash && String(entry.contentHash || '').trim().toLowerCase() !== currentHash) {
+            return false;
+          }
+          return true;
+        })
+        .map((entry) => String(entry.itemId).trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+export function evaluateDocumentEligibilityForPillar(params: {
+  doc: Pick<IDealDocument, 'title' | 'category' | 'isInternalOnly' | 'relatedDiligenceItem' | 'additionalAuthorizedPillars' | 'currentVersion' | 'contentHash'>;
+  itemId: string;
+  itemTitle?: string;
+}):
+  | { eligible: true; primaryPillar: string; additionalPillars: string[] }
+  | { eligible: false; code: string; reason: string } {
+  const targetTitle = params.itemTitle || params.itemId;
+  if (params.doc.isInternalOnly) {
+    return {
+      eligible: false,
+      code: 'INTERNAL_EVIDENCE_FORBIDDEN',
+      reason: 'Internal broker documents cannot be used as shared due diligence evidence.',
+    };
+  }
+
+  if (!isCategoryAllowedForPillar(params.itemId, params.doc.category)) {
+    return {
+      eligible: false,
+      code: 'UNRELATED_EVIDENCE_CATEGORY',
+      reason: `Document category "${params.doc.category}" is not eligible evidence for "${targetTitle}".`,
+    };
+  }
+
+  const primaryPillar = String(params.doc.relatedDiligenceItem || '').trim();
+  const additionalPillars = getAuthorizedAdditionalPillarIds(params.doc);
+
+  if (!primaryPillar && additionalPillars.length === 0) {
+    return {
+      eligible: false,
+      code: 'EVIDENCE_PILLAR_ASSIGNMENT_REQUIRED',
+      reason: `Evidence "${params.doc.title}" is not assigned to any diligence pillar. Assign it to "${targetTitle}" before using it as diligence evidence.`,
+    };
+  }
+
+  if (primaryPillar !== params.itemId && !additionalPillars.includes(params.itemId)) {
+    return {
+      eligible: false,
+      code: 'EVIDENCE_PILLAR_MISMATCH',
+      reason: `Document "${params.doc.title}" is assigned to "${primaryPillar || 'another pillar'}" and is not authorized for "${targetTitle}".`,
+    };
+  }
+
+  return { eligible: true, primaryPillar, additionalPillars };
+}
+
 export interface EvidenceValidationFailure {
   documentId: string;
   title?: string;
@@ -50,6 +119,7 @@ export async function validateSupportingEvidenceForItem(params: {
   evidenceDocumentIds: Array<Types.ObjectId | string | { _id?: Types.ObjectId | string }> | undefined;
   requireApproved: boolean;
   requireChecklistApprovalMetadata?: boolean;
+  skipSnapshotCheck?: boolean;
   verifyStorage?: boolean;
   storageCache?: Map<string, Awaited<ReturnType<typeof verifyDocumentStorageReadableAndHash>>>;
   prefetchedDocMap?: Map<string, IDealDocument>;
@@ -102,22 +172,17 @@ export async function validateSupportingEvidenceForItem(params: {
       continue;
     }
 
-    if (doc.isInternalOnly) {
+    const eligibility = evaluateDocumentEligibilityForPillar({
+      doc,
+      itemId: params.item.itemId,
+      itemTitle: params.item.title,
+    });
+    if (!eligibility.eligible) {
       failures.push({
         documentId: id,
         title: doc.title,
-        code: 'INTERNAL_EVIDENCE_FORBIDDEN',
-        reason: 'Internal broker documents cannot be used as shared due diligence evidence.',
-      });
-      continue;
-    }
-
-    if (!isCategoryAllowedForPillar(params.item.itemId, doc.category)) {
-      failures.push({
-        documentId: id,
-        title: doc.title,
-        code: 'UNRELATED_EVIDENCE_CATEGORY',
-        reason: `Document category "${doc.category}" is not eligible evidence for "${params.item.title}".`,
+        code: eligibility.code,
+        reason: eligibility.reason,
       });
       continue;
     }
@@ -209,6 +274,7 @@ export async function validateSupportingEvidenceForItem(params: {
 
   if (
     params.requireApproved &&
+    !params.skipSnapshotCheck &&
     Array.isArray(params.item.approvedEvidenceSnapshot) &&
     params.item.approvedEvidenceSnapshot.length > 0
   ) {
@@ -220,12 +286,30 @@ export async function validateSupportingEvidenceForItem(params: {
       uniqueIds.some((id) => {
         const snap = snapshotMap.get(id);
         const doc = docMap.get(id);
-        return (
+        if (
           !snap ||
           !doc ||
           Number(snap.documentVersion) !== Number(doc.currentVersion) ||
           String(snap.contentHash) !== String(doc.contentHash || '')
-        );
+        ) {
+          return true;
+        }
+        const curPrimary = String(doc.relatedDiligenceItem || '').trim();
+        const curAddList = getAuthorizedAdditionalPillarIds(doc);
+        if (
+          snap.assignedPillar !== undefined &&
+          String(snap.assignedPillar) !== curPrimary &&
+          !curAddList.includes(params.item.itemId)
+        ) {
+          return true;
+        }
+        if (
+          curPrimary !== params.item.itemId &&
+          !curAddList.includes(params.item.itemId)
+        ) {
+          return true;
+        }
+        return false;
       });
     if (setChanged) {
       return {
@@ -383,6 +467,7 @@ export async function invalidateDiligenceForChangedDocument(params: {
   actorEmail?: string;
   reason: string;
   detachDeletedDocument?: boolean;
+  onlyItemIds?: string[];
 }): Promise<{ reopenedItemIds: string[]; completionPercentage: number | null }> {
   const checklist = await DueDiligenceChecklist.findOne({ dealRoom: params.roomId });
   if (!checklist) {
@@ -390,11 +475,16 @@ export async function invalidateDiligenceForChangedDocument(params: {
   }
 
   const docIdStr = params.documentId.toString();
+  const onlySet =
+    Array.isArray(params.onlyItemIds) && params.onlyItemIds.length > 0
+      ? new Set(params.onlyItemIds)
+      : null;
   const reopenedItemIds: string[] = [];
   let modified = false;
   const now = new Date();
 
   for (const item of checklist.items) {
+    if (onlySet && !onlySet.has(item.itemId)) continue;
     const refs = Array.isArray(item.evidenceDocuments)
       ? item.evidenceDocuments.map((id) => id.toString())
       : [];

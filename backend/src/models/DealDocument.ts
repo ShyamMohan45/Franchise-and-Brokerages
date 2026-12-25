@@ -49,6 +49,16 @@ export interface IDocumentApprovalRecord {
   rejectionReason?: string;
 }
 
+export interface IAdditionalAuthorizedPillar {
+  itemId: string;
+  justification: string;
+  authorizedBy: Types.ObjectId;
+  authorizedByRole: string;
+  authorizedAt: Date;
+  documentVersion: number;
+  contentHash: string;
+}
+
 export interface IDealDocument extends Document {
   dealRoom: Types.ObjectId;
   deal: Types.ObjectId;
@@ -78,6 +88,7 @@ export interface IDealDocument extends Document {
   isLegallyCertified: boolean;
   legalDisclaimer: string;
   relatedDiligenceItem?: string;
+  additionalAuthorizedPillars?: IAdditionalAuthorizedPillar[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -243,6 +254,18 @@ const dealDocumentSchema = new Schema<IDealDocument>(
       type: String,
       default: '',
     },
+    additionalAuthorizedPillars: [
+      {
+        _id: false,
+        itemId: { type: String, required: true },
+        justification: { type: String, required: true },
+        authorizedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        authorizedByRole: { type: String, required: true },
+        authorizedAt: { type: Date, default: Date.now },
+        documentVersion: { type: Number, required: true },
+        contentHash: { type: String, required: true },
+      },
+    ],
   },
   {
     timestamps: true,
