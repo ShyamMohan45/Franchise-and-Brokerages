@@ -421,11 +421,19 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
     expect(unapprovedDocRes.status).toBe(422);
     expect(unapprovedDocRes.body?.code).toBe('AGREEMENT_NOT_APPROVED');
 
-    // Admin approves AGREEMENT_DRAFT
+    // Admin reviews & approves AGREEMENT_DRAFT
+    await request(app)
+      .get(`/api/v1/deal-rooms/${roomId}/documents/${draftDocId}/download?preview=true`)
+      .set('Authorization', `Bearer ${adminToken}`);
     const adminApprove = await request(app)
       .patch(`/api/v1/deal-rooms/${roomId}/documents/${draftDocId}/status`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ status: 'APPROVED' });
+      .send({
+        status: 'APPROVED',
+        expectedDocumentVersion: 1,
+        expectedDocumentHash: sha256(SAMPLE_PDF),
+        adminReviewedConfirmed: true,
+      });
     expect(adminApprove.status).toBe(200);
 
     // 3d. Missing explicit consentAccepted -> 400
@@ -720,11 +728,19 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
       .set('Authorization', `Bearer ${investorToken}`);
     expect(roomBeforeApprove.body?.data?.signatureRequest?.currentUserHasReviewed).toBe(false);
 
-    // Approve v2
+    // Admin reviews & approves v2
+    await request(app)
+      .get(`/api/v1/deal-rooms/${roomId}/documents/${draftDocId}/download?preview=true`)
+      .set('Authorization', `Bearer ${adminToken}`);
     const approveV2 = await request(app)
       .patch(`/api/v1/deal-rooms/${roomId}/documents/${draftDocId}/status`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ status: 'APPROVED' });
+      .send({
+        status: 'APPROVED',
+        expectedDocumentVersion: 2,
+        expectedDocumentHash: sha256(SAMPLE_PDF_V2),
+        adminReviewedConfirmed: true,
+      });
     expect(approveV2.status).toBe(200);
 
     // Preview approved v2 -> now reviewed

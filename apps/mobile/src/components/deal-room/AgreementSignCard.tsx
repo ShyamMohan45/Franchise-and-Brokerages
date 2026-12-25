@@ -10,25 +10,52 @@ import { SignatureRequest, SignatureParticipant } from '../../types/dealRoom';
 interface AgreementSignCardProps {
   signatureRequest: SignatureRequest;
   currentUserId: string;
+  userRole?: string;
   onSign: () => void;
   onReviewAgreement?: () => void;
+  onAdminApprove?: () => void;
+  onAdminReject?: () => void;
   consentChecked: boolean;
   onToggleConsent: (checked: boolean) => void;
   isSigning?: boolean;
   isReviewing?: boolean;
+  isUpdatingStatus?: boolean;
+}
+
+function formatRoleLabel(role?: string): string {
+  switch (String(role || '').toLowerCase()) {
+    case 'brand_owner':
+    case 'business_owner':
+      return 'Franchisor';
+    case 'investor':
+      return 'Investor';
+    case 'broker':
+      return 'Assigned Broker';
+    case 'admin':
+      return 'Administrator';
+    case 'super_admin':
+      return 'Super Administrator';
+    default:
+      return role || 'Participant';
+  }
 }
 
 export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
   signatureRequest,
   currentUserId,
+  userRole,
   onSign,
   onReviewAgreement,
+  onAdminApprove,
+  onAdminReject,
   consentChecked,
   onToggleConsent,
   isSigning = false,
   isReviewing = false,
+  isUpdatingStatus = false,
 }) => {
   const status = signatureRequest.status || 'out_for_signature';
+  const docStatus = String(signatureRequest.documentStatus || 'MISSING').toUpperCase();
   const isCommerciallyConfirmed = status === 'commercially_confirmed';
   const isCompleted = status === 'completed';
   const isFinalOrConfirmed = isCommerciallyConfirmed || isCompleted || status === 'cancelled';
@@ -37,19 +64,54 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
   const missingPrereqs = signatureRequest.missingPrerequisites || [];
   const hasReviewed = Boolean(signatureRequest.currentUserHasReviewed);
 
+  const normalizedRole = String(userRole || '').toLowerCase();
+  const isAdminViewer = normalizedRole === 'admin' || normalizedRole === 'super_admin';
+
   const currentUserParticipant = participants.find(
     (p) => p.userId?.toString() === currentUserId
   );
+  const isRequiredSignatory =
+    !isAdminViewer &&
+    (typeof signatureRequest.currentUserIsRequiredSignatory === 'boolean'
+      ? signatureRequest.currentUserIsRequiredSignatory
+      : normalizedRole === 'broker'
+      ? Boolean(signatureRequest.requireBrokerApproval)
+      : normalizedRole === 'investor' ||
+        normalizedRole === 'business_owner' ||
+        normalizedRole === 'brand_owner');
+
   const hasUserSigned =
     Boolean(signatureRequest.currentUserHasConfirmed) ||
     (currentUserParticipant?.status === 'signed' &&
       (currentUserParticipant.signedVersion || 1) === currentVersion);
 
+  const statusLabel = (() => {
+    if (isCompleted) return 'FINALIZED';
+    if (status === 'cancelled') return 'CANCELLED';
+    if (isCommerciallyConfirmed) return 'COMMERCIALLY CONFIRMED — AWAITING FINAL EXECUTION';
+    if (!signatureRequest.agreementDocumentId || docStatus === 'MISSING') return 'AWAITING AGREEMENT UPLOAD';
+    if (docStatus === 'REJECTED') return 'REVISION REQUIRED';
+    if (docStatus === 'SUBMITTED' || docStatus === 'UNDER_REVIEW' || docStatus === 'PENDING') {
+      return 'AWAITING ADMIN REVIEW';
+    }
+    if (docStatus === 'APPROVED') {
+      if (participants.some((p) => p.status === 'signed')) return 'PARTIALLY CONFIRMED';
+      const nonReviewPrereqs = missingPrereqs.filter(
+        (m) => !m.toLowerCase().includes('preview or download')
+      );
+      return nonReviewPrereqs.length > 0
+        ? 'APPROVED — PREREQUISITES PENDING'
+        : 'AWAITING PARTICIPANT CONFIRMATION';
+    }
+    return 'AWAITING ADMIN REVIEW';
+  })();
+
   const canConfirm =
+    isRequiredSignatory &&
     !isFinalOrConfirmed &&
     !hasUserSigned &&
     Boolean(signatureRequest.documentAvailable) &&
-    signatureRequest.documentStatus === 'APPROVED' &&
+    docStatus === 'APPROVED' &&
     hasReviewed &&
     missingPrereqs.length === 0 &&
     consentChecked &&
@@ -86,14 +148,8 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
           </View>
         </View>
         <Badge
-          label={
-            isCommerciallyConfirmed
-              ? 'AWAITING FINAL EXECUTION'
-              : isCompleted
-              ? 'FINALIZED'
-              : status.replace(/_/g, ' ').toUpperCase()
-          }
-          variant={isCommerciallyConfirmed || isCompleted ? 'success' : 'gold'}
+          label={statusLabel}
+          variant={isCommerciallyConfirmed || isCompleted ? 'success' : docStatus === 'REJECTED' || status === 'cancelled' ? 'error' : 'gold'}
           size="sm"
         />
       </View>
@@ -182,7 +238,7 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
                 <View style={styles.participantInfo}>
                   <Text style={styles.participantName}>{p.name}</Text>
                   <Text style={styles.participantRole}>
-                    {p.role?.toUpperCase()}
+                    {formatRoleLabel(p.role)}
                     {p.email ? ` • ${p.email}` : ''}
                   </Text>
                   {isSigned && p.signedAt && (
@@ -215,8 +271,33 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
         </View>
       )}
 
-      {/* Explicit Consent Toggle + Action Button */}
-      {!hasUserSigned && !isFinalOrConfirmed ? (
+      {/* Admin Review Controls (Admin / Super Admin only) */}
+      {isAdminViewer &&
+        signatureRequest.agreementDocumentId &&
+        !isFinalOrConfirmed &&
+        docStatus !== 'APPROVED' && (
+          <View style={styles.reviewRow}>
+            <Button
+              title="Approve Agreement"
+              variant="primary"
+              size="sm"
+              loading={isUpdatingStatus}
+              onPress={onAdminApprove ?? (() => {})}
+              disabled={!onAdminApprove || isUpdatingStatus}
+            />
+            <Button
+              title="Reject Agreement"
+              variant="secondary"
+              size="sm"
+              loading={isUpdatingStatus}
+              onPress={onAdminReject ?? (() => {})}
+              disabled={!onAdminReject || isUpdatingStatus}
+            />
+          </View>
+        )}
+
+      {/* Explicit Consent Toggle + Action Button (Signatories only; hidden for Admin/Super Admin) */}
+      {isRequiredSignatory && !hasUserSigned && !isFinalOrConfirmed ? (
         <>
           <TouchableOpacity
             style={styles.consentRow}
@@ -243,13 +324,19 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
             style={styles.signButton}
           />
         </>
-      ) : hasUserSigned && !isCommerciallyConfirmed ? (
+      ) : isRequiredSignatory && hasUserSigned && !isCommerciallyConfirmed ? (
         <View style={styles.signedBadge}>
           <Ionicons name="checkmark-circle" size={20} color={colors.success.DEFAULT} />
           <Text style={styles.signedBadgeText}>
             Your commercial confirmation has been logged for this version.
           </Text>
         </View>
+      ) : !isRequiredSignatory && !isFinalOrConfirmed ? (
+        <Text style={styles.warningText}>
+          {isAdminViewer
+            ? 'Administrator view: Review and approve/reject drafts above. Only required signatories record commercial confirmation.'
+            : 'Your role is not configured as a required signatory for this agreement version.'}
+        </Text>
       ) : null}
 
       {/* Legal disclaimer */}

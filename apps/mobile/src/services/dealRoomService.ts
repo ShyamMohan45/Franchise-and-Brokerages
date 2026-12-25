@@ -199,11 +199,20 @@ export class DealRoomService {
     id: string,
     docId: string,
     status: DealDocumentStatus,
-    reviewerNotes?: string
+    reviewerNotes?: string,
+    expectedDocumentVersion?: number,
+    expectedDocumentHash?: string,
+    adminReviewedConfirmed?: boolean
   ): Promise<DealDocument> {
     const response = await apiClient.patch<DealDocument>(
       `/deal-rooms/${id}/documents/${docId}/status`,
-      { status, reviewerNotes }
+      {
+        status,
+        reviewerNotes,
+        ...(expectedDocumentVersion !== undefined ? { expectedDocumentVersion } : {}),
+        ...(expectedDocumentHash ? { expectedDocumentHash } : {}),
+        ...(adminReviewedConfirmed !== undefined ? { adminReviewedConfirmed } : {}),
+      }
     );
     if (!response.data) {
       throw new Error(response.message || 'Failed to update document status');

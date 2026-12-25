@@ -1,0 +1,180 @@
+export interface AgreementSignatorySummary {
+  role: string;
+  userId: string;
+  name: string;
+  email?: string;
+  status: 'pending' | 'signed' | 'declined';
+  signedAt?: string;
+  signedVersion?: number;
+  confirmationMethod?: string;
+}
+
+export interface AgreementSignatureSummary {
+  status?: 'draft' | 'out_for_signature' | 'commercially_confirmed' | 'completed' | 'cancelled' | string;
+  documentTitle?: string;
+  agreementVersion?: number;
+  agreementDocumentId?: string | null;
+  agreementDocumentVersion?: number;
+  agreementDocumentHash?: string;
+  documentStatus?: string;
+  documentAvailable?: boolean;
+  documentUpdatedAt?: string;
+  documentUploadedAt?: string;
+  documentUploadedByName?: string;
+  documentUploadedByRole?: string;
+  documentReviewedAt?: string;
+  documentReviewedByName?: string;
+  rejectionReason?: string;
+  reviewerNotes?: string;
+  requireBrokerApproval?: boolean;
+  participants?: AgreementSignatorySummary[];
+  commerciallyConfirmedAt?: string;
+  completedAt?: string;
+  currentUserHasReviewed?: boolean;
+  currentUserHasConfirmed?: boolean;
+  currentUserIsRequiredSignatory?: boolean;
+  adminHasReviewedCurrentVersion?: boolean;
+  missingPrerequisites?: string[];
+}
+
+export const AGREEMENT_MAX_PDF_MB = 20;
+
+export const AGREEMENT_MISSING_DOCUMENT_COPY =
+  'The Franchisor, assigned Broker, or Administrator can upload an agreement draft. An Administrator must review and approve it before participant confirmation.';
+
+export function formatAgreementRoleLabel(role?: string | null): string {
+  switch (String(role || '').toLowerCase()) {
+    case 'brand_owner':
+    case 'business_owner':
+      return 'Franchisor';
+    case 'investor':
+      return 'Investor';
+    case 'broker':
+      return 'Assigned Broker';
+    case 'admin':
+      return 'Administrator';
+    case 'super_admin':
+      return 'Super Administrator';
+    default:
+      return role ? String(role) : 'Participant';
+  }
+}
+
+export function canAdminReviewAgreement(role?: string | null): boolean {
+  const r = String(role || '').toLowerCase();
+  return r === 'admin' || r === 'super_admin';
+}
+
+export function canUploadAgreementDraftCategory(role?: string | null): boolean {
+  const r = String(role || '').toLowerCase();
+  return (
+    r === 'business_owner' ||
+    r === 'brand_owner' ||
+    r === 'broker' ||
+    r === 'admin' ||
+    r === 'super_admin'
+  );
+}
+
+export function shouldShowSignatoryControls(
+  sigReq: AgreementSignatureSummary | null | undefined,
+  userRole?: string | null
+): boolean {
+  const r = String(userRole || '').toLowerCase();
+  // Administrators review & approve drafts; they never act as commercial signatories
+  if (r === 'admin' || r === 'super_admin') return false;
+  if (!sigReq) return false;
+  if (typeof sigReq.currentUserIsRequiredSignatory === 'boolean') {
+    return sigReq.currentUserIsRequiredSignatory;
+  }
+  if (r === 'broker') {
+    return Boolean(sigReq.requireBrokerApproval);
+  }
+  return r === 'investor' || r === 'business_owner' || r === 'brand_owner';
+}
+
+export function getAgreementStatusPresentation(sigReq?: AgreementSignatureSummary | null): {
+  label: string;
+  tone: 'neutral' | 'warning' | 'danger' | 'info' | 'success';
+} {
+  if (!sigReq) {
+    return { label: 'Awaiting Agreement Upload', tone: 'neutral' };
+  }
+
+  const sigStatus = String(sigReq.status || 'draft').toLowerCase();
+  const docStatus = String(sigReq.documentStatus || 'MISSING').toUpperCase();
+
+  if (sigStatus === 'completed') {
+    return { label: 'Finalized', tone: 'success' };
+  }
+  if (sigStatus === 'cancelled') {
+    return { label: 'Cancelled', tone: 'danger' };
+  }
+  if (sigStatus === 'commercially_confirmed') {
+    return { label: 'Commercially Confirmed — Awaiting Final Execution', tone: 'success' };
+  }
+
+  if (!sigReq.agreementDocumentId || docStatus === 'MISSING') {
+    return { label: 'Awaiting Agreement Upload', tone: 'neutral' };
+  }
+  if (docStatus === 'REJECTED') {
+    return { label: 'Revision Required', tone: 'danger' };
+  }
+  if (docStatus === 'SUBMITTED' || docStatus === 'UNDER_REVIEW' || docStatus === 'PENDING') {
+    return { label: 'Awaiting Admin Review', tone: 'warning' };
+  }
+
+  if (docStatus === 'APPROVED') {
+    const anySigned = (sigReq.participants || []).some((p) => p.status === 'signed');
+    if (anySigned) {
+      return { label: 'Partially Confirmed', tone: 'info' };
+    }
+    const prereqs = sigReq.missingPrerequisites || [];
+    const blockingNonReview = prereqs.filter(
+      (msg) => !msg.toLowerCase().includes('preview or download')
+    );
+    if (blockingNonReview.length > 0) {
+      return { label: 'Approved — Prerequisites Pending', tone: 'warning' };
+    }
+    return { label: 'Awaiting Participant Confirmation', tone: 'info' };
+  }
+
+  return { label: 'Awaiting Admin Review', tone: 'warning' };
+}
+
+export function canConfirmAgreement(
+  sigReq: AgreementSignatureSummary | null | undefined,
+  userRole: string | null | undefined,
+  consentChecked: boolean,
+  signing: boolean
+): boolean {
+  if (!sigReq || !shouldShowSignatoryControls(sigReq, userRole)) return false;
+  const status = String(sigReq.status || 'out_for_signature').toLowerCase();
+  const isFinalOrConfirmed =
+    status === 'commercially_confirmed' || status === 'completed' || status === 'cancelled';
+  return (
+    !isFinalOrConfirmed &&
+    !Boolean(sigReq.currentUserHasConfirmed) &&
+    Boolean(sigReq.documentAvailable) &&
+    String(sigReq.documentStatus || '').toUpperCase() === 'APPROVED' &&
+    Boolean(sigReq.currentUserHasReviewed) &&
+    (sigReq.missingPrerequisites?.length || 0) === 0 &&
+    consentChecked &&
+    !signing
+  );
+}
+
+export function formatIstTimestamp(iso?: string | null): string {
+  if (!iso) return '—';
+  try {
+    return (
+      new Intl.DateTimeFormat('en-IN', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: 'Asia/Kolkata',
+      }).format(new Date(iso)) + ' IST'
+    );
+  } catch {
+    return String(iso);
+  }
+}

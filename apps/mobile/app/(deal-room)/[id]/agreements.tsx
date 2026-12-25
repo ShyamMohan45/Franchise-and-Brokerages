@@ -27,6 +27,7 @@ export default function DealRoomAgreementsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [isSigning, setIsSigning] = useState(false);
   const [isReviewing, setIsReviewing] = useState(false);
+  const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,6 +76,51 @@ export default function DealRoomAgreementsScreen() {
     } finally {
       setIsReviewing(false);
     }
+  };
+
+  const handleAdminStatusDecision = (nextStatus: 'APPROVED' | 'REJECTED') => {
+    const docId = room?.signatureRequest?.agreementDocumentId;
+    if (!id || !docId) return;
+    Alert.alert(
+      nextStatus === 'APPROVED' ? 'Approve Agreement Draft' : 'Reject Agreement Draft',
+      nextStatus === 'APPROVED'
+        ? 'Confirm that you have reviewed the current agreement draft PDF. Approval enables participant review and commercial confirmation only.'
+        : 'Reject this agreement draft and request revisions from the franchisor or broker.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: nextStatus === 'APPROVED' ? 'Approve' : 'Reject',
+          style: nextStatus === 'REJECTED' ? 'destructive' : 'default',
+          onPress: async () => {
+            try {
+              setIsUpdatingStatus(true);
+              await DealRoomService.updateDocumentStatus(
+                id,
+                docId,
+                nextStatus,
+                nextStatus === 'REJECTED'
+                  ? 'Agreement draft rejected by administrator; please upload a corrected PDF.'
+                  : undefined,
+                room?.signatureRequest?.agreementDocumentVersion,
+                room?.signatureRequest?.agreementDocumentHash,
+                nextStatus === 'APPROVED' ? true : undefined
+              );
+              await fetchRoom(true);
+              Alert.alert(
+                'Status Updated',
+                nextStatus === 'APPROVED'
+                  ? 'Agreement draft approved for participant review.'
+                  : 'Agreement draft rejected; revision requested.'
+              );
+            } catch (err: any) {
+              Alert.alert('Update Failed', err?.message || 'Unable to update agreement status');
+            } finally {
+              setIsUpdatingStatus(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
   const handleConfirmSign = () => {
@@ -187,12 +233,16 @@ export default function DealRoomAgreementsScreen() {
             <AgreementSignCard
               signatureRequest={room.signatureRequest}
               currentUserId={user?.id || user?._id || ''}
+              userRole={user?.role}
               onSign={handleConfirmSign}
               onReviewAgreement={handleReviewAgreement}
+              onAdminApprove={() => handleAdminStatusDecision('APPROVED')}
+              onAdminReject={() => handleAdminStatusDecision('REJECTED')}
               consentChecked={consentChecked}
               onToggleConsent={setConsentChecked}
               isSigning={isSigning}
               isReviewing={isReviewing}
+              isUpdatingStatus={isUpdatingStatus}
             />
           ) : (
             <Card style={styles.emptyCard} padding="lg">

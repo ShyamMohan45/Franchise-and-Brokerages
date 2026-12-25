@@ -25,6 +25,7 @@ interface UploadDocumentModalProps {
   onClose: () => void;
   onUpload: (params: UploadDocumentParams) => Promise<any>;
   isInternalPrivileged?: boolean;
+  userRole?: string;
 }
 
 const CATEGORIES: { label: string; value: DealDocumentCategory }[] = [
@@ -43,6 +44,7 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
   onClose,
   onUpload,
   isInternalPrivileged = false,
+  userRole,
 }) => {
   const insets = useSafeAreaInsets();
   const [title, setTitle] = useState('');
@@ -57,19 +59,26 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
   } | null>(null);
   const [isUploading, setIsUploading] = useState(false);
 
+  const visibleCategories = CATEGORIES.filter(
+    (cat) => cat.value !== 'AGREEMENT_DRAFT' || userRole !== 'investor'
+  );
+
   const handlePickDocument = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
-        type: [
-          'application/pdf',
-          'application/msword',
-          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          'application/vnd.ms-excel',
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'text/csv',
-          'text/plain',
-          'image/*',
-        ],
+        type:
+          category === 'AGREEMENT_DRAFT'
+            ? ['application/pdf']
+            : [
+                'application/pdf',
+                'application/msword',
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                'application/vnd.ms-excel',
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'text/csv',
+                'text/plain',
+                'image/*',
+              ],
         copyToCacheDirectory: true,
       });
 
@@ -170,7 +179,11 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
               <Pressable style={styles.pickFileBox} onPress={handlePickDocument}>
                 <Ionicons name="cloud-upload-outline" size={32} color={colors.primary.DEFAULT} />
                 <Text style={styles.pickFileText}>Tap to select document from device</Text>
-                <Text style={styles.pickFileSubtext}>PDF, Word, Excel, CSV, or Image (max 25MB)</Text>
+                <Text style={styles.pickFileSubtext}>
+                  {category === 'AGREEMENT_DRAFT'
+                    ? 'PDF only (max 20MB for Franchise Agreement drafts)'
+                    : 'PDF, Word, Excel, CSV, or Image (max 25MB)'}
+                </Text>
               </Pressable>
             )}
 
@@ -185,13 +198,18 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
             {/* Category Selector */}
             <Text style={styles.fieldLabel}>Document Category *</Text>
             <View style={styles.categoryGrid}>
-              {CATEGORIES.map((cat) => {
+              {visibleCategories.map((cat) => {
                 const isSelected = category === cat.value;
                 return (
                   <Pressable
                     key={cat.value}
                     style={[styles.categoryChip, isSelected && styles.categoryChipActive]}
-                    onPress={() => setCategory(cat.value)}
+                    onPress={() => {
+                      setCategory(cat.value);
+                      if (cat.value === 'AGREEMENT_DRAFT') {
+                        setIsInternalOnly(false);
+                      }
+                    }}
                   >
                     <Text
                       style={[
@@ -206,8 +224,8 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
               })}
             </View>
 
-            {/* Internal Only Toggle (brokers & admins) */}
-            {isInternalPrivileged && (
+            {/* Internal Only Toggle (brokers & admins, disabled for AGREEMENT_DRAFT) */}
+            {isInternalPrivileged && category !== 'AGREEMENT_DRAFT' && (
               <View style={styles.switchRow}>
                 <View style={styles.switchTextContainer}>
                   <Text style={styles.switchLabel}>Internal Broker Document</Text>

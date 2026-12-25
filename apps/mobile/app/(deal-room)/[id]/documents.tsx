@@ -63,6 +63,8 @@ export default function DealRoomDocumentsScreen() {
 
   const isBrokerOrAdmin =
     user?.role === 'broker' || user?.role === 'admin' || user?.role === 'super_admin';
+  const isAdminOrSuperAdmin =
+    user?.role === 'admin' || user?.role === 'super_admin';
 
   const handleDownload = async (doc: DealDocument) => {
     try {
@@ -95,7 +97,15 @@ export default function DealRoomDocumentsScreen() {
   };
 
   const handleReviewStatus = (doc: DealDocument) => {
-    Alert.alert('Review Document', `Set review status for "${doc.title}":`, [
+    if (doc.category === 'AGREEMENT_DRAFT' && !isAdminOrSuperAdmin) {
+      Alert.alert(
+        'Restricted Action',
+        'Only Administrator or Super Administrator can approve or reject Franchise Agreement drafts.'
+      );
+      return;
+    }
+
+    Alert.alert('Review Document', `Set review status for "${doc.title}" (v${doc.currentVersion}):`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Approve',
@@ -104,7 +114,7 @@ export default function DealRoomDocumentsScreen() {
             await updateStatus(doc._id, 'APPROVED');
             Alert.alert('Status Updated', 'Document marked as APPROVED');
           } catch (err: any) {
-            Alert.alert('Error', err?.message);
+            Alert.alert('Error', err?.message || 'Unable to approve document');
           }
         },
       },
@@ -112,11 +122,15 @@ export default function DealRoomDocumentsScreen() {
         text: 'Reject',
         style: 'destructive',
         onPress: async () => {
+          const reason =
+            doc.category === 'AGREEMENT_DRAFT'
+              ? 'Agreement draft requires revisions before participant confirmation.'
+              : undefined;
           try {
-            await updateStatus(doc._id, 'REJECTED');
+            await updateStatus(doc._id, 'REJECTED', reason);
             Alert.alert('Status Updated', 'Document marked as REJECTED');
           } catch (err: any) {
-            Alert.alert('Error', err?.message);
+            Alert.alert('Error', err?.message || 'Unable to reject document');
           }
         },
       },
@@ -126,7 +140,7 @@ export default function DealRoomDocumentsScreen() {
           try {
             await updateStatus(doc._id, 'UNDER_REVIEW');
           } catch (err: any) {
-            Alert.alert('Error', err?.message);
+            Alert.alert('Error', err?.message || 'Unable to mark under review');
           }
         },
       },
@@ -227,7 +241,9 @@ export default function DealRoomDocumentsScreen() {
                 document={item}
                 onDownload={() => handleDownload(item)}
                 isDownloading={downloadingDocId === item._id}
-                canReview={isBrokerOrAdmin}
+                canReview={
+                  item.category === 'AGREEMENT_DRAFT' ? isAdminOrSuperAdmin : isBrokerOrAdmin
+                }
                 onUpdateStatus={() => handleReviewStatus(item)}
                 canDelete={isBrokerOrAdmin || item.uploadedBy?._id === (user?.id || user?._id)}
                 onDelete={() => handleDelete(item)}
@@ -265,6 +281,7 @@ export default function DealRoomDocumentsScreen() {
           onClose={() => setIsUploadModalOpen(false)}
           onUpload={uploadDocument}
           isInternalPrivileged={isBrokerOrAdmin}
+          userRole={user?.role}
         />
       </SafeAreaView>
     </RoleGuard>

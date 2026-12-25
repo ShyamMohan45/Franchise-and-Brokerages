@@ -10,6 +10,18 @@ import {
   fromIstDateTimeLocalInput,
   sanitizeMeetingHttpsUrl,
 } from '@/lib/meetingLifecycle';
+import AgreementReviewPanel from '@/components/deal-room/AgreementReviewPanel';
+import {
+  AGREEMENT_MAX_PDF_MB,
+  AGREEMENT_MISSING_DOCUMENT_COPY,
+  canAdminReviewAgreement,
+  canConfirmAgreement,
+  canUploadAgreementDraftCategory,
+  formatAgreementRoleLabel,
+  formatIstTimestamp,
+  getAgreementStatusPresentation,
+  shouldShowSignatoryControls,
+} from '@/lib/agreementWorkflow';
 import {
   Briefcase,
   FileText,
@@ -47,9 +59,12 @@ interface DealDoc {
   status: string;
   isInternalOnly: boolean;
   currentVersion: number;
+  contentHash?: string;
   uploadedAt: string;
+  reviewedAt?: string;
   reviewerNotes?: string;
   uploadedBy?: { fullName: string; role: string };
+  reviewedBy?: { fullName: string; role: string };
 }
 
 interface DiligenceItem {
@@ -128,9 +143,19 @@ interface DealRoomDetail {
     documentStatus?: string;
     documentAvailable?: boolean;
     documentUpdatedAt?: string;
+    documentUploadedAt?: string;
+    documentUploadedByName?: string;
+    documentUploadedByRole?: string;
+    documentReviewedAt?: string;
+    documentReviewedByName?: string;
+    rejectionReason?: string;
+    reviewerNotes?: string;
+    requireBrokerApproval?: boolean;
     commerciallyConfirmedAt?: string;
     currentUserHasReviewed?: boolean;
     currentUserHasConfirmed?: boolean;
+    currentUserIsRequiredSignatory?: boolean;
+    adminHasReviewedCurrentVersion?: boolean;
     missingPrerequisites?: string[];
     acknowledgmentType?: string;
     participants: Signatory[];
@@ -316,7 +341,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     if (docRelatedDiligenceItem) {
       formData.append('relatedDiligenceItem', docRelatedDiligenceItem);
     }
-    if (docInternal) {
+    if (docInternal && docCategory !== 'AGREEMENT_DRAFT') {
       formData.append('isInternalOnly', 'true');
     }
 
@@ -367,9 +392,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     }
   };
 
-  const handleReviewAgreement = async (mode: 'preview' | 'download') => {
-    const docId = room?.signatureRequest?.agreementDocumentId;
-    if (!docId) return;
+  const handleReviewDocumentById = async (docId: string, mode: 'preview' | 'download', fallbackTitle?: string) => {
     setReviewingAgreement(true);
     setSignError('');
     try {
@@ -383,7 +406,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
       } else {
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${room?.signatureRequest?.documentTitle || 'agreement-draft'}.pdf`;
+        a.download = `${fallbackTitle || room?.signatureRequest?.documentTitle || 'agreement-draft'}.pdf`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -395,6 +418,12 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     } finally {
       setReviewingAgreement(false);
     }
+  };
+
+  const handleReviewAgreement = async (mode: 'preview' | 'download') => {
+    const docId = room?.signatureRequest?.agreementDocumentId;
+    if (!docId) return;
+    await handleReviewDocumentById(docId, mode);
   };
 
   const handleScheduleMeeting = async (e: React.FormEvent) => {
@@ -987,57 +1016,95 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                   {filteredDocs.map((doc) => (
                     <div
                       key={doc._id}
-                      className="p-4 rounded-xl bg-white border border-[#E7ECF2] flex items-center justify-between text-xs hover:border-[#315EFB] transition-colors"
+                      className="p-4 rounded-xl bg-white border border-[#E7ECF2] space-y-3 text-xs hover:border-[#315EFB] transition-colors"
                     >
-                      <div className="flex items-center gap-3">
-                        <div className="p-2.5 rounded-lg bg-[#EFF4FF] text-[#315EFB]">
-                          <FileText className="w-5 h-5" />
-                        </div>
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <strong className="text-[#14243A] text-sm">{doc.title}</strong>
-                            <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                              v{doc.currentVersion}
-                            </span>
-                            {doc.isInternalOnly && (
-                              <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded flex items-center gap-1">
-                                <Lock className="w-2.5 h-2.5" />
-                                Internal Broker Only
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <div className="p-2.5 rounded-lg bg-[#EFF4FF] text-[#315EFB]">
+                            <FileText className="w-5 h-5" />
+                          </div>
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <strong className="text-[#14243A] text-sm">{doc.title}</strong>
+                              <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                                v{doc.currentVersion}
                               </span>
-                            )}
+                              {doc.isInternalOnly && (
+                                <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded flex items-center gap-1">
+                                  <Lock className="w-2.5 h-2.5" />
+                                  Internal Broker Only
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#64748B] flex flex-wrap items-center gap-2">
+                              <span>{doc.fileName}</span>
+                              <span>•</span>
+                              <span>{(doc.fileSize / 1024).toFixed(1)} KB</span>
+                              <span>•</span>
+                              <span className="uppercase font-medium">{doc.category.replace(/_/g, ' ')}</span>
+                              {doc.uploadedBy?.fullName && (
+                                <>
+                                  <span>•</span>
+                                  <span>
+                                    Uploaded by {doc.uploadedBy.fullName} ({formatAgreementRoleLabel(doc.uploadedBy.role)})
+                                  </span>
+                                </>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-[#64748B] flex items-center gap-2">
-                            <span>{doc.fileName}</span>
-                            <span>•</span>
-                            <span>{(doc.fileSize / 1024).toFixed(1)} KB</span>
-                            <span>•</span>
-                            <span className="uppercase font-medium">{doc.category.replace('_', ' ')}</span>
-                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${getStatusColor(
+                              doc.status
+                            )}`}
+                          >
+                            {doc.status}
+                          </span>
+                          <button
+                            onClick={() => handlePreview(doc._id)}
+                            className="btn-secondary py-1.5 px-3 text-xs font-semibold inline-flex items-center gap-1.5 text-slate-700 hover:text-[#315EFB]"
+                            title="Preview document in browser"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> Preview
+                          </button>
+                          <button
+                            onClick={() => handleDownload(doc._id, doc.fileName)}
+                            className="btn-secondary py-1.5 px-3 text-xs font-semibold inline-flex items-center gap-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" /> Download
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold border ${getStatusColor(
-                            doc.status
-                          )}`}
-                        >
-                          {doc.status}
-                        </span>
-                        <button
-                          onClick={() => handlePreview(doc._id)}
-                          className="btn-secondary py-1.5 px-3 text-xs font-semibold inline-flex items-center gap-1.5 text-slate-700 hover:text-[#315EFB]"
-                          title="Preview document in browser"
-                        >
-                          <Eye className="w-3.5 h-3.5" /> Preview
-                        </button>
-                        <button
-                          onClick={() => handleDownload(doc._id, doc.fileName)}
-                          className="btn-secondary py-1.5 px-3 text-xs font-semibold inline-flex items-center gap-1.5"
-                        >
-                          <Download className="w-3.5 h-3.5" /> Download
-                        </button>
-                      </div>
+                      {doc.category === 'AGREEMENT_DRAFT' && canAdminReviewAgreement(user?.role) && (
+                        <AgreementReviewPanel
+                          roomId={roomId}
+                          compact
+                          reviewingDoc={reviewingAgreement}
+                          onReviewDocument={(docId, mode) => handleReviewDocumentById(docId, mode, doc.title)}
+                          onActionComplete={fetchRoomData}
+                          target={{
+                            docId: doc._id,
+                            title: doc.title,
+                            agreementVersion: room.signatureRequest?.agreementVersion,
+                            documentVersion: doc.currentVersion,
+                            documentHash: doc.contentHash,
+                            documentStatus: doc.status,
+                            uploadedByName: doc.uploadedBy?.fullName,
+                            uploadedByRole: doc.uploadedBy?.role,
+                            uploadedAt: doc.uploadedAt,
+                            reviewedByName: doc.reviewedBy?.fullName,
+                            reviewedAt: doc.reviewedAt,
+                            reviewerNotes: doc.reviewerNotes,
+                            isAgreementImmutable:
+                              room.signatureRequest?.status === 'commercially_confirmed' ||
+                              room.signatureRequest?.status === 'completed' ||
+                              room.stage === 'deal_finalized',
+                          }}
+                        />
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1182,30 +1249,10 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
           const missingPrereqs = sigReq?.missingPrerequisites || [];
           const hasReviewed = Boolean(sigReq?.currentUserHasReviewed);
           const hasConfirmed = Boolean(sigReq?.currentUserHasConfirmed);
-          const canConfirm =
-            !isFinalizedOrConfirmed &&
-            !hasConfirmed &&
-            Boolean(sigReq?.documentAvailable) &&
-            sigReq?.documentStatus === 'APPROVED' &&
-            hasReviewed &&
-            missingPrereqs.length === 0 &&
-            signConsentChecked &&
-            !signing;
-
-          const formatIst = (iso?: string) => {
-            if (!iso) return '—';
-            try {
-              return (
-                new Intl.DateTimeFormat('en-IN', {
-                  dateStyle: 'medium',
-                  timeStyle: 'short',
-                  timeZone: 'Asia/Kolkata',
-                }).format(new Date(iso)) + ' IST'
-              );
-            } catch {
-              return iso;
-            }
-          };
+          const isAdminViewer = canAdminReviewAgreement(user?.role);
+          const isRequiredSignatory = shouldShowSignatoryControls(sigReq, user?.role);
+          const statusPresentation = getAgreementStatusPresentation(sigReq);
+          const canConfirm = canConfirmAgreement(sigReq, user?.role, signConsentChecked, signing);
 
           return (
             <div className="surface-card p-6 space-y-6">
@@ -1234,8 +1281,19 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                   </div>
                   <p>
                     All required business parties confirmed agreement v{sigReq?.agreementVersion || 1}
-                    {sigReq?.commerciallyConfirmedAt ? ` on ${formatIst(sigReq.commerciallyConfirmedAt)}` : ''}.
+                    {sigReq?.commerciallyConfirmedAt ? ` on ${formatIstTimestamp(sigReq.commerciallyConfirmedAt)}` : ''}.
                     Deal closure awaits certified final execution approval.
+                  </p>
+                </div>
+              )}
+
+              {sigReq?.documentStatus === 'REJECTED' && (
+                <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-900 space-y-1">
+                  <div className="font-bold">Revision Required — Agreement Draft Rejected</div>
+                  <p>
+                    {sigReq.rejectionReason
+                      ? `Administrator feedback: ${sigReq.rejectionReason}`
+                      : 'The submitted agreement draft was rejected. Please upload a corrected PDF draft for administrative review.'}
                   </p>
                 </div>
               )}
@@ -1243,6 +1301,32 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
               <div className="bg-amber-50 border border-amber-200 p-3 rounded-xl text-[11px] text-amber-900">
                 <strong>Disclosure:</strong> This step records an internal commercial agreement acknowledgment (participant identity, timestamp, agreement version v{sigReq?.agreementVersion || 1}, and SHA-256 document hash). It is not a certified statutory electronic signature provider (e.g., Aadhaar eSign / DocuSign).
               </div>
+
+              {isAdminViewer && sigReq?.agreementDocumentId && (
+                <AgreementReviewPanel
+                  roomId={roomId}
+                  reviewingDoc={reviewingAgreement}
+                  onReviewDocument={(docId, mode) => handleReviewDocumentById(docId, mode)}
+                  onActionComplete={fetchRoomData}
+                  target={{
+                    docId: sigReq.agreementDocumentId,
+                    title: sigReq.documentTitle || 'Master Franchise Development Agreement',
+                    agreementVersion: sigReq.agreementVersion,
+                    documentVersion: sigReq.agreementDocumentVersion || 1,
+                    documentHash: sigReq.agreementDocumentHash,
+                    documentStatus: sigReq.documentStatus || 'SUBMITTED',
+                    uploadedByName: sigReq.documentUploadedByName,
+                    uploadedByRole: sigReq.documentUploadedByRole,
+                    uploadedAt: sigReq.documentUploadedAt,
+                    reviewedByName: sigReq.documentReviewedByName,
+                    reviewedAt: sigReq.documentReviewedAt,
+                    rejectionReason: sigReq.rejectionReason,
+                    reviewerNotes: sigReq.reviewerNotes,
+                    hasAdminReviewed: sigReq.adminHasReviewedCurrentVersion,
+                    isAgreementImmutable: isFinalizedOrConfirmed,
+                  }}
+                />
+              )}
 
               {/* Bound Agreement Document Metadata & Review Controls */}
               <div className="bg-[#F8FAFC] p-4 rounded-xl border border-[#E7ECF2] space-y-4 text-xs">
@@ -1255,14 +1339,14 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                       <span>
                         Document Status:{' '}
                         <strong className="text-[#14243A]">
-                          {sigReq?.documentStatus || (sigReq?.agreementDocumentId ? 'PENDING' : 'NOT UPLOADED')}
+                          {sigReq?.documentStatus || (sigReq?.agreementDocumentId ? 'SUBMITTED' : 'MISSING')}
                         </strong>
                       </span>
                       {sigReq?.agreementDocumentVersion && (
                         <span>Draft v{sigReq.agreementDocumentVersion}</span>
                       )}
                       {sigReq?.documentUpdatedAt && (
-                        <span>Updated: {formatIst(sigReq.documentUpdatedAt)}</span>
+                        <span>Updated: {formatIstTimestamp(sigReq.documentUpdatedAt)}</span>
                       )}
                     </div>
                     {sigReq?.agreementDocumentHash && (
@@ -1271,14 +1355,12 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                       </div>
                     )}
                   </div>
-                  <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 capitalize">
-                    {sigStatus === 'commercially_confirmed'
-                      ? 'Awaiting Final Execution'
-                      : sigStatus.replace(/_/g, ' ')}
+                  <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                    {statusPresentation.label}
                   </span>
                 </div>
 
-                {sigReq?.agreementDocumentId && sigReq?.documentAvailable ? (
+                {sigReq?.agreementDocumentId && sigReq?.documentAvailable && !isAdminViewer ? (
                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E7ECF2]">
                     <button
                       type="button"
@@ -1306,13 +1388,13 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                       {hasReviewed ? '✓ Document Reviewed' : 'Review Required Before Confirmation'}
                     </span>
                   </div>
-                ) : (
+                ) : !sigReq?.agreementDocumentId ? (
                   <div className="p-2.5 bg-amber-50/70 border border-amber-200 rounded-lg text-[11px] text-amber-900">
-                    No approved agreement PDF is currently bound to this Deal Room. A franchisor, assigned broker, or admin must upload and approve an AGREEMENT_DRAFT PDF first.
+                    {AGREEMENT_MISSING_DOCUMENT_COPY}
                   </div>
-                )}
+                ) : null}
 
-                {/* Signatories */}
+                {/* Signatories (read-only for Admin/Super Admin and non-signatories) */}
                 <div className="space-y-2 pt-2 border-t border-[#E7ECF2]">
                   {sigReq?.participants?.map((sig, idx) => (
                     <div
@@ -1323,7 +1405,9 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                         <UserCheck className="w-4 h-4 text-[#64748B]" />
                         <div>
                           <strong className="text-[#14243A]">{sig.name}</strong>
-                          <span className="text-[10px] text-[#64748B] ml-1 capitalize">({sig.role})</span>
+                          <span className="text-[10px] text-[#64748B] ml-1">
+                            ({formatAgreementRoleLabel(sig.role)})
+                          </span>
                         </div>
                       </div>
                       <span
@@ -1351,49 +1435,59 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                 </div>
               )}
 
-              {!isFinalizedOrConfirmed && !hasConfirmed && (
-                <label className="flex items-start gap-2.5 p-3 bg-[#F8FAFC] border border-[#E7ECF2] rounded-xl text-xs text-[#14243A] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={signConsentChecked}
-                    onChange={(e) => setSignConsentChecked(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#315EFB] focus:ring-[#315EFB]"
-                  />
-                  <span>
-                    I have reviewed the bound agreement draft PDF (v{sigReq?.agreementVersion || 1}) and record my explicit commercial acknowledgment. I understand final statutory execution requires separate formal completion.
-                  </span>
-                </label>
-              )}
+              {isRequiredSignatory ? (
+                <>
+                  {!isFinalizedOrConfirmed && !hasConfirmed && (
+                    <label className="flex items-start gap-2.5 p-3 bg-[#F8FAFC] border border-[#E7ECF2] rounded-xl text-xs text-[#14243A] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={signConsentChecked}
+                        onChange={(e) => setSignConsentChecked(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#315EFB] focus:ring-[#315EFB]"
+                      />
+                      <span>
+                        I have reviewed the bound agreement draft PDF (v{sigReq?.agreementVersion || 1}) and record my explicit commercial acknowledgment. I understand final statutory execution requires separate formal completion.
+                      </span>
+                    </label>
+                  )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                <span className="text-xs text-[#64748B]">
-                  {sigStatus === 'commercially_confirmed'
-                    ? 'Awaiting Final Execution — all business parties have confirmed'
-                    : sigStatus === 'completed'
-                    ? 'Agreement finalized'
-                    : hasConfirmed || signSuccess
-                    ? 'Your commercial confirmation has been logged for this version'
-                    : !hasReviewed
-                    ? 'Preview or download the approved agreement PDF to enable confirmation'
-                    : 'Check the acknowledgment box above to record your commercial confirmation'}
-                </span>
-                <button
-                  onClick={handleSignDocument}
-                  disabled={!canConfirm}
-                  className="btn-primary py-2.5 px-6 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <PenTool className="w-3.5 h-3.5 mr-1" />
-                  {signing
-                    ? 'Recording Confirmation...'
-                    : sigStatus === 'commercially_confirmed'
-                    ? '✓ Awaiting Final Execution'
-                    : sigStatus === 'completed'
-                    ? '✓ Finalized'
-                    : hasConfirmed
-                    ? '✓ Your Confirmation Recorded'
-                    : 'Confirm Commercial Agreement'}
-                </button>
-              </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    <span className="text-xs text-[#64748B]">
+                      {sigStatus === 'commercially_confirmed'
+                        ? 'Awaiting Final Execution — all business parties have confirmed'
+                        : sigStatus === 'completed'
+                        ? 'Agreement finalized'
+                        : hasConfirmed || signSuccess
+                        ? 'Your commercial confirmation has been logged for this version'
+                        : !hasReviewed
+                        ? 'Preview or download the approved agreement PDF to enable confirmation'
+                        : 'Check the acknowledgment box above to record your commercial confirmation'}
+                    </span>
+                    <button
+                      onClick={handleSignDocument}
+                      disabled={!canConfirm}
+                      className="btn-primary py-2.5 px-6 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <PenTool className="w-3.5 h-3.5 mr-1" />
+                      {signing
+                        ? 'Recording Confirmation...'
+                        : sigStatus === 'commercially_confirmed'
+                        ? '✓ Awaiting Final Execution'
+                        : sigStatus === 'completed'
+                        ? '✓ Finalized'
+                        : hasConfirmed
+                        ? '✓ Your Confirmation Recorded'
+                        : 'Confirm Commercial Agreement'}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="p-3 bg-slate-50 border border-[#E7ECF2] rounded-xl text-xs text-[#64748B]">
+                  {isAdminViewer
+                    ? 'Administrator view: You can review and approve/reject the agreement draft above. Only required business signatories can record commercial confirmation.'
+                    : 'Your role is not configured as a required signatory for this agreement version. You can monitor confirmation progress above.'}
+                </div>
+              )}
             </div>
           );
         })()}
@@ -1435,13 +1529,21 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                   <label className="block text-[#64748B] font-semibold mb-1">Category</label>
                   <select
                     value={docCategory}
-                    onChange={(e) => setDocCategory(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDocCategory(val);
+                      if (val === 'AGREEMENT_DRAFT') {
+                        setDocInternal(false);
+                      }
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-[#E7ECF2] text-[#14243A]"
                   >
                     <option value="BRAND_PROFILE">Brand profile documents</option>
                     <option value="FRANCHISE_DISCLOSURE">Franchise disclosure & business information</option>
                     <option value="FINANCIAL">Financial documents</option>
-                    <option value="AGREEMENT_DRAFT">Franchise agreement drafts</option>
+                    {canUploadAgreementDraftCategory(user?.role) && (
+                      <option value="AGREEMENT_DRAFT">Franchise agreement drafts (PDF only)</option>
+                    )}
                     <option value="IDENTITY_BUSINESS">Identity & business documents</option>
                     <option value="PROPERTY_LOCATION">Property & location documents</option>
                     <option value="DUE_DILIGENCE_EVIDENCE">Due diligence evidence</option>
@@ -1466,16 +1568,21 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                 </div>
 
                 <div>
-                  <label className="block text-[#64748B] font-semibold mb-1">Select File (Max 25MB)</label>
+                  <label className="block text-[#64748B] font-semibold mb-1">
+                    {docCategory === 'AGREEMENT_DRAFT'
+                      ? `Select Agreement PDF (PDF only, Max ${AGREEMENT_MAX_PDF_MB}MB)`
+                      : 'Select File (Max 25MB)'}
+                  </label>
                   <input
                     type="file"
+                    accept={docCategory === 'AGREEMENT_DRAFT' ? '.pdf,application/pdf' : undefined}
                     onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
                     className="w-full text-xs text-[#64748B]"
                     required
                   />
                 </div>
 
-                {room.isInternalPrivileged && (
+                {room.isInternalPrivileged && docCategory !== 'AGREEMENT_DRAFT' && (
                   <div className="flex items-center gap-2 pt-2">
                     <input
                       type="checkbox"

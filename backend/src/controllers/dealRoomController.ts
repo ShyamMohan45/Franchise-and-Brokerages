@@ -923,6 +923,15 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
         });
         return;
       }
+      if (isInternalOnly === true || isInternalOnly === 'true') {
+        shouldCleanupFile = true;
+        res.status(400).json({
+          success: false,
+          code: 'AGREEMENT_INTERNAL_FORBIDDEN',
+          message: 'Franchise agreement drafts cannot be marked internal-only because mandatory signatories must review them.',
+        });
+        return;
+      }
       if (room.stage === 'deal_finalized' || room.signatureRequest?.status === 'completed') {
         shouldCleanupFile = true;
         res.status(409).json({
@@ -1583,7 +1592,13 @@ export const downloadDealDocument = async (req: Request, res: Response): Promise
 export const updateDealDocumentStatus = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id, docId } = req.params;
-    const { status, reviewerNotes } = req.body;
+    const {
+      status,
+      reviewerNotes,
+      expectedDocumentVersion,
+      expectedDocumentHash,
+      adminReviewedConfirmed,
+    } = req.body;
     const user = req.user!;
 
     const room = await DealRoom.findById(id);
@@ -1643,6 +1658,117 @@ export const updateDealDocumentStatus = async (req: Request, res: Response): Pro
     }
 
     if (isAgreementDoc) {
+      if (
+        !room.signatureRequest?.agreementDocumentId ||
+        room.signatureRequest.agreementDocumentId.toString() !== doc._id.toString()
+      ) {
+        res.status(409).json({
+          success: false,
+          code: 'UNBOUND_AGREEMENT_DOCUMENT',
+          message: 'This agreement draft is no longer the currently bound agreement for this Deal Room.',
+        });
+        return;
+      }
+
+      if (status === 'APPROVED' || status === 'REJECTED') {
+        if (expectedDocumentVersion === undefined || !Number.isInteger(Number(expectedDocumentVersion))) {
+          res.status(400).json({
+            success: false,
+            code: 'EXPECTED_DOCUMENT_VERSION_REQUIRED',
+            message: 'expectedDocumentVersion is required when approving or rejecting an agreement draft.',
+          });
+          return;
+        }
+        if (typeof expectedDocumentHash !== 'string' || !/^[a-f0-9]{64}$/i.test(expectedDocumentHash)) {
+          res.status(400).json({
+            success: false,
+            code: 'EXPECTED_DOCUMENT_HASH_REQUIRED',
+            message: 'expectedDocumentHash (64-char SHA-256) is required when approving or rejecting an agreement draft.',
+          });
+          return;
+        }
+      }
+
+      if (
+        expectedDocumentVersion !== undefined &&
+        Number(expectedDocumentVersion) !== Number(doc.currentVersion)
+      ) {
+        res.status(409).json({
+          success: false,
+          code: 'STALE_DOCUMENT_VERSION',
+          message: `Agreement document version changed to v${doc.currentVersion}. Please refresh and review the latest version.`,
+        });
+        return;
+      }
+
+      if (
+        expectedDocumentHash &&
+        doc.contentHash &&
+        expectedDocumentHash.toLowerCase() !== doc.contentHash.toLowerCase()
+      ) {
+        res.status(409).json({
+          success: false,
+          code: 'DOCUMENT_HASH_MISMATCH',
+          message: 'Agreement document hash no longer matches. Please refresh and review the updated draft.',
+        });
+        return;
+      }
+
+      if (status === 'APPROVED') {
+        if (adminReviewedConfirmed !== true) {
+          res.status(400).json({
+            success: false,
+            code: 'ADMIN_CONFIRMATION_REQUIRED',
+            message: 'Explicit administrative review confirmation (adminReviewedConfirmed: true) is required.',
+          });
+          return;
+        }
+
+        if (doc.status === 'APPROVED') {
+          res.status(409).json({
+            success: false,
+            code: 'ALREADY_APPROVED',
+            message: 'This agreement draft version is already approved.',
+          });
+          return;
+        }
+
+        const adminHasAccessed =
+          Array.isArray(doc.accessHistory) &&
+          doc.accessHistory.some(
+            (entry: any) =>
+              entry.user?.toString() === user._id.toString() &&
+              Number(entry.documentVersion) === Number(doc.currentVersion)
+          );
+        if (!adminHasAccessed) {
+          res.status(422).json({
+            success: false,
+            code: 'ADMIN_REVIEW_REQUIRED',
+            message: 'Administrator must preview or download the current agreement draft version before approving it.',
+          });
+          return;
+        }
+
+        const storageCheck = await verifyDocumentStorageReadableAndHash(doc);
+        if (!storageCheck.ok) {
+          res.status(storageCheck.statusCode).json({
+            success: false,
+            code: storageCheck.code,
+            message: storageCheck.message,
+          });
+          return;
+        }
+      }
+
+      if (status === 'REJECTED' && (typeof reviewerNotes !== 'string' || reviewerNotes.trim().length < 5)) {
+        res.status(400).json({
+          success: false,
+          code: 'REJECTION_REASON_REQUIRED',
+          message: 'A clear rejection reason (at least 5 characters) is required when rejecting an agreement draft.',
+        });
+        return;
+      }
+
       if (
         status !== 'APPROVED' &&
         room.signatureRequest?.agreementDocumentId?.toString() === doc._id.toString()

@@ -195,9 +195,17 @@ export interface SignatureRequest {
   documentStatus?: string;
   documentAvailable?: boolean;
   documentUpdatedAt?: string;
+  documentUploadedAt?: string;
+  documentUploadedByName?: string;
+  documentUploadedByRole?: string;
+  documentReviewedAt?: string;
+  documentReviewedByName?: string;
+  rejectionReason?: string;
   commerciallyConfirmedAt?: string;
   currentUserHasReviewed?: boolean;
   currentUserHasConfirmed?: boolean;
+  currentUserIsRequiredSignatory?: boolean;
+  adminHasReviewedCurrentVersion?: boolean;
   missingPrerequisites?: string[];
   requireBrokerApproval?: boolean;
   acknowledgmentType?: string;

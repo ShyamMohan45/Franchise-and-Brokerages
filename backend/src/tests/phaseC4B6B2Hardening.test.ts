@@ -264,10 +264,18 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
     expect(upload.status).toBe(201);
     const docId = upload.body?.data?._id as string;
 
+    await request(app)
+      .get(`/api/v1/deal-rooms/${room._id}/documents/${docId}/download?preview=true`)
+      .set('Authorization', `Bearer ${adminToken}`);
     const approve = await request(app)
       .patch(`/api/v1/deal-rooms/${room._id}/documents/${docId}/status`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ status: 'APPROVED' });
+      .send({
+        status: 'APPROVED',
+        expectedDocumentVersion: 1,
+        expectedDocumentHash: sha256(validPdf),
+        adminReviewedConfirmed: true,
+      });
     expect(approve.status).toBe(200);
 
     // Investor & Owner review the approved document
@@ -302,7 +310,12 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
         const revokeRes = await request(app)
           .patch(`/api/v1/deal-rooms/${ctx.roomId}/documents/${ctx.docId}/status`)
           .set('Authorization', `Bearer ${adminToken}`)
-          .send({ status: 'REJECTED', reviewerNotes: 'Revoked mid-flight' });
+          .send({
+            status: 'REJECTED',
+            reviewerNotes: 'Revoked mid-flight',
+            expectedDocumentVersion: 1,
+            expectedDocumentHash: ctx.docHash,
+          });
         expect(revokeRes.status).toBe(200);
       }
       return res;

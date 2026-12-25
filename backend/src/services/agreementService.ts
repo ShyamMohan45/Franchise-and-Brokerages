@@ -356,9 +356,25 @@ export async function serializeDealRoomForViewer(
   let boundDoc: any = null;
   if (docIdStr) {
     boundDoc = await DealDocument.findOne({ _id: docIdStr, dealRoom: obj._id })
-      .select('_id title fileName category status currentVersion contentHash updatedAt isInternalOnly')
+      .select(
+        '_id title fileName category status currentVersion contentHash updatedAt uploadedAt uploadedBy reviewedAt reviewedBy reviewerNotes accessHistory isInternalOnly'
+      )
+      .populate('uploadedBy', 'fullName role')
+      .populate('reviewedBy', 'fullName role')
       .lean();
   }
+
+  const isAdminViewer = viewerRole === 'admin' || viewerRole === 'super_admin';
+  const adminHasReviewedCurrentVersion = Boolean(
+    isAdminViewer &&
+      boundDoc &&
+      Array.isArray(boundDoc.accessHistory) &&
+      boundDoc.accessHistory.some(
+        (entry: any) =>
+          entry.user?.toString() === viewerId &&
+          Number(entry.documentVersion) === Number(boundDoc.currentVersion)
+      )
+  );
 
   const hasVerifiedNda = hasVerifiedNdaAcceptance(obj);
   const currentUserReviewed = Boolean(
@@ -421,6 +437,13 @@ export async function serializeDealRoomForViewer(
     documentStatus: boundDoc?.status || 'MISSING',
     documentAvailable: Boolean(boundDoc && !boundDoc.isInternalOnly),
     documentUpdatedAt: boundDoc?.updatedAt || sig.commerciallyConfirmedAt || sig.completedAt || obj.updatedAt,
+    documentUploadedAt: boundDoc?.uploadedAt,
+    documentUploadedByName: (boundDoc?.uploadedBy as any)?.fullName,
+    documentUploadedByRole: (boundDoc?.uploadedBy as any)?.role,
+    documentReviewedAt: boundDoc?.reviewedAt,
+    documentReviewedByName: (boundDoc?.reviewedBy as any)?.fullName,
+    rejectionReason: boundDoc?.status === 'REJECTED' ? boundDoc?.reviewerNotes || '' : undefined,
+    reviewerNotes: isStaff ? boundDoc?.reviewerNotes : undefined,
     requireBrokerApproval: Boolean(sig.requireBrokerApproval),
     acknowledgmentType: sig.acknowledgmentType || 'INTERNAL_PLATFORM_ACKNOWLEDGMENT',
     participants: safeParticipants,
@@ -429,6 +452,8 @@ export async function serializeDealRoomForViewer(
     completedAt: sig.completedAt,
     currentUserHasReviewed: currentUserReviewed,
     currentUserHasConfirmed,
+    currentUserIsRequiredSignatory: Boolean(currentUserParticipant),
+    adminHasReviewedCurrentVersion,
     missingPrerequisites,
   };
 
@@ -583,6 +608,9 @@ export function serializeDealDocumentForViewer(
 
   if (!isStaff) {
     delete obj.accessHistory;
+    if (obj.status !== 'REJECTED') {
+      delete obj.reviewerNotes;
+    }
     if (obj.uploadedBy && typeof obj.uploadedBy === 'object') {
       const { email: _e, phone: _p, ...safeUploader } = obj.uploadedBy;
       obj.uploadedBy = safeUploader;
