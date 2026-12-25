@@ -112,6 +112,10 @@ export interface DueDiligenceCategoryItem {
   title: string;
   description: string;
   status: DueDiligenceItemStatus;
+  effectiveStatus?: string;
+  isEffectivelyApproved?: boolean;
+  requiresReReview?: boolean;
+  reReviewReason?: string;
   isMandatory?: boolean;
   notes: string;
   reviewerNotes?: string;

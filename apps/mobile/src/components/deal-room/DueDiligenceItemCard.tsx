@@ -17,11 +17,13 @@ export const DueDiligenceItemCard: React.FC<DueDiligenceItemCardProps> = ({
   onUpdateStatus,
   canEdit = true,
 }) => {
-  const getStatusBadge = (status: DueDiligenceItemStatus) => {
+  const getStatusBadge = (status: string) => {
     switch (status) {
       case 'APPROVED':
       case 'verified':
         return <Badge label="APPROVED" variant="success" size="sm" />;
+      case 'EVIDENCE_REVIEW_REQUIRED':
+        return <Badge label="EVIDENCE REVIEW REQUIRED" variant="warning" size="sm" />;
       case 'UNDER_REVIEW':
       case 'in_review':
         return <Badge label="UNDER REVIEW" variant="gold" size="sm" />;
@@ -38,13 +40,14 @@ export const DueDiligenceItemCard: React.FC<DueDiligenceItemCardProps> = ({
   };
 
   const evidenceCount = item.evidenceDocuments?.length || 0;
+  const displayedStatus = item.effectiveStatus || item.status;
 
   return (
     <Card style={styles.card} padding="md">
       {/* Category & Status */}
       <View style={styles.headerRow}>
         <Text style={styles.categoryLabel}>{item.category.toUpperCase()}</Text>
-        {getStatusBadge(item.status)}
+        {getStatusBadge(displayedStatus)}
       </View>
 
       {/* Title */}
@@ -66,10 +69,28 @@ export const DueDiligenceItemCard: React.FC<DueDiligenceItemCardProps> = ({
         </View>
       ) : null}
 
-      {/* Notes / Reviewer notes */}
+      {(item.evidenceInvalidationReason || (item.requiresReReview && item.reReviewReason)) ? (
+        <View style={styles.clarificationBox}>
+          <View style={styles.clarificationHeader}>
+            <Ionicons name="alert-circle-outline" size={16} color={colors.warning.text} />
+            <Text style={styles.clarificationTitle}>Evidence Review Required:</Text>
+          </View>
+          <Text style={styles.clarificationText}>
+            {item.evidenceInvalidationReason || item.reReviewReason}
+          </Text>
+        </View>
+      ) : null}
+
+      {/* Actual Reviewer Notes vs Default Checklist Guidance */}
+      {item.reviewerNotes ? (
+        <View style={styles.notesRow}>
+          <Text style={styles.notesLabel}>Reviewer Notes: </Text>
+          <Text style={styles.notesText}>{item.reviewerNotes}</Text>
+        </View>
+      ) : null}
       {item.notes ? (
         <View style={styles.notesRow}>
-          <Text style={styles.notesLabel}>Notes: </Text>
+          <Text style={styles.notesLabel}>Checklist Guidance: </Text>
           <Text style={styles.notesText}>{item.notes}</Text>
         </View>
       ) : null}

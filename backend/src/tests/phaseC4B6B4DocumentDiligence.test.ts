@@ -859,6 +859,11 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
           description: 'Legal check',
           status: 'APPROVED',
           evidenceDocuments: [evDoc._id],
+          verifiedBy: adminId,
+          verifiedAt: new Date(),
+          approvedEvidenceSnapshot: [
+            { documentId: evDoc._id, documentVersion: 1, contentHash: evDoc.contentHash },
+          ],
           isMandatory: true,
         },
         {
@@ -868,6 +873,11 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
           description: 'Trademark check',
           status: 'APPROVED',
           evidenceDocuments: [evDoc._id],
+          verifiedBy: adminId,
+          verifiedAt: new Date(),
+          approvedEvidenceSnapshot: [
+            { documentId: evDoc._id, documentVersion: 1, contentHash: evDoc.contentHash },
+          ],
           isMandatory: true,
         },
       ],
@@ -1008,7 +1018,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
     expect(signBeforeRemediation.status).toBe(422);
     expect(signBeforeRemediation.body.code).toBe('DILIGENCE_INCOMPLETE');
 
-    // Remediate via normal Admin review + approval of both evidence documents
+    // Remediate via normal Admin review + approval of both evidence documents AND explicit checklist re-approval
     for (const d of [subBrand.body.data, subTm.body.data]) {
       await previewDoc(adminToken, d._id, stRoomId);
       const r = await request(app)
@@ -1021,6 +1031,13 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
           adminReviewedConfirmed: true,
         });
       expect(r.status).toBe(200);
+    }
+    for (const itemId of ['dd-brand-legal', 'dd-trademark']) {
+      const ddApp = await request(app)
+        .patch(`/api/v1/deal-rooms/${stRoomId}/due-diligence/${itemId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: 'APPROVED' });
+      expect(ddApp.status).toBe(200);
     }
 
     // Unlinking evidence on an APPROVED item must fail
@@ -1215,6 +1232,11 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
           description: 'Legal check',
           status: 'APPROVED',
           evidenceDocuments: [ev._id],
+          verifiedBy: adminId,
+          verifiedAt: new Date(),
+          approvedEvidenceSnapshot: [
+            { documentId: ev._id, documentVersion: 1, contentHash: ev.contentHash },
+          ],
           isMandatory: true,
         },
       ],
@@ -1364,7 +1386,18 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
       investor: investorId,
       franchiseListing: listingId,
       completionPercentage: 0,
-      items: DEFAULT_11_DILIGENCE_ITEMS.map((item) => ({ ...item, status: 'PENDING' })),
+      items: [
+        ...DEFAULT_11_DILIGENCE_ITEMS.map((item) => ({ ...item, status: 'PENDING' })),
+        {
+          itemId: 'optional-site-photos',
+          category: 'Property & Location',
+          title: 'Optional Site Marketing Photos',
+          description: 'Optional supplementary check',
+          status: 'PENDING',
+          isMandatory: false,
+          notes: 'Optional item',
+        },
+      ],
     });
 
     // Upload & approve 1 compatible Vault evidence doc (DUE_DILIGENCE_EVIDENCE is valid across all 11 pillars!)
@@ -1383,7 +1416,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
       });
     expect(appEv.status).toBe(200);
 
-    // Approve all 11 mandatory pillars
+    // Approve all 11 mandatory pillars (leaving optional item PENDING -> mandatoryCompletionPercentage === 100, effectiveCompletionPercentage < 100)
     for (const pillar of DEFAULT_11_DILIGENCE_ITEMS) {
       const res = await request(app)
         .patch(`/api/v1/deal-rooms/${fullRoomId}/due-diligence/${pillar.itemId}`)
@@ -1391,6 +1424,12 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         .send({ status: 'APPROVED', evidenceDocumentIds: [ev._id] });
       expect(res.status).toBe(200);
     }
+
+    const ddBeforeSign = await request(app)
+      .get(`/api/v1/deal-rooms/${fullRoomId}/due-diligence`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(ddBeforeSign.body.data.mandatoryCompletionPercentage).toBe(100);
+    expect(ddBeforeSign.body.data.effectiveCompletionPercentage).toBeLessThan(100);
 
     // Upload & approve AGREEMENT_DRAFT
     const upAgr = await uploadVaultDoc(brokerToken, 'Master Agreement V1', 'AGREEMENT_DRAFT', false, fullRoomId);
@@ -1452,5 +1491,195 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
     expect(finalRoom?.stage).not.toBe('deal_finalized');
     expect(finalDeal?.stage).not.toBe('CLOSED_WON');
     expect(commissionsCount).toBe(0);
+  });
+
+  it('9. Exact staging scenario: 11-item checklist, 2 legacy APPROVED items on SUBMITTED docs, upload with relatedDiligenceItem, explicit approval, and snapshot binding', async () => {
+    if (!dbReady) return;
+
+    const stDeal = await BrokerageDeal.create({
+      dealCode: `FB-6B4-EXACT-${Date.now()}`,
+      dealTitle: 'Exact Staging Scenario Deal',
+      franchiseListing: listingId,
+      investor: investorId,
+      investorUser: investorId,
+      businessOwner: ownerId,
+      assignedBroker: brokerId,
+      stage: 'DUE_DILIGENCE',
+      dealValue: 2500000,
+    });
+    const stRoom = await DealRoom.create({
+      deal: stDeal._id,
+      brokerageDeal: stDeal._id,
+      franchiseListing: listingId,
+      investor: investorId,
+      franchisor: ownerId,
+      businessOwner: ownerId,
+      broker: brokerId,
+      assignedBroker: brokerId,
+      roomName: 'Exact Staging Scenario Room',
+      targetTerritory: 'Mumbai',
+      stage: 'due_diligence',
+      participants: [
+        { user: investorId, role: 'investor', joinedAt: new Date() },
+        { user: ownerId, role: 'business_owner', joinedAt: new Date() },
+      ],
+    });
+    const stRoomId = stRoom._id.toString();
+
+    const leg1 = await uploadVaultDoc(ownerToken, 'Legacy Brand Doc', 'BRAND_PROFILE', false, stRoomId);
+    const leg2 = await uploadVaultDoc(ownerToken, 'Legacy Trademark Doc', 'IDENTITY_BUSINESS', false, stRoomId);
+    expect(leg1.status).toBe(201);
+    expect(leg2.status).toBe(201);
+
+    const items = DEFAULT_11_DILIGENCE_ITEMS.map((item) => {
+      if (item.itemId === 'dd-brand-legal') {
+        return { ...item, status: 'APPROVED' as const, evidenceDocuments: [leg1.body.data._id] };
+      }
+      if (item.itemId === 'dd-trademark') {
+        return { ...item, status: 'APPROVED' as const, evidenceDocuments: [leg2.body.data._id] };
+      }
+      return { ...item };
+    });
+
+    const checklist = await DueDiligenceChecklist.create({
+      deal: stDeal._id,
+      dealRoom: stRoom._id,
+      brokerageDeal: stDeal._id,
+      investor: investorId,
+      franchiseListing: listingId,
+      completionPercentage: 18,
+      items,
+    });
+    stRoom.dueDiligenceChecklist = checklist._id as any;
+    await stRoom.save();
+
+    // Upload DUE_DILIGENCE_EVIDENCE linked to dd-franchise-agreement
+    const up16f = await request(app)
+      .post(`/api/v1/deal-rooms/${stRoomId}/documents`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .field('title', 'TEST 16F - Franchise Agreement Review Evidence')
+      .field('category', 'DUE_DILIGENCE_EVIDENCE')
+      .field('relatedDiligenceItem', 'dd-franchise-agreement')
+      .attach('file', validPdf, { filename: 'test-16f.pdf', contentType: 'application/pdf' });
+    expect(up16f.status).toBe(201);
+    const doc16f = up16f.body.data;
+
+    // Verify third item became SUBMITTED
+    const ddAfterUp = await request(app)
+      .get(`/api/v1/deal-rooms/${stRoomId}/due-diligence`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(ddAfterUp.status).toBe(200);
+    expect(ddAfterUp.body.data.items.find((i: any) => i.itemId === 'dd-franchise-agreement').status).toBe('SUBMITTED');
+    expect(ddAfterUp.body.data.effectiveApprovedCount).toBe(0);
+    expect(ddAfterUp.body.data.effectiveCompletionPercentage).toBe(0);
+
+    // Legacy APPROVED items must report EVIDENCE_REVIEW_REQUIRED
+    const legBrand = ddAfterUp.body.data.items.find((i: any) => i.itemId === 'dd-brand-legal');
+    expect(legBrand.effectiveStatus).toBe('EVIDENCE_REVIEW_REQUIRED');
+    expect(legBrand.requiresReReview).toBe(true);
+
+    // Independently approve leg1 in Document Vault -> historical dd-brand-legal (no snapshot/verifiedBy) MUST STAY EVIDENCE_REVIEW_REQUIRED!
+    await previewDoc(superAdminToken, leg1.body.data._id, stRoomId);
+    const appLeg1 = await request(app)
+      .patch(`/api/v1/deal-rooms/${stRoomId}/documents/${leg1.body.data._id}/status`)
+      .set('Authorization', `Bearer ${superAdminToken}`)
+      .send({
+        status: 'APPROVED',
+        expectedDocumentVersion: leg1.body.data.currentVersion,
+        expectedDocumentHash: leg1.body.data.contentHash,
+        adminReviewedConfirmed: true,
+      });
+    expect(appLeg1.status).toBe(200);
+
+    const [roomAfterLeg1, ddAfterLeg1] = await Promise.all([
+      request(app).get(`/api/v1/deal-rooms/${stRoomId}`).set('Authorization', `Bearer ${adminToken}`),
+      request(app).get(`/api/v1/deal-rooms/${stRoomId}/due-diligence`).set('Authorization', `Bearer ${adminToken}`),
+    ]);
+    const legBrandAfterDocApp = ddAfterLeg1.body.data.items.find((i: any) => i.itemId === 'dd-brand-legal');
+    expect(legBrandAfterDocApp.effectiveStatus).toBe('EVIDENCE_REVIEW_REQUIRED');
+    expect(legBrandAfterDocApp.isEffectivelyApproved).toBe(false);
+    expect(legBrandAfterDocApp.requiresReReview).toBe(true);
+    expect(roomAfterLeg1.body.data.effectiveApprovedCount).toBe(0);
+    expect(ddAfterLeg1.body.data.effectiveApprovedCount).toBe(0);
+
+    // Approve doc16f in Document Vault
+    await previewDoc(superAdminToken, doc16f._id, stRoomId);
+    const app16f = await request(app)
+      .patch(`/api/v1/deal-rooms/${stRoomId}/documents/${doc16f._id}/status`)
+      .set('Authorization', `Bearer ${superAdminToken}`)
+      .send({
+        status: 'APPROVED',
+        expectedDocumentVersion: doc16f.currentVersion,
+        expectedDocumentHash: doc16f.contentHash,
+        adminReviewedConfirmed: true,
+      });
+    expect(app16f.status).toBe(200);
+
+    // Verify dd-franchise-agreement REMAINS SUBMITTED and NO DUE_DILIGENCE_ITEM_UPDATED audit log exists
+    const ddAfterDocApp = await request(app)
+      .get(`/api/v1/deal-rooms/${stRoomId}/due-diligence`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(ddAfterDocApp.body.data.items.find((i: any) => i.itemId === 'dd-franchise-agreement').status).toBe('SUBMITTED');
+    expect(ddAfterDocApp.body.data.effectiveApprovedCount).toBe(0);
+    expect(ddAfterDocApp.body.data.effectiveCompletionPercentage).toBe(0);
+
+    const autoAudit = await AuditLog.findOne({
+      action: 'DUE_DILIGENCE_ITEM_UPDATED',
+      entityId: checklist._id.toString(),
+    }).lean();
+    expect(autoAudit).toBeNull();
+
+    // Explicitly approve dd-franchise-agreement
+    const expApp = await request(app)
+      .patch(`/api/v1/deal-rooms/${stRoomId}/due-diligence/dd-franchise-agreement`)
+      .set('Authorization', `Bearer ${superAdminToken}`)
+      .send({ status: 'APPROVED', reviewerNotes: 'Explicitly verified franchise agreement terms.' });
+    expect(expApp.status).toBe(200);
+
+    // Reload both room and checklist independently -> consistent effective progress (1 of 11 = 9%)
+    const [roomReload, ddReload] = await Promise.all([
+      request(app).get(`/api/v1/deal-rooms/${stRoomId}`).set('Authorization', `Bearer ${adminToken}`),
+      request(app).get(`/api/v1/deal-rooms/${stRoomId}/due-diligence`).set('Authorization', `Bearer ${adminToken}`),
+    ]);
+    expect(roomReload.status).toBe(200);
+    expect(ddReload.status).toBe(200);
+    expect(roomReload.body.data.effectiveApprovedCount).toBe(1);
+    expect(ddReload.body.data.effectiveApprovedCount).toBe(1);
+    expect(roomReload.body.data.effectiveCompletionPercentage).toBe(9);
+    expect(ddReload.body.data.effectiveCompletionPercentage).toBe(9);
+
+    // Replace evidence doc16f -> progress decreases back to 0
+    const v2Up = await request(app)
+      .post(`/api/v1/deal-rooms/${stRoomId}/documents/${doc16f._id}/versions`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .field('changeNote', 'Updated 16F v2')
+      .attach('file', validPdfV2, { filename: 'test-16f-v2.pdf', contentType: 'application/pdf' });
+    expect(v2Up.status).toBe(200);
+
+    const ddAfterReplace = await request(app)
+      .get(`/api/v1/deal-rooms/${stRoomId}/due-diligence`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(ddAfterReplace.body.data.effectiveApprovedCount).toBe(0);
+    expect(ddAfterReplace.body.data.effectiveCompletionPercentage).toBe(0);
+    expect(ddAfterReplace.body.data.items.find((i: any) => i.itemId === 'dd-franchise-agreement').status).toBe('NEEDS_CLARIFICATION');
+
+    // Re-approve document v2 -> checklist approval is NOT automatically restored
+    await previewDoc(superAdminToken, doc16f._id, stRoomId);
+    const reApp16f = await request(app)
+      .patch(`/api/v1/deal-rooms/${stRoomId}/documents/${doc16f._id}/status`)
+      .set('Authorization', `Bearer ${superAdminToken}`)
+      .send({
+        status: 'APPROVED',
+        expectedDocumentVersion: 2,
+        expectedDocumentHash: sha256(validPdfV2),
+        adminReviewedConfirmed: true,
+      });
+    expect(reApp16f.status).toBe(200);
+
+    const ddAfterReApp = await request(app)
+      .get(`/api/v1/deal-rooms/${stRoomId}/due-diligence`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(ddAfterReApp.body.data.items.find((i: any) => i.itemId === 'dd-franchise-agreement').status).toBe('NEEDS_CLARIFICATION');
+    expect(ddAfterReApp.body.data.effectiveApprovedCount).toBe(0);
   });
 });

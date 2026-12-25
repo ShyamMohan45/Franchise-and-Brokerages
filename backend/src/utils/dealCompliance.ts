@@ -117,6 +117,7 @@ export async function validateMandatoryDueDiligence(params: {
         item,
         evidenceDocumentIds: item.evidenceDocuments,
         requireApproved: true,
+        requireChecklistApprovalMetadata: true,
         verifyStorage: true,
         storageCache,
       });

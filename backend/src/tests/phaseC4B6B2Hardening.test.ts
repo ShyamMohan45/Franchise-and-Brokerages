@@ -286,6 +286,11 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
           status: 'APPROVED',
           documentRef: 'dd-verified.pdf',
           evidenceDocuments: [ddEvidenceDoc._id],
+          verifiedBy: broker1Id,
+          verifiedAt: new Date(),
+          approvedEvidenceSnapshot: [
+            { documentId: ddEvidenceDoc._id, documentVersion: 1, contentHash: ddHash },
+          ],
           isMandatory: true,
         },
       ],

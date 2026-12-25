@@ -336,6 +336,11 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
           status: 'APPROVED',
           documentRef: 'evidence-fdd.pdf',
           evidenceDocuments: [fddDoc._id],
+          verifiedBy: admin._id,
+          verifiedAt: new Date(),
+          approvedEvidenceSnapshot: [
+            { documentId: fddDoc._id, documentVersion: 1, contentHash: fddHash },
+          ],
           isMandatory: true,
         },
         {
@@ -470,11 +475,12 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
     expect(incompleteDiligence.status).toBe(422);
     expect(incompleteDiligence.body?.code).toBe('DILIGENCE_INCOMPLETE');
 
-    // Complete remaining diligence item as Admin
-    await DueDiligenceChecklist.updateOne(
-      { dealRoom: roomId },
-      { $set: { 'items.1.status': 'APPROVED', completionPercentage: 100 } }
-    );
+    // Complete remaining diligence item as Admin via real endpoint
+    const completeDdRes = await request(app)
+      .patch(`/api/v1/deal-rooms/${roomId}/due-diligence/unit_economics`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'APPROVED' });
+    expect(completeDdRes.status).toBe(200);
 
     // 3c. Agreement document not APPROVED yet -> 422 AGREEMENT_NOT_APPROVED
     const unapprovedDocRes = await request(app)

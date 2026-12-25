@@ -64,40 +64,48 @@ export function useDueDiligence(dealRoomId: string) {
 
   const filteredItems = useMemo(() => {
     if (selectedStatus === 'ALL') return items;
-    return items.filter((i) => i.status.toUpperCase() === selectedStatus.toUpperCase());
+    return items.filter(
+      (i) => String(i.effectiveStatus || i.status).toUpperCase() === selectedStatus.toUpperCase()
+    );
   }, [items, selectedStatus]);
 
   const approvedCount = useMemo(
     () =>
       items.filter(
         (i) =>
-          i.status === 'APPROVED' || i.status === 'verified'
+          i.isEffectivelyApproved ??
+          (i.effectiveStatus === 'APPROVED' || i.status === 'APPROVED' || i.status === 'verified')
       ).length,
     [items]
   );
 
   const pendingCount = useMemo(
     () =>
-      items.filter(
-        (i) =>
-          i.status === 'PENDING' ||
-          i.status === 'IN_PROGRESS' ||
-          i.status === 'SUBMITTED' ||
-          i.status === 'UNDER_REVIEW' ||
-          i.status === 'pending' ||
-          i.status === 'in_review'
-      ).length,
+      items.filter((i) => {
+        const eff = i.effectiveStatus || i.status;
+        return (
+          eff === 'PENDING' ||
+          eff === 'IN_PROGRESS' ||
+          eff === 'SUBMITTED' ||
+          eff === 'UNDER_REVIEW' ||
+          eff === 'pending' ||
+          eff === 'in_review'
+        );
+      }).length,
     [items]
   );
 
   const flaggedCount = useMemo(
     () =>
-      items.filter(
-        (i) =>
-          i.status === 'REJECTED' ||
-          i.status === 'NEEDS_CLARIFICATION' ||
-          i.status === 'flagged'
-      ).length,
+      items.filter((i) => {
+        const eff = i.effectiveStatus || i.status;
+        return (
+          eff === 'REJECTED' ||
+          eff === 'NEEDS_CLARIFICATION' ||
+          eff === 'EVIDENCE_REVIEW_REQUIRED' ||
+          eff === 'flagged'
+        );
+      }).length,
     [items]
   );
 

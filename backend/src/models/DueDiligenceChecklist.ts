@@ -15,6 +15,12 @@ export type DueDiligenceItemStatus =
   | 'flagged'
   | 'not_applicable';
 
+export interface IApprovedEvidenceSnapshotItem {
+  documentId: Types.ObjectId;
+  documentVersion: number;
+  contentHash: string;
+}
+
 export interface IDueDiligenceCategoryItem {
   itemId: string;
   category: string;
@@ -30,6 +36,7 @@ export interface IDueDiligenceCategoryItem {
   isMandatory?: boolean;
   documentRef?: string;
   evidenceDocuments?: Types.ObjectId[];
+  approvedEvidenceSnapshot?: IApprovedEvidenceSnapshotItem[];
   clarificationRequest?: string;
   evidenceInvalidationReason?: string;
   evidenceInvalidatedAt?: Date;
@@ -88,6 +95,14 @@ const itemSchema = new Schema<IDueDiligenceCategoryItem>(
     isMandatory: { type: Boolean, default: true },
     documentRef: { type: String, default: '' },
     evidenceDocuments: [{ type: Schema.Types.ObjectId, ref: 'DealDocument' }],
+    approvedEvidenceSnapshot: [
+      {
+        _id: false,
+        documentId: { type: Schema.Types.ObjectId, ref: 'DealDocument', required: true },
+        documentVersion: { type: Number, required: true },
+        contentHash: { type: String, required: true },
+      },
+    ],
     clarificationRequest: { type: String, default: '' },
     evidenceInvalidationReason: { type: String, default: '' },
     evidenceInvalidatedAt: { type: Date },

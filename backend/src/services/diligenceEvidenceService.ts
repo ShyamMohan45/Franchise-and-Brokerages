@@ -43,17 +43,26 @@ export interface EvidenceValidationFailure {
 
 export async function validateSupportingEvidenceForItem(params: {
   roomId: Types.ObjectId | string;
-  item: Pick<IDueDiligenceCategoryItem, 'itemId' | 'title'>;
-  evidenceDocumentIds: Array<Types.ObjectId | string> | undefined;
+  item: Pick<
+    IDueDiligenceCategoryItem,
+    'itemId' | 'title' | 'approvedEvidenceSnapshot' | 'verifiedBy' | 'verifiedAt'
+  >;
+  evidenceDocumentIds: Array<Types.ObjectId | string | { _id?: Types.ObjectId | string }> | undefined;
   requireApproved: boolean;
+  requireChecklistApprovalMetadata?: boolean;
   verifyStorage?: boolean;
   storageCache?: Map<string, Awaited<ReturnType<typeof verifyDocumentStorageReadableAndHash>>>;
+  prefetchedDocMap?: Map<string, IDealDocument>;
 }): Promise<
   | { valid: true; validatedDocs: IDealDocument[] }
   | { valid: false; code: string; message: string; failures: EvidenceValidationFailure[] }
 > {
   const uniqueIds = Array.from(
-    new Set((params.evidenceDocumentIds || []).map((id) => id?.toString()).filter(Boolean))
+    new Set(
+      (params.evidenceDocumentIds || [])
+        .map((id: any) => (id?._id ? id._id.toString() : id?.toString()))
+        .filter(Boolean)
+    )
   );
 
   if (uniqueIds.length === 0) {
@@ -71,8 +80,15 @@ export async function validateSupportingEvidenceForItem(params: {
     };
   }
 
-  const docs = await DealDocument.find({ _id: { $in: uniqueIds } });
-  const docMap = new Map(docs.map((d) => [d._id.toString(), d]));
+  let docMap: Map<string, IDealDocument>;
+  let docs: IDealDocument[];
+  if (params.prefetchedDocMap) {
+    docMap = params.prefetchedDocMap;
+    docs = uniqueIds.map((id) => docMap.get(id)).filter((d): d is IDealDocument => Boolean(d));
+  } else {
+    docs = await DealDocument.find({ _id: { $in: uniqueIds } });
+    docMap = new Map(docs.map((d) => [d._id.toString(), d]));
+  }
   const failures: EvidenceValidationFailure[] = [];
 
   for (const id of uniqueIds) {
@@ -168,7 +184,191 @@ export async function validateSupportingEvidenceForItem(params: {
     };
   }
 
+  if (params.requireApproved && params.requireChecklistApprovalMetadata) {
+    const hasExplicitMetadata =
+      Boolean(params.item.verifiedBy) &&
+      Boolean(params.item.verifiedAt) &&
+      Array.isArray(params.item.approvedEvidenceSnapshot) &&
+      params.item.approvedEvidenceSnapshot.length > 0;
+
+    if (!hasExplicitMetadata) {
+      return {
+        valid: false,
+        code: 'EXPLICIT_CHECKLIST_APPROVAL_REQUIRED',
+        message: `Checklist item "${params.item.title}" requires explicit authorized reviewer approval with bound evidence snapshot.`,
+        failures: [
+          {
+            documentId: uniqueIds[0] || '',
+            code: 'EXPLICIT_CHECKLIST_APPROVAL_REQUIRED',
+            reason: 'Missing explicit checklist approval reviewer metadata or evidence snapshot binding.',
+          },
+        ],
+      };
+    }
+  }
+
+  if (
+    params.requireApproved &&
+    Array.isArray(params.item.approvedEvidenceSnapshot) &&
+    params.item.approvedEvidenceSnapshot.length > 0
+  ) {
+    const snapshotMap = new Map(
+      params.item.approvedEvidenceSnapshot.map((s) => [s.documentId.toString(), s])
+    );
+    const setChanged =
+      snapshotMap.size !== uniqueIds.length ||
+      uniqueIds.some((id) => {
+        const snap = snapshotMap.get(id);
+        const doc = docMap.get(id);
+        return (
+          !snap ||
+          !doc ||
+          Number(snap.documentVersion) !== Number(doc.currentVersion) ||
+          String(snap.contentHash) !== String(doc.contentHash || '')
+        );
+      });
+    if (setChanged) {
+      return {
+        valid: false,
+        code: 'EVIDENCE_SNAPSHOT_MISMATCH',
+        message: `Attached evidence for "${params.item.title}" changed since last checklist approval; explicit checklist re-review is required.`,
+        failures: [
+          {
+            documentId: uniqueIds[0] || '',
+            code: 'EVIDENCE_SNAPSHOT_MISMATCH',
+            reason: 'Attached evidence set changed since last checklist approval.',
+          },
+        ],
+      };
+    }
+  }
+
   return { valid: true, validatedDocs: docs };
+}
+
+export interface EvaluatedChecklistItemSummary {
+  itemId: string;
+  rawStatus: string;
+  effectiveStatus: string;
+  isMandatory: boolean;
+  isEffectivelyApproved: boolean;
+  requiresReReview: boolean;
+  reReviewReason?: string;
+}
+
+export interface EffectiveChecklistSummary {
+  totalItems: number;
+  mandatoryItems: number;
+  effectiveApprovedCount: number;
+  effectiveApprovedMandatoryCount: number;
+  effectiveCompletionPercentage: number;
+  mandatoryCompletionPercentage: number;
+  reReviewItems: Array<{ itemId: string; title: string; reason: string }>;
+  evaluatedItems: EvaluatedChecklistItemSummary[];
+  evaluatedByItemId: Map<string, EvaluatedChecklistItemSummary>;
+}
+
+export async function computeEffectiveChecklistSummary(params: {
+  roomId: Types.ObjectId | string;
+  items: IDueDiligenceCategoryItem[];
+  verifyStorage?: boolean;
+}): Promise<EffectiveChecklistSummary> {
+  const allIds = Array.from(
+    new Set(
+      (params.items || []).flatMap((item) =>
+        (item.evidenceDocuments || [])
+          .map((d: any) => (d?._id ? d._id.toString() : d?.toString()))
+          .filter(Boolean)
+      )
+    )
+  );
+
+  const docs = allIds.length > 0 ? await DealDocument.find({ _id: { $in: allIds } }) : [];
+  const prefetchedDocMap = new Map(docs.map((d) => [d._id.toString(), d]));
+  const storageCache = params.verifyStorage ? new Map<string, any>() : undefined;
+
+  const evaluatedItems: EvaluatedChecklistItemSummary[] = [];
+  const reReviewItems: Array<{ itemId: string; title: string; reason: string }> = [];
+  const evaluatedByItemId = new Map<string, EvaluatedChecklistItemSummary>();
+
+  for (const item of params.items || []) {
+    const isMandatory = (item as any).isMandatory !== false && item.status !== 'not_applicable';
+    const isRawApproved = item.status === 'APPROVED' || item.status === 'verified';
+
+    let summaryItem: EvaluatedChecklistItemSummary;
+    if (isRawApproved) {
+      const evCheck = await validateSupportingEvidenceForItem({
+        roomId: params.roomId,
+        item,
+        evidenceDocumentIds: item.evidenceDocuments as any,
+        requireApproved: true,
+        requireChecklistApprovalMetadata: true,
+        verifyStorage: Boolean(params.verifyStorage),
+        storageCache,
+        prefetchedDocMap,
+      });
+
+      if (evCheck.valid) {
+        summaryItem = {
+          itemId: item.itemId,
+          rawStatus: item.status,
+          effectiveStatus: 'APPROVED',
+          isMandatory,
+          isEffectivelyApproved: true,
+          requiresReReview: false,
+        };
+      } else {
+        const reason = item.evidenceInvalidationReason || evCheck.message;
+        summaryItem = {
+          itemId: item.itemId,
+          rawStatus: item.status,
+          effectiveStatus: 'EVIDENCE_REVIEW_REQUIRED',
+          isMandatory,
+          isEffectivelyApproved: false,
+          requiresReReview: true,
+          reReviewReason: reason,
+        };
+        reReviewItems.push({ itemId: item.itemId, title: item.title, reason });
+      }
+    } else {
+      const needsClarification = item.status === 'NEEDS_CLARIFICATION';
+      const reReviewReason = needsClarification ? item.evidenceInvalidationReason || item.clarificationRequest || 'Clarification or evidence re-review required.' : undefined;
+      summaryItem = {
+        itemId: item.itemId,
+        rawStatus: item.status,
+        effectiveStatus: item.status,
+        isMandatory,
+        isEffectivelyApproved: false,
+        requiresReReview: needsClarification,
+        ...(reReviewReason ? { reReviewReason } : {}),
+      };
+      if (needsClarification && reReviewReason) {
+        reReviewItems.push({ itemId: item.itemId, title: item.title, reason: reReviewReason });
+      }
+    }
+
+    evaluatedItems.push(summaryItem);
+    evaluatedByItemId.set(item.itemId, summaryItem);
+  }
+
+  const totalItems = evaluatedItems.length;
+  const mandatoryList = evaluatedItems.filter((i) => i.isMandatory);
+  const mandatoryItems = mandatoryList.length;
+  const effectiveApprovedCount = evaluatedItems.filter((i) => i.isEffectivelyApproved).length;
+  const effectiveApprovedMandatoryCount = mandatoryList.filter((i) => i.isEffectivelyApproved).length;
+
+  return {
+    totalItems,
+    mandatoryItems,
+    effectiveApprovedCount,
+    effectiveApprovedMandatoryCount,
+    effectiveCompletionPercentage: totalItems > 0 ? Math.round((effectiveApprovedCount / totalItems) * 100) : 0,
+    mandatoryCompletionPercentage:
+      mandatoryItems > 0 ? Math.round((effectiveApprovedMandatoryCount / mandatoryItems) * 100) : 100,
+    reReviewItems,
+    evaluatedItems,
+    evaluatedByItemId,
+  };
 }
 
 export async function invalidateDiligenceForChangedDocument(params: {
@@ -211,6 +411,7 @@ export async function invalidateDiligenceForChangedDocument(params: {
       item.status = 'NEEDS_CLARIFICATION';
       item.verifiedAt = undefined;
       item.verifiedBy = undefined;
+      item.approvedEvidenceSnapshot = undefined;
       item.evidenceInvalidationReason = params.reason;
       item.evidenceInvalidatedAt = now;
       reopenedItemIds.push(item.itemId);
@@ -222,11 +423,11 @@ export async function invalidateDiligenceForChangedDocument(params: {
     return { reopenedItemIds: [], completionPercentage: checklist.completionPercentage };
   }
 
-  const totalCount = checklist.items.length || 1;
-  const approvedCount = checklist.items.filter(
-    (i) => i.status === 'APPROVED' || i.status === 'verified'
-  ).length;
-  checklist.completionPercentage = Math.round((approvedCount / totalCount) * 100);
+  const effectiveSummary = await computeEffectiveChecklistSummary({
+    roomId: params.roomId,
+    items: checklist.items,
+  });
+  checklist.completionPercentage = effectiveSummary.effectiveCompletionPercentage;
 
   if (checklist.items.some((i) => i.status === 'REJECTED' || i.status === 'flagged')) {
     checklist.overallStatus = 'REJECTED';

@@ -233,6 +233,7 @@ runTest('7. Source-Contract: Phase C.4B.6B.4 Web & Mobile non-agreement document
   assert.ok(mobileDocs.includes('DocumentReviewModal'), 'Mobile documents screen must use DocumentReviewModal');
   assert.ok(mobileReviewModal.includes('expectedDocumentVersion') && mobileReviewModal.includes('rejectionReason'));
   assert.ok(mobileReviewModal.includes('Uploaded by you'), 'Mobile DocumentReviewModal must guard against broker self-approval');
+  assert.ok(webPage.includes('EVIDENCE_REVIEW_REQUIRED') && webPage.includes('Checklist Guidance:'), 'Web Deal Room must distinguish effective review-required status and separate guidance from reviewerNotes');
 });
 
 console.log(`All ${passed} agreement workflow tests passed.`);

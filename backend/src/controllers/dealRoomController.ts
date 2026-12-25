@@ -47,6 +47,7 @@ import {
 import {
   validateSupportingEvidenceForItem,
   invalidateDiligenceForChangedDocument,
+  computeEffectiveChecklistSummary,
 } from '../services/diligenceEvidenceService';
 import {
   AgreementValidationError,
@@ -733,18 +734,30 @@ export const getDealRoomById = async (req: Request, res: Response): Promise<void
       DealDocument.countDocuments({ dealRoom: room._id }),
     ]);
 
-    // Calculate live progress metrics from DueDiligenceChecklist if available
+    // Calculate live effective progress metrics from DueDiligenceChecklist
     let completionPercentage = room.completionPercentage || 0;
+    let effectiveCompletionPercentage = completionPercentage;
+    let mandatoryCompletionPercentage = 0;
+    let effectiveApprovedCount = 0;
+    let effectiveApprovedMandatoryCount = 0;
+    let mandatoryItemsCount = 0;
+    let reReviewRequiredCount = 0;
     let outstandingCount = 0;
     let rejectedOrClarificationCount = 0;
 
     const checklist: any = room.dueDiligenceChecklist;
     if (checklist && checklist.items && checklist.items.length > 0) {
-      const total = checklist.items.length;
-      const approved = checklist.items.filter(
-        (i: any) => i.status === 'APPROVED' || i.status === 'verified'
-      ).length;
-      completionPercentage = Math.round((approved / total) * 100);
+      const effectiveSummary = await computeEffectiveChecklistSummary({
+        roomId: room._id,
+        items: checklist.items,
+      });
+      completionPercentage = effectiveSummary.effectiveCompletionPercentage;
+      effectiveCompletionPercentage = effectiveSummary.effectiveCompletionPercentage;
+      mandatoryCompletionPercentage = effectiveSummary.mandatoryCompletionPercentage;
+      effectiveApprovedCount = effectiveSummary.effectiveApprovedCount;
+      effectiveApprovedMandatoryCount = effectiveSummary.effectiveApprovedMandatoryCount;
+      mandatoryItemsCount = effectiveSummary.mandatoryItems;
+      reReviewRequiredCount = effectiveSummary.reReviewItems.length;
       outstandingCount = checklist.items.filter(
         (i: any) =>
           i.status === 'PENDING' ||
@@ -759,7 +772,10 @@ export const getDealRoomById = async (req: Request, res: Response): Promise<void
           i.status === 'REJECTED' ||
           i.status === 'NEEDS_CLARIFICATION' ||
           i.status === 'flagged'
-      ).length;
+      ).length + effectiveSummary.reReviewItems.filter((r) => {
+        const raw = checklist.items.find((i: any) => i.itemId === r.itemId);
+        return raw && (raw.status === 'APPROVED' || raw.status === 'verified');
+      }).length;
     }
 
     const verifiedNda = hasVerifiedNdaAcceptance(room);
@@ -779,6 +795,12 @@ export const getDealRoomById = async (req: Request, res: Response): Promise<void
         ndaStatus: verifiedNda ? 'accepted' : 'pending',
         ndaTerms: getDealRoomNdaTerms(room),
         completionPercentage,
+        effectiveCompletionPercentage,
+        mandatoryCompletionPercentage,
+        effectiveApprovedCount,
+        effectiveApprovedMandatoryCount,
+        mandatoryItemsCount,
+        reReviewRequiredCount,
         outstandingCount,
         rejectedOrClarificationCount,
         documentsCount,
@@ -1018,15 +1040,84 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
       isLegallyCertified: false,
     });
 
-    // If related to a diligence item, attach to checklist
-    if (relatedDiligenceItem && room.dueDiligenceChecklist) {
-      await DueDiligenceChecklist.updateOne(
-        { _id: room.dueDiligenceChecklist, 'items.itemId': relatedDiligenceItem },
-        {
-          $addToSet: { 'items.$.evidenceDocuments': doc._id },
-          $set: { 'items.$.status': 'SUBMITTED' },
+    // If related to a diligence item, attach to checklist and recompute effective progress
+    if (relatedDiligenceItem) {
+      const linkedChecklist = await DueDiligenceChecklist.findOne({
+        $or: [
+          ...(room.dueDiligenceChecklist ? [{ _id: room.dueDiligenceChecklist }] : []),
+          { dealRoom: room._id },
+        ],
+      });
+      if (linkedChecklist) {
+        const linkedItem = linkedChecklist.items.find((i) => i.itemId === relatedDiligenceItem);
+        if (linkedItem) {
+          const existingRefs = Array.isArray(linkedItem.evidenceDocuments)
+            ? linkedItem.evidenceDocuments.map((id) => id.toString())
+            : [];
+          if (!existingRefs.includes(doc._id.toString())) {
+            linkedItem.evidenceDocuments = [...(linkedItem.evidenceDocuments || []), doc._id as any];
+          }
+          const wasApproved = linkedItem.status === 'APPROVED' || linkedItem.status === 'verified';
+          if (wasApproved) {
+            linkedItem.status = 'NEEDS_CLARIFICATION';
+            linkedItem.verifiedAt = undefined;
+            linkedItem.verifiedBy = undefined;
+            linkedItem.approvedEvidenceSnapshot = undefined;
+            linkedItem.evidenceInvalidationReason = `New evidence "${doc.title}" was uploaded and linked; explicit checklist re-review is required.`;
+            linkedItem.evidenceInvalidatedAt = new Date();
+          } else if (linkedItem.status === 'PENDING' || linkedItem.status === 'IN_PROGRESS' || linkedItem.status === 'pending') {
+            linkedItem.status = 'SUBMITTED';
+          }
+
+          const effectiveSummary = await computeEffectiveChecklistSummary({
+            roomId: room._id,
+            items: linkedChecklist.items,
+          });
+          linkedChecklist.completionPercentage = effectiveSummary.effectiveCompletionPercentage;
+          if (effectiveSummary.effectiveCompletionPercentage === 100) {
+            linkedChecklist.overallStatus = 'APPROVED';
+          } else if (linkedChecklist.items.some((i) => i.status === 'REJECTED' || i.status === 'flagged')) {
+            linkedChecklist.overallStatus = 'REJECTED';
+          } else if (linkedChecklist.items.some((i) => i.status === 'NEEDS_CLARIFICATION')) {
+            linkedChecklist.overallStatus = 'NEEDS_CLARIFICATION';
+          } else if (linkedChecklist.items.some((i) => i.status === 'UNDER_REVIEW' || i.status === 'in_review')) {
+            linkedChecklist.overallStatus = 'UNDER_REVIEW';
+          } else {
+            linkedChecklist.overallStatus = 'IN_PROGRESS';
+          }
+          await linkedChecklist.save();
+
+          room.completionPercentage = effectiveSummary.effectiveCompletionPercentage;
+          room.outstandingDocumentsCount = linkedChecklist.items.filter(
+            (i) =>
+              i.status === 'PENDING' ||
+              i.status === 'IN_PROGRESS' ||
+              i.status === 'SUBMITTED' ||
+              i.status === 'UNDER_REVIEW'
+          ).length;
+          room.rejectedOrClarificationCount = linkedChecklist.items.filter(
+            (i) => i.status === 'REJECTED' || i.status === 'NEEDS_CLARIFICATION'
+          ).length;
+
+          if (wasApproved) {
+            await AuditLog.create({
+              actor: user._id,
+              actorRole: user.role,
+              actorEmail: user.email,
+              action: 'DILIGENCE_REOPENED_ON_EVIDENCE_CHANGE',
+              entityType: 'DueDiligenceChecklist',
+              entityId: linkedChecklist._id.toString(),
+              details: {
+                dealRoomId: room._id.toString(),
+                documentId: doc._id.toString(),
+                reopenedItemIds: [linkedItem.itemId],
+                reason: linkedItem.evidenceInvalidationReason,
+                newCompletionPercentage: linkedChecklist.completionPercentage,
+              },
+            }).catch(() => undefined);
+          }
         }
-      );
+      }
     }
 
     // Append to DealRoom legacy sharedDocuments for backwards compatibility
@@ -2213,16 +2304,29 @@ export const getDealRoomDueDiligence = async (req: Request, res: Response): Prom
     }
 
     const investorNdaVerified = user.role !== 'investor' || hasVerifiedNdaAcceptance(room);
+    const effectiveSummary = await computeEffectiveChecklistSummary({
+      roomId: room._id,
+      items: checklist.items,
+    });
 
     // Filter evidence documents for non-privileged users & pre-NDA investors
     const sanitizedItems = checklist.items.map((item) => {
       const itemObj = (item as any).toObject ? (item as any).toObject() : { ...item };
+      const evalItem = effectiveSummary.evaluatedByItemId.get(item.itemId);
       if (!investorNdaVerified) {
         itemObj.evidenceDocuments = [];
       } else if (!access.isInternalPrivileged && itemObj.evidenceDocuments) {
         itemObj.evidenceDocuments = itemObj.evidenceDocuments.filter(
           (doc: any) => !doc.isInternalOnly
         );
+      }
+      if (evalItem) {
+        itemObj.effectiveStatus = evalItem.effectiveStatus;
+        itemObj.isEffectivelyApproved = evalItem.isEffectivelyApproved;
+        itemObj.requiresReReview = evalItem.requiresReReview;
+        if (evalItem.reReviewReason) {
+          itemObj.reReviewReason = evalItem.reReviewReason;
+        }
       }
       return itemObj;
     });
@@ -2231,6 +2335,13 @@ export const getDealRoomDueDiligence = async (req: Request, res: Response): Prom
       success: true,
       data: {
         ...checklist.toObject(),
+        completionPercentage: effectiveSummary.effectiveCompletionPercentage,
+        effectiveCompletionPercentage: effectiveSummary.effectiveCompletionPercentage,
+        mandatoryCompletionPercentage: effectiveSummary.mandatoryCompletionPercentage,
+        effectiveApprovedCount: effectiveSummary.effectiveApprovedCount,
+        effectiveApprovedMandatoryCount: effectiveSummary.effectiveApprovedMandatoryCount,
+        mandatoryItemsCount: effectiveSummary.mandatoryItems,
+        reReviewItems: effectiveSummary.reReviewItems,
         items: sanitizedItems,
         disclaimer:
           'Due diligence checklist marks administrative brokerage reviews. Uploads and approved checks do not constitute statutory legal certifications or investment warranties.',
@@ -2345,6 +2456,7 @@ export const updateDealRoomDueDiligenceItem = async (req: Request, res: Response
     const effectiveStatus = status || item.status;
     const isApprovingOrApproved = effectiveStatus === 'APPROVED' || effectiveStatus === 'verified';
 
+    let validatedEvidenceDocs: any[] = [];
     if (isApprovingOrApproved || evidenceDocumentIds !== undefined) {
       const evidenceValidation = await validateSupportingEvidenceForItem({
         roomId: room._id,
@@ -2364,6 +2476,7 @@ export const updateDealRoomDueDiligenceItem = async (req: Request, res: Response
         });
         return;
       }
+      validatedEvidenceDocs = evidenceValidation.validatedDocs;
     }
 
     if (status) item.status = status;
@@ -2387,23 +2500,35 @@ export const updateDealRoomDueDiligenceItem = async (req: Request, res: Response
       item.verifiedBy = user._id;
       item.reviewedAt = new Date();
       item.reviewedBy = user._id;
+      item.approvedEvidenceSnapshot = validatedEvidenceDocs.map((vd) => ({
+        documentId: vd._id,
+        documentVersion: vd.currentVersion,
+        contentHash: vd.contentHash || '',
+      }));
       item.evidenceInvalidationReason = undefined;
       item.evidenceInvalidatedAt = undefined;
+    } else if (status) {
+      item.verifiedAt = undefined;
+      item.verifiedBy = undefined;
+      item.approvedEvidenceSnapshot = undefined;
     }
 
-    // Recalculate completion percentage
-    const totalCount = checklist.items.length;
-    const approvedCount = checklist.items.filter(
-      (i) => i.status === 'APPROVED' || i.status === 'verified'
-    ).length;
-    checklist.completionPercentage = Math.round((approvedCount / totalCount) * 100);
+    // Recalculate effective completion percentage
+    const effectiveSummary = await computeEffectiveChecklistSummary({
+      roomId: room._id,
+      items: checklist.items,
+    });
+    checklist.completionPercentage = effectiveSummary.effectiveCompletionPercentage;
 
     // Update overallStatus
-    if (checklist.completionPercentage === 100) {
+    if (effectiveSummary.effectiveCompletionPercentage === 100) {
       checklist.overallStatus = 'APPROVED';
     } else if (checklist.items.some((i) => i.status === 'REJECTED' || i.status === 'flagged')) {
       checklist.overallStatus = 'REJECTED';
-    } else if (checklist.items.some((i) => i.status === 'NEEDS_CLARIFICATION')) {
+    } else if (
+      checklist.items.some((i) => i.status === 'NEEDS_CLARIFICATION') ||
+      effectiveSummary.reReviewItems.length > 0
+    ) {
       checklist.overallStatus = 'NEEDS_CLARIFICATION';
     } else if (checklist.items.some((i) => i.status === 'UNDER_REVIEW' || i.status === 'in_review')) {
       checklist.overallStatus = 'UNDER_REVIEW';

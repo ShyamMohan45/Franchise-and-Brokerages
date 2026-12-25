@@ -78,6 +78,10 @@ interface DiligenceItem {
   title: string;
   description: string;
   status: string;
+  effectiveStatus?: string;
+  isEffectivelyApproved?: boolean;
+  requiresReReview?: boolean;
+  reReviewReason?: string;
   isMandatory?: boolean;
   notes: string;
   reviewerNotes?: string;
@@ -861,13 +865,21 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                     Covers statutory brand compliance, trademark rights, unit economics, and operational feasibility.
                   </p>
                 </div>
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
-                    {diligenceItems.filter((i) => i.status === 'APPROVED' || i.status === 'verified').length} Approved
+                    {diligenceItems.filter((i) => i.isEffectivelyApproved ?? (i.effectiveStatus === 'APPROVED' || i.status === 'APPROVED' || i.status === 'verified')).length} Approved
                   </span>
                   <span className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 font-semibold border border-amber-200">
-                    {diligenceItems.filter((i) => i.status === 'PENDING' || i.status === 'IN_PROGRESS' || i.status === 'SUBMITTED' || i.status === 'UNDER_REVIEW').length} Pending Review
+                    {diligenceItems.filter((i) => {
+                      const eff = i.effectiveStatus || i.status;
+                      return eff === 'PENDING' || eff === 'IN_PROGRESS' || eff === 'SUBMITTED' || eff === 'UNDER_REVIEW';
+                    }).length} Pending Review
                   </span>
+                  {diligenceItems.some((i) => i.requiresReReview || i.effectiveStatus === 'EVIDENCE_REVIEW_REQUIRED') && (
+                    <span className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold border border-rose-200">
+                      {diligenceItems.filter((i) => i.requiresReReview || i.effectiveStatus === 'EVIDENCE_REVIEW_REQUIRED').length} Review Required
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -898,11 +910,13 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold border uppercase ${getStatusColor(
-                            item.status
-                          )}`}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold border uppercase ${
+                            (item.effectiveStatus || item.status) === 'EVIDENCE_REVIEW_REQUIRED'
+                              ? 'bg-amber-50 text-amber-800 border-amber-300'
+                              : getStatusColor(item.effectiveStatus || item.status)
+                          }`}
                         >
-                          {item.status.replace('_', ' ')}
+                          {(item.effectiveStatus || item.status).replace(/_/g, ' ')}
                         </span>
                         {room.isInternalPrivileged && (
                           <button
@@ -951,18 +965,26 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                       </div>
                     )}
 
-                    {item.evidenceInvalidationReason && (
+                    {(item.evidenceInvalidationReason || (item.requiresReReview && item.reReviewReason)) && (
                       <div className="bg-amber-50 p-2.5 rounded-lg border border-amber-200 text-[11px] text-amber-800 flex items-start gap-2">
                         <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                        <span><strong>Evidence Re-Review Required:</strong> {item.evidenceInvalidationReason}</span>
+                        <span>
+                          <strong>Evidence Review Required:</strong>{' '}
+                          {item.evidenceInvalidationReason || item.reReviewReason}
+                        </span>
                       </div>
                     )}
 
-                    {/* Notes & Evidence */}
-                    {(item.reviewerNotes || item.notes) && (
-                      <div className="bg-[#F8FAFC] p-2.5 rounded-lg border border-[#E7ECF2] text-[11px] text-[#64748B] flex items-start gap-2">
+                    {/* Actual Reviewer Notes vs Default Checklist Guidance */}
+                    {item.reviewerNotes && (
+                      <div className="bg-[#F8FAFC] p-2.5 rounded-lg border border-[#E7ECF2] text-[11px] text-[#14243A] flex items-start gap-2">
                         <FileCheck className="w-3.5 h-3.5 text-[#315EFB] shrink-0 mt-0.5" />
-                        <span><strong>Reviewer Notes:</strong> {item.reviewerNotes || item.notes}</span>
+                        <span><strong>Reviewer Notes:</strong> {item.reviewerNotes}</span>
+                      </div>
+                    )}
+                    {item.notes && (
+                      <div className="bg-slate-50/70 p-2 rounded-lg border border-[#E7ECF2] text-[11px] text-[#64748B]">
+                        <span><strong>Checklist Guidance:</strong> {item.notes}</span>
                       </div>
                     )}
 
