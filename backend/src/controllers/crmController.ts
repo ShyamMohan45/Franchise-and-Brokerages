@@ -26,6 +26,7 @@ import {
   hasAllRequiredConfirmations,
   syncDealRoomAndCrmClosure,
 } from '../utils/dealCompliance';
+import { assertClosureEligibilityForDeal } from '../services/agreementService';
 import {
   getFinancialSummaryAggregation,
   isClosedLostStage,
@@ -771,15 +772,16 @@ export async function updateDealStage(req: Request, res: Response): Promise<any>
 
     if (linkedRoom) {
       await initializeTrustedSignatureParticipants(linkedRoom);
-      if (!hasAllRequiredConfirmations(linkedRoom)) {
-        return res.status(400).json({
+      const closureCheck = await assertClosureEligibilityForDeal({ deal, room: linkedRoom });
+      if (!closureCheck.allowed) {
+        return res.status(closureCheck.statusCode).json({
           success: false,
-          message:
-            'Cannot close deal as CLOSED_WON until both required business parties (Investor and Franchisor) have confirmed the current agreement in the Deal Room.',
+          code: closureCheck.code,
+          message: closureCheck.message,
           data: {
             dealRoomId: linkedRoom._id,
             agreementVersion: linkedRoom.signatureRequest?.agreementVersion || 1,
-            participants: linkedRoom.signatureRequest?.participants || [],
+            signatureStatus: linkedRoom.signatureRequest?.status || 'draft',
           },
         });
       }

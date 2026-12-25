@@ -57,4 +57,13 @@ const auditLogSchema = new Schema<IAuditLog>(
   }
 );
 
+auditLogSchema.index(
+  { 'details.effectId': 1 },
+  {
+    name: 'uniq_audit_effect_id',
+    unique: true,
+    partialFilterExpression: { 'details.effectId': { $type: 'string' } },
+  }
+);
+
 export const AuditLog = model<IAuditLog>('AuditLog', auditLogSchema);

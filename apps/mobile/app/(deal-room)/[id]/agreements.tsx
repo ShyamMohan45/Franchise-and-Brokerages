@@ -26,6 +26,8 @@ export default function DealRoomAgreementsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [isSigning, setIsSigning] = useState(false);
+  const [isReviewing, setIsReviewing] = useState(false);
+  const [consentChecked, setConsentChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const fetchRoom = useCallback(
@@ -54,29 +56,67 @@ export default function DealRoomAgreementsScreen() {
     fetchRoom();
   }, [fetchRoom]);
 
+  const handleReviewAgreement = async () => {
+    const docId = room?.signatureRequest?.agreementDocumentId;
+    if (!id || !docId) return;
+    try {
+      setIsReviewing(true);
+      await DealRoomService.downloadDocument(
+        id,
+        docId,
+        `${room?.signatureRequest?.documentTitle || 'agreement-draft'}.pdf`
+      );
+      await fetchRoom(true);
+    } catch (err: any) {
+      Alert.alert(
+        'Review Failed',
+        err?.message || 'Unable to download the agreement document for review.'
+      );
+    } finally {
+      setIsReviewing(false);
+    }
+  };
+
   const handleConfirmSign = () => {
+    if (!consentChecked) {
+      Alert.alert(
+        'Acknowledgment Required',
+        'Please review the agreement PDF and check the explicit commercial acknowledgment box before confirming.'
+      );
+      return;
+    }
+
     Alert.alert(
-      'Electronic Agreement Acknowledgment',
-      'By proceeding, you electronically acknowledge and sign this franchise agreement. Your identity, timestamp, and network IP will be permanently recorded in the audit trail. (Commercial platform execution — does not replace statutory stamping/notarization where mandated).',
+      'Commercial Agreement Acknowledgment',
+      'By proceeding, you record an internal commercial acknowledgment for this agreement version. This does not replace certified statutory e-signature or stamping.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Sign Now',
+          text: 'Confirm Agreement',
           onPress: async () => {
             if (!id) return;
             try {
               setIsSigning(true);
-              const updated = await DealRoomService.signAgreement(
-                id,
-                room?.signatureRequest?.agreementVersion
-              );
+              const updated = await DealRoomService.signAgreement(id, {
+                agreementVersion: room?.signatureRequest?.agreementVersion,
+                agreementDocumentId: room?.signatureRequest?.agreementDocumentId,
+                agreementDocumentVersion: room?.signatureRequest?.agreementDocumentVersion,
+                agreementDocumentHash: room?.signatureRequest?.agreementDocumentHash,
+                consentAccepted: true,
+              });
               setRoom(updated);
+              setConsentChecked(false);
               Alert.alert(
                 'Confirmation Recorded',
-                'Your internal agreement confirmation has been logged (does not replace certified third-party e-signature).'
+                'Your internal commercial agreement confirmation has been logged.'
               );
             } catch (err: any) {
-              Alert.alert('Signing Failed', err?.message || 'Could not sign agreement');
+              const status = err?.status || err?.response?.status;
+              if (status === 409) {
+                setConsentChecked(false);
+                await fetchRoom(true);
+              }
+              Alert.alert('Confirmation Failed', err?.message || 'Could not confirm agreement');
             } finally {
               setIsSigning(false);
             }
@@ -148,7 +188,11 @@ export default function DealRoomAgreementsScreen() {
               signatureRequest={room.signatureRequest}
               currentUserId={user?.id || user?._id || ''}
               onSign={handleConfirmSign}
+              onReviewAgreement={handleReviewAgreement}
+              consentChecked={consentChecked}
+              onToggleConsent={setConsentChecked}
               isSigning={isSigning}
+              isReviewing={isReviewing}
             />
           ) : (
             <Card style={styles.emptyCard} padding="lg">

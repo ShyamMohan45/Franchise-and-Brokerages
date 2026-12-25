@@ -11,6 +11,7 @@ import { Task } from '../models/Task';
 import { Meeting } from '../models/Meeting';
 import { AuditLog } from '../models/AuditLog';
 import { Notification } from '../models/Notification';
+import { NotificationService } from '../services/notificationService';
 import { User } from '../models/User';
 import { PRIVATE_STORAGE_DIR } from '../middleware/privateUpload';
 import { getStorageService } from '../services/storageService';
@@ -43,6 +44,19 @@ import {
   invalidateAgreementConfirmations,
   syncDealRoomAndCrmClosure,
 } from '../utils/dealCompliance';
+import {
+  AgreementValidationError,
+  computeBufferSha256,
+  validateAgreementPdfBuffer,
+  verifyDocumentStorageReadableAndHash,
+  canUploadAgreementDraft,
+  canApproveAgreementDocument,
+  hasUserReviewedAgreementVersion,
+  isDistinctValidSignatories,
+  serializeDealRoomForViewer,
+  serializeDealDocumentForViewer,
+  reconcileAgreementSideEffects,
+} from '../services/agreementService';
 
 export const DEFAULT_11_DILIGENCE_ITEMS: IDueDiligenceCategoryItem[] = [
   {
@@ -342,11 +356,18 @@ export const getDealRooms = async (req: Request, res: Response): Promise<void> =
       .populate('dueDiligenceChecklist')
       .sort({ updatedAt: -1 });
 
-    const enrichedRooms = rooms.map((r: any) => ({
-      ...r.toObject(),
-      hasVerifiedNda: hasVerifiedNdaAcceptance(r),
-      ndaStatus: hasVerifiedNdaAcceptance(r) ? 'accepted' : 'pending',
-    }));
+    const enrichedRooms = await Promise.all(
+      rooms.map((r: any) =>
+        serializeDealRoomForViewer(
+          {
+            ...r.toObject(),
+            hasVerifiedNda: hasVerifiedNdaAcceptance(r),
+            ndaStatus: hasVerifiedNdaAcceptance(r) ? 'accepted' : 'pending',
+          },
+          user
+        )
+      )
+    );
 
     res.json({
       success: true,
@@ -738,10 +759,17 @@ export const getDealRoomById = async (req: Request, res: Response): Promise<void
 
     const verifiedNda = hasVerifiedNdaAcceptance(room);
 
-    res.json({
-      success: true,
-      data: {
+    // Best-effort idempotent recovery of any pending agreement audit/notification side effects
+    try {
+      await reconcileAgreementSideEffects(room._id.toString());
+    } catch {
+      // Non-fatal during room read
+    }
+
+    const serializedRoom = await serializeDealRoomForViewer(
+      {
         ...room.toObject(),
+        ndaSigned: verifiedNda,
         hasVerifiedNda: verifiedNda,
         ndaStatus: verifiedNda ? 'accepted' : 'pending',
         ndaTerms: getDealRoomNdaTerms(room),
@@ -756,6 +784,12 @@ export const getDealRoomById = async (req: Request, res: Response): Promise<void
         legalDisclaimer:
           'Private deal workspace for authorized participants. Uploaded files, checklists, and notes do not represent statutory compliance guarantees or legal certifications until formal legal counsel execution.',
       },
+      user
+    );
+
+    res.json({
+      success: true,
+      data: serializedRoom,
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -822,10 +856,12 @@ export const getDealRoomDocuments = async (req: Request, res: Response): Promise
       .populate('reviewedBy', 'fullName email role')
       .sort({ createdAt: -1 });
 
+    const serializedDocs = documents.map((d) => serializeDealDocumentForViewer(d, user));
+
     res.json({
       success: true,
-      count: documents.length,
-      data: documents,
+      count: serializedDocs.length,
+      data: serializedDocs,
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -877,14 +913,42 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
       notes,
     } = req.body;
 
-    if (category === 'AGREEMENT_DRAFT' && (room.stage === 'deal_finalized' || room.signatureRequest?.status === 'completed')) {
-      shouldCleanupFile = true;
-      res.status(409).json({
-        success: false,
-        message: 'Cannot replace or modify an already finalized agreement in a closed Deal Room.',
-      });
-      return;
+    if (category === 'AGREEMENT_DRAFT') {
+      if (!canUploadAgreementDraft(user, room)) {
+        shouldCleanupFile = true;
+        res.status(403).json({
+          success: false,
+          code: 'AGREEMENT_UPLOAD_FORBIDDEN',
+          message: 'Only the Franchisor, assigned Broker, or Administrator may upload or replace Franchise Agreement drafts.',
+        });
+        return;
+      }
+      if (room.stage === 'deal_finalized' || room.signatureRequest?.status === 'completed') {
+        shouldCleanupFile = true;
+        res.status(409).json({
+          success: false,
+          code: 'AGREEMENT_FINALIZED',
+          message: 'Cannot replace or modify an already finalized agreement in a closed Deal Room.',
+        });
+        return;
+      }
     }
+
+    const fileBuffer = await fs.promises.readFile(file.path);
+    if (category === 'AGREEMENT_DRAFT') {
+      try {
+        await validateAgreementPdfBuffer(fileBuffer, file.mimetype, file.originalname);
+      } catch (pdfErr: any) {
+        shouldCleanupFile = true;
+        res.status(pdfErr?.statusCode || 400).json({
+          success: false,
+          code: pdfErr?.code || 'INVALID_AGREEMENT_PDF',
+          message: pdfErr?.message || 'Agreement drafts must be valid PDF files.',
+        });
+        return;
+      }
+    }
+    const contentHash = computeBufferSha256(fileBuffer);
 
     const parsedInternalOnly =
       access.isInternalPrivileged && (isInternalOnly === true || isInternalOnly === 'true');
@@ -900,7 +964,6 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
     let finalPath = path.relative(process.cwd(), file.path);
 
     if (storage.name === 's3') {
-      const fileBuffer = await fs.promises.readFile(file.path);
       const saved = await storage.saveFile(file.filename, fileBuffer, file.mimetype);
       finalKey = saved.key;
       finalPath = `s3://${env.AWS_S3_BUCKET || 'franchisebridge-private-vault'}/${saved.key}`;
@@ -918,6 +981,7 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
       uploadedAt: new Date(),
       fileSize: file.size,
       mimeType: file.mimetype,
+      contentHash,
       status: 'SUBMITTED',
       isInternalOnly: parsedInternalOnly,
       allowedRoles: parsedRoles,
@@ -929,6 +993,7 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
           storageKey: finalKey,
           fileSize: file.size,
           mimeType: file.mimetype,
+          contentHash,
           uploadedBy: user._id,
           uploadedAt: new Date(),
           changeNote: notes || 'Initial document upload',
@@ -970,7 +1035,9 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
         `New agreement draft uploaded: ${doc.title}`,
         doc._id,
         doc.currentVersion,
-        doc.title
+        doc.title,
+        doc.contentHash,
+        doc.status
       );
       if (invResult.hadPriorConfirmations) {
         await AuditLog.create({
@@ -990,7 +1057,26 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
       }
     }
 
-    await room.save();
+    const updatedRoomOnUpload = await DealRoom.findOneAndUpdate(
+      { _id: room._id, __v: room.__v },
+      {
+        $set: {
+          signatureRequest: room.signatureRequest,
+          sharedDocuments: room.sharedDocuments,
+          stage: room.stage,
+        },
+        $inc: { __v: 1 },
+      },
+      { new: true }
+    );
+    if (!updatedRoomOnUpload) {
+      res.status(409).json({
+        success: false,
+        code: 'CONCURRENT_ROOM_CONFLICT',
+        message: 'Deal room agreement state changed concurrently during upload. Please retry.',
+      });
+      return;
+    }
 
     // Log in AuditLog
     await AuditLog.create({
@@ -1042,7 +1128,7 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
     res.status(201).json({
       success: true,
       message: 'Document uploaded securely to private storage',
-      data: doc,
+      data: serializeDealDocumentForViewer(doc, user),
     });
   } catch (error: any) {
     shouldCleanupFile = true;
@@ -1108,14 +1194,42 @@ export const uploadDealDocumentVersion = async (req: Request, res: Response): Pr
       (room.signatureRequest?.agreementDocumentId &&
         room.signatureRequest.agreementDocumentId.toString() === doc._id.toString());
 
-    if (isAgreementDoc && (room.stage === 'deal_finalized' || room.signatureRequest?.status === 'completed')) {
-      shouldCleanupFile = true;
-      res.status(409).json({
-        success: false,
-        message: 'Cannot upload a new version of a finalized agreement after completion.',
-      });
-      return;
+    if (isAgreementDoc) {
+      if (!canUploadAgreementDraft(user, room)) {
+        shouldCleanupFile = true;
+        res.status(403).json({
+          success: false,
+          code: 'AGREEMENT_UPLOAD_FORBIDDEN',
+          message: 'Only the Franchisor, assigned Broker, or Administrator may upload a new agreement version.',
+        });
+        return;
+      }
+      if (room.stage === 'deal_finalized' || room.signatureRequest?.status === 'completed') {
+        shouldCleanupFile = true;
+        res.status(409).json({
+          success: false,
+          code: 'AGREEMENT_FINALIZED',
+          message: 'Cannot upload a new version of a finalized agreement after completion.',
+        });
+        return;
+      }
     }
+
+    const fileBuffer = await fs.promises.readFile(file.path);
+    if (isAgreementDoc) {
+      try {
+        await validateAgreementPdfBuffer(fileBuffer, file.mimetype, file.originalname);
+      } catch (pdfErr: any) {
+        shouldCleanupFile = true;
+        res.status(pdfErr?.statusCode || 400).json({
+          success: false,
+          code: pdfErr?.code || 'INVALID_AGREEMENT_PDF',
+          message: pdfErr?.message || 'Agreement drafts must be valid PDF files.',
+        });
+        return;
+      }
+    }
+    const contentHash = computeBufferSha256(fileBuffer);
 
     const newVersionNumber = doc.currentVersion + 1;
     const changeNote = req.body.changeNote || `Version ${newVersionNumber} revision`;
@@ -1124,19 +1238,19 @@ export const uploadDealDocumentVersion = async (req: Request, res: Response): Pr
     let finalPath = path.relative(process.cwd(), file.path);
 
     if (storage.name === 's3') {
-      const fileBuffer = await fs.promises.readFile(file.path);
       const saved = await storage.saveFile(file.filename, fileBuffer, file.mimetype);
       finalKey = saved.key;
       finalPath = `s3://${env.AWS_S3_BUCKET || 'franchisebridge-private-vault'}/${saved.key}`;
     }
 
-    // Append to versions array
+    // Append to versions array (immutable previous versions)
     doc.versions.push({
       versionNumber: newVersionNumber,
       fileName: file.originalname,
       storageKey: finalKey,
       fileSize: file.size,
       mimeType: file.mimetype,
+      contentHash,
       uploadedBy: user._id,
       uploadedAt: new Date(),
       changeNote,
@@ -1149,6 +1263,7 @@ export const uploadDealDocumentVersion = async (req: Request, res: Response): Pr
     doc.filePath = finalPath;
     doc.fileSize = file.size;
     doc.mimeType = file.mimetype;
+    doc.contentHash = contentHash;
     doc.status = 'UNDER_REVIEW';
 
     await doc.save();
@@ -1161,9 +1276,29 @@ export const uploadDealDocumentVersion = async (req: Request, res: Response): Pr
         `Agreement document updated to version ${newVersionNumber}: ${changeNote}`,
         doc._id,
         newVersionNumber,
-        doc.title
+        doc.title,
+        contentHash,
+        doc.status
       );
-      await room.save();
+      const updatedRoomOnVersion = await DealRoom.findOneAndUpdate(
+        { _id: room._id, __v: room.__v },
+        {
+          $set: {
+            signatureRequest: room.signatureRequest,
+            stage: room.stage,
+          },
+          $inc: { __v: 1 },
+        },
+        { new: true }
+      );
+      if (!updatedRoomOnVersion) {
+        res.status(409).json({
+          success: false,
+          code: 'CONCURRENT_ROOM_CONFLICT',
+          message: 'Deal room agreement state changed concurrently during version upload. Please retry.',
+        });
+        return;
+      }
 
       if (invResult.hadPriorConfirmations) {
         await AuditLog.create({
@@ -1199,7 +1334,7 @@ export const uploadDealDocumentVersion = async (req: Request, res: Response): Pr
     res.json({
       success: true,
       message: `Document version ${newVersionNumber} uploaded successfully`,
-      data: doc,
+      data: serializeDealDocumentForViewer(doc, user),
     });
   } catch (error: any) {
     shouldCleanupFile = true;
@@ -1289,28 +1424,6 @@ export const downloadDealDocument = async (req: Request, res: Response): Promise
       return;
     }
 
-    // Record access history
-    doc.accessHistory.push({
-      user: user._id,
-      action: 'download',
-      timestamp: new Date(),
-      ipAddress: req.ip || '',
-    });
-    await doc.save();
-
-    await AuditLog.create({
-      actor: user._id,
-      actorRole: user.role,
-      actorEmail: user.email,
-      action: 'DEAL_DOCUMENT_DOWNLOADED',
-      entityType: 'DealDocument',
-      entityId: doc._id.toString(),
-      details: {
-        fileName: doc.fileName,
-        storageKey: doc.storageKey,
-      },
-    });
-
     const storage = getStorageService();
 
     // Check if client requested a presigned download URL (15-min expiration)
@@ -1323,10 +1436,11 @@ export const downloadDealDocument = async (req: Request, res: Response): Promise
         return;
       }
 
-      if (doc.isInternalOnly) {
+      if (doc.isInternalOnly || doc.category === 'AGREEMENT_DRAFT') {
         res.status(403).json({
           success: false,
-          message: 'Presigned URLs are prohibited for internal confidential documents. Direct authenticated streaming required.',
+          code: 'PRESIGNED_PROHIBITED_FOR_AGREEMENT',
+          message: 'Presigned URLs are prohibited for internal documents and agreement drafts. Direct authenticated streaming required.',
         });
         return;
       }
@@ -1346,41 +1460,117 @@ export const downloadDealDocument = async (req: Request, res: Response): Promise
     const isPreview = req.query.preview === 'true' || req.query.inline === 'true';
     const dispositionType = isPreview ? 'inline' : 'attachment';
 
-    // S3 Streaming Support: Stream authenticated file directly to client
-    if (storage.name === 's3') {
-      try {
-        const fileData = await storage.getFileStream(doc.storageKey || doc.fileName);
-        res.setHeader('Content-Type', fileData.mimeType || doc.mimeType || 'application/octet-stream');
-        res.setHeader('Content-Disposition', `${dispositionType}; filename="${encodeURIComponent(doc.fileName)}"`);
-        if (fileData.size > 0) {
-          res.setHeader('Content-Length', fileData.size);
-        }
-        fileData.stream.pipe(res);
-        return;
-      } catch (err: any) {
-        res.status(404).json({ success: false, message: 'File not found on storage.' });
+    const isBoundAgreement =
+      doc.category === 'AGREEMENT_DRAFT' &&
+      room.signatureRequest?.agreementDocumentId?.toString() === doc._id.toString() &&
+      Boolean(doc.contentHash);
+
+    let verifiedS3Stream: any = null;
+    let verifiedLocalPath = '';
+
+    // Verify storage readability and integrity BEFORE recording review/access evidence
+    if (isBoundAgreement) {
+      const hashCheck = await verifyDocumentStorageReadableAndHash(doc);
+      if (!hashCheck.ok) {
+        res.status(hashCheck.statusCode).json({
+          success: false,
+          code: hashCheck.code,
+          message: hashCheck.message,
+        });
         return;
       }
     }
 
-    // Local Storage File check
-    const absolutePath = path.isAbsolute(doc.filePath)
-      ? doc.filePath
-      : path.join(process.cwd(), doc.filePath);
+    if (storage.name === 's3') {
+      try {
+        verifiedS3Stream = await storage.getFileStream(doc.storageKey || doc.fileName);
+      } catch {
+        res.status(404).json({ success: false, message: 'File not found on storage.' });
+        return;
+      }
+    } else {
+      verifiedLocalPath = path.isAbsolute(doc.filePath)
+        ? doc.filePath
+        : path.join(process.cwd(), doc.filePath);
 
-    if (!fs.existsSync(absolutePath)) {
-      res.status(404).json({ success: false, message: 'File is not present on physical storage.' });
+      if (!fs.existsSync(verifiedLocalPath)) {
+        res.status(404).json({ success: false, message: 'File is not present on physical storage.' });
+        return;
+      }
+    }
+
+    // Record access history only after storage object verification succeeded
+    doc.accessHistory.push({
+      user: user._id,
+      action: isPreview ? 'view' : 'download',
+      documentVersion: doc.currentVersion,
+      timestamp: new Date(),
+      ipAddress: req.ip || '',
+    });
+    await doc.save();
+
+    // Only record bound AGREEMENT_DRAFT review eligibility when APPROVED and verified readable
+    if (isBoundAgreement && doc.status === 'APPROVED') {
+      const currentAgVer = room.signatureRequest?.agreementVersion || 1;
+      const alreadyLogged = (room.signatureRequest?.agreementAccessLogs || []).some(
+        (entry: any) =>
+          entry.userId?.toString() === user._id.toString() &&
+          entry.documentId?.toString() === doc._id.toString() &&
+          Number(entry.documentVersion) === Number(doc.currentVersion) &&
+          entry.documentHash === doc.contentHash &&
+          Number(entry.agreementVersion) === Number(currentAgVer)
+      );
+      if (!alreadyLogged) {
+        await DealRoom.updateOne(
+          { _id: room._id },
+          {
+            $push: {
+              'signatureRequest.agreementAccessLogs': {
+                userId: user._id,
+                documentId: doc._id,
+                documentVersion: doc.currentVersion,
+                documentHash: doc.contentHash,
+                agreementVersion: currentAgVer,
+                accessedAt: new Date(),
+              },
+            },
+            $inc: { __v: 1 },
+          }
+        );
+      }
+    }
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'DEAL_DOCUMENT_DOWNLOADED',
+      entityType: 'DealDocument',
+      entityId: doc._id.toString(),
+      details: {
+        fileName: doc.fileName,
+        documentVersion: doc.currentVersion,
+      },
+    });
+
+    if (storage.name === 's3' && verifiedS3Stream) {
+      res.setHeader('Content-Type', verifiedS3Stream.mimeType || doc.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `${dispositionType}; filename="${encodeURIComponent(doc.fileName)}"`);
+      if (verifiedS3Stream.size > 0) {
+        res.setHeader('Content-Length', verifiedS3Stream.size);
+      }
+      verifiedS3Stream.stream.pipe(res);
       return;
     }
 
     if (isPreview) {
       res.setHeader('Content-Type', doc.mimeType || 'application/pdf');
       res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(doc.fileName)}"`);
-      fs.createReadStream(absolutePath).pipe(res);
+      fs.createReadStream(verifiedLocalPath).pipe(res);
       return;
     }
 
-    res.download(absolutePath, doc.fileName);
+    res.download(verifiedLocalPath, doc.fileName);
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -1414,6 +1604,88 @@ export const updateDealDocumentStatus = async (req: Request, res: Response): Pro
       return;
     }
 
+    const isAgreementDoc =
+      doc.category === 'AGREEMENT_DRAFT' ||
+      (room.signatureRequest?.agreementDocumentId &&
+        room.signatureRequest.agreementDocumentId.toString() === doc._id.toString());
+
+    if (req.body?.category && req.body.category !== doc.category) {
+      res.status(403).json({
+        success: false,
+        code: 'CATEGORY_IMMUTABLE',
+        message: 'Document category cannot be altered after upload.',
+      });
+      return;
+    }
+
+    if (isAgreementDoc && !canApproveAgreementDocument(user)) {
+      res.status(403).json({
+        success: false,
+        code: 'AGREEMENT_APPROVAL_RESTRICTED',
+        message: 'Only Admin or Super Admin may approve or reject Franchise Agreement drafts.',
+      });
+      return;
+    }
+
+    if (
+      isAgreementDoc &&
+      (room.stage === 'deal_finalized' ||
+        room.signatureRequest?.status === 'completed' ||
+        room.stage === 'commercially_confirmed' ||
+        room.signatureRequest?.status === 'commercially_confirmed')
+    ) {
+      res.status(409).json({
+        success: false,
+        code: 'AGREEMENT_FINALIZED',
+        message: 'Cannot alter approval status of a commercially confirmed or finalized agreement document.',
+      });
+      return;
+    }
+
+    if (isAgreementDoc) {
+      if (
+        status !== 'APPROVED' &&
+        room.signatureRequest?.agreementDocumentId?.toString() === doc._id.toString()
+      ) {
+        invalidateAgreementConfirmations(
+          room,
+          user._id,
+          `Agreement approval revoked/changed to ${status}`,
+          doc._id,
+          doc.currentVersion,
+          doc.title,
+          doc.contentHash,
+          status
+        );
+      } else if (room.signatureRequest?.agreementDocumentId?.toString() === doc._id.toString()) {
+        room.signatureRequest.agreementDocumentStatus = status;
+      }
+
+      const roomSync = await DealRoom.findOneAndUpdate(
+        {
+          _id: room._id,
+          __v: room.__v,
+          'signatureRequest.status': { $nin: ['commercially_confirmed', 'completed'] },
+        },
+        {
+          $set: {
+            signatureRequest: room.signatureRequest,
+            stage: room.stage,
+          },
+          $inc: { __v: 1 },
+        },
+        { new: true }
+      );
+      if (!roomSync) {
+        res.status(409).json({
+          success: false,
+          code: 'CONCURRENT_ROOM_CONFLICT',
+          message: 'Deal room state changed concurrently while updating agreement document status.',
+        });
+        return;
+      }
+    }
+
     doc.status = status;
     if (reviewerNotes !== undefined) doc.reviewerNotes = reviewerNotes;
     doc.reviewedBy = user._id;
@@ -1430,7 +1702,7 @@ export const updateDealDocumentStatus = async (req: Request, res: Response): Pro
       details: { status, reviewerNotes },
     });
 
-    res.json({ success: true, message: 'Document status updated', data: doc });
+    res.json({ success: true, message: 'Document status updated', data: serializeDealDocumentForViewer(doc, user) });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -1454,6 +1726,41 @@ export const deleteDealDocument = async (req: Request, res: Response): Promise<v
     const doc = await DealDocument.findOne({ _id: docId, dealRoom: room._id });
     if (!doc) {
       res.status(404).json({ success: false, message: 'Document not found' });
+      return;
+    }
+
+    const isAgreementDoc =
+      doc.category === 'AGREEMENT_DRAFT' ||
+      (room.signatureRequest?.agreementDocumentId &&
+        room.signatureRequest.agreementDocumentId.toString() === doc._id.toString());
+
+    if (req.body?.category && req.body.category !== doc.category) {
+      res.status(403).json({
+        success: false,
+        code: 'CATEGORY_IMMUTABLE',
+        message: 'Document category cannot be altered after upload.',
+      });
+      return;
+    }
+
+    if (isAgreementDoc && !canApproveAgreementDocument(user)) {
+      res.status(403).json({
+        success: false,
+        code: 'AGREEMENT_APPROVAL_RESTRICTED',
+        message: 'Only Admin or Super Admin may approve or reject Franchise Agreement drafts.',
+      });
+      return;
+    }
+
+    if (
+      isAgreementDoc &&
+      (room.stage === 'deal_finalized' || room.signatureRequest?.status === 'completed')
+    ) {
+      res.status(409).json({
+        success: false,
+        code: 'AGREEMENT_FINALIZED',
+        message: 'Cannot alter status of a finalized agreement document.',
+      });
       return;
     }
 
@@ -1922,64 +2229,103 @@ export const signDealRoomDocument = async (req: Request, res: Response): Promise
     const user = req.user!;
     const userId = user._id.toString();
 
-    const room = await DealRoom.findById(id);
-    if (!room) {
-      res.status(404).json({ success: false, message: 'Deal room not found' });
-      return;
-    }
-
-    const access = checkDealRoomAccess(user, room);
-    if (!access.allowed) {
-      res.status(403).json({ success: false, message: 'Access denied to confirm this agreement.' });
-      return;
-    }
-
-    // Initialize required business signatories from trusted DealRoom records
-    await initializeTrustedSignatureParticipants(room);
-
-    const participant = room.signatureRequest.participants.find(
-      (p) => p.userId.toString() === userId
-    );
-
-    if (!participant) {
+    if (user.status && user.status !== 'active') {
       res.status(403).json({
         success: false,
+        code: 'INACTIVE_USER',
+        message: 'Your account must be active to confirm an agreement.',
+      });
+      return;
+    }
+
+    const {
+      agreementVersion: rawAgVersion,
+      agreementDocumentId: rawDocId,
+      agreementDocumentVersion: rawDocVersion,
+      agreementDocumentHash: rawDocHash,
+      consentAccepted,
+    } = req.body || {};
+
+    if (consentAccepted !== true) {
+      res.status(400).json({
+        success: false,
+        code: 'CONSENT_REQUIRED',
+        message: 'Explicit consentAccepted: true is required before recording commercial confirmation.',
+      });
+      return;
+    }
+
+    const reqAgVersion = Number(rawAgVersion);
+    const reqDocVersion = Number(rawDocVersion);
+    const reqDocId = typeof rawDocId === 'string' ? rawDocId.trim() : '';
+    const reqDocHash = typeof rawDocHash === 'string' ? rawDocHash.trim().toLowerCase() : '';
+
+    if (
+      !Number.isInteger(reqAgVersion) ||
+      reqAgVersion < 1 ||
+      !Number.isInteger(reqDocVersion) ||
+      reqDocVersion < 1 ||
+      !/^[0-9a-fA-F]{24}$/.test(reqDocId) ||
+      !/^[a-f0-9]{64}$/.test(reqDocHash)
+    ) {
+      res.status(400).json({
+        success: false,
+        code: 'INVALID_CONFIRMATION_PAYLOAD',
         message:
-          'Only authorized Investor and Franchisor signatories (or Broker when configured by policy) may execute agreement confirmations for themselves.',
+          'agreementVersion, agreementDocumentId, agreementDocumentVersion, agreementDocumentHash, and consentAccepted: true are all required.',
       });
       return;
     }
 
-    const currentVersion = room.signatureRequest.agreementVersion || 1;
-    const requestedVersion = req.body?.agreementVersion;
-    if (requestedVersion !== undefined && Number(requestedVersion) !== currentVersion) {
-      res.status(409).json({
+    // Load room and verify access + prerequisites before atomic update loop
+    const initialRoom = await DealRoom.findById(id);
+    if (!initialRoom) {
+      res.status(404).json({ success: false, code: 'DEAL_ROOM_NOT_FOUND', message: 'Deal room not found' });
+      return;
+    }
+
+    const access = checkDealRoomAccess(user, initialRoom);
+    if (!access.allowed) {
+      res.status(403).json({
         success: false,
-        message: `Agreement version mismatch. Latest version is v${currentVersion}; please review the updated agreement before confirming.`,
-        data: {
-          expectedVersion: currentVersion,
-          providedVersion: Number(requestedVersion),
-        },
+        code: 'DEAL_ROOM_ACCESS_DENIED',
+        message: 'Access denied to confirm this agreement.',
       });
       return;
     }
 
-    if (participant.status === 'signed' && (participant.signedVersion || 1) === currentVersion) {
-      res.status(409).json({
+    // Revalidate linked BrokerageDeal assigned broker if broker
+    const linkedDealId = initialRoom.deal || initialRoom.dealRef;
+    if (user.role === 'broker' && linkedDealId) {
+      const linkedDeal = await BrokerageDeal.findById(linkedDealId).select('assignedBroker').lean();
+      if (linkedDeal?.assignedBroker && linkedDeal.assignedBroker.toString() !== userId) {
+        res.status(403).json({
+          success: false,
+          code: 'BROKER_REASSIGNED',
+          message: 'You are no longer the assigned broker for this deal.',
+        });
+        return;
+      }
+    }
+
+    if (!hasVerifiedNdaAcceptance(initialRoom)) {
+      res.status(422).json({
         success: false,
-        message: `Duplicate confirmation rejected: you have already confirmed agreement v${currentVersion}.`,
+        code: 'NDA_REQUIRED',
+        message: 'Explicit Confidentiality NDA acceptance is required before agreement confirmation.',
       });
       return;
     }
 
     // Mandatory Due Diligence gate prior to confirming agreement
     const ddCheck = await validateMandatoryDueDiligence({
-      dealRoomId: room._id,
-      dealId: room.deal || room.dealRef,
+      dealRoomId: initialRoom._id,
+      dealId: linkedDealId,
     });
     if (!ddCheck.passed) {
-      res.status(400).json({
+      res.status(422).json({
         success: false,
+        code: 'DILIGENCE_INCOMPLETE',
         message: ddCheck.message,
         data: {
           completionPercentage: ddCheck.completionPercentage,
@@ -1990,97 +2336,373 @@ export const signDealRoomDocument = async (req: Request, res: Response): Promise
       return;
     }
 
-    participant.status = 'signed';
-    participant.signedAt = new Date();
-    participant.signedVersion = currentVersion;
-    participant.confirmationMethod = 'internal_acknowledgment';
-    participant.ipAddress = req.ip || '127.0.0.1';
+    const maxRetries = 3;
+    let savedRoom: any = null;
+    let allConfirmed = false;
+    let confirmedParticipantName = user.fullName || 'Signatory';
+    let currentVersion = 1;
 
-    const allConfirmed = hasAllRequiredConfirmations(room);
-
-    if (allConfirmed) {
-      room.signatureRequest.status = 'completed';
-      room.signatureRequest.completedAt = new Date();
-      room.stage = 'deal_finalized';
-
-      const sigMilestone = room.dealMilestones.find(
-        (m) => m.title.includes('Signature') || m.title.includes('Agreement') || m.title.includes('Signing')
-      );
-      if (sigMilestone) {
-        sigMilestone.completed = true;
-        sigMilestone.completedAt = new Date();
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      const room = await DealRoom.findById(id);
+      if (!room) {
+        res.status(404).json({ success: false, code: 'DEAL_ROOM_NOT_FOUND', message: 'Deal room not found' });
+        return;
       }
-      await room.save();
 
-      await syncDealRoomAndCrmClosure({
-        room,
-        dealId: room.deal || room.dealRef,
-        actorId: user._id,
-        actorRole: user.role,
-        actorEmail: user.email,
-        source: 'deal_room_sign',
-        note: `All required business parties confirmed agreement v${currentVersion} via internal platform acknowledgment`,
+      if (await initializeTrustedSignatureParticipants(room)) {
+        // Persist initialized participants if needed before atomic confirmation
+        await DealRoom.updateOne(
+          { _id: room._id, __v: room.__v },
+          {
+            $set: { 'signatureRequest.participants': room.signatureRequest.participants },
+            $inc: { __v: 1 },
+          }
+        );
+        const reloaded = await DealRoom.findById(id);
+        if (!reloaded) continue;
+        Object.assign(room, reloaded.toObject());
+        room.__v = reloaded.__v;
+      }
+
+      const sig = room.signatureRequest;
+      if (!sig || sig.status !== 'out_for_signature') {
+        const curStatus = sig?.status || 'draft';
+        const statusCode = curStatus === 'draft' ? 422 : 409;
+        res.status(statusCode).json({
+          success: false,
+          code: `AGREEMENT_STATE_${curStatus.toUpperCase()}`,
+          message:
+            curStatus === 'completed' || curStatus === 'commercially_confirmed'
+              ? 'Agreement has already completed commercial confirmation.'
+              : curStatus === 'cancelled'
+              ? 'Agreement has been cancelled and cannot be confirmed.'
+              : 'Agreement is not ready for confirmation (an approved agreement draft is required).',
+        });
+        return;
+      }
+
+      const sigCheck = isDistinctValidSignatories(room);
+      if (!sigCheck.valid) {
+        res.status(422).json({
+          success: false,
+          code: sigCheck.code || 'INVALID_SIGNATORIES',
+          message: sigCheck.message,
+        });
+        return;
+      }
+
+      currentVersion = sig.agreementVersion || 1;
+      if (reqAgVersion !== currentVersion) {
+        res.status(409).json({
+          success: false,
+          code: 'STALE_AGREEMENT_VERSION',
+          message: `Agreement version mismatch. Latest version is v${currentVersion}; please review the updated agreement before confirming.`,
+          data: { expectedVersion: currentVersion, providedVersion: reqAgVersion },
+        });
+        return;
+      }
+
+      const boundDocId = sig.agreementDocumentId?.toString();
+      if (!boundDocId) {
+        res.status(422).json({
+          success: false,
+          code: 'AGREEMENT_DOCUMENT_REQUIRED',
+          message: 'An approved Franchise Agreement PDF must be uploaded before confirming.',
+        });
+        return;
+      }
+
+      if (reqDocId !== boundDocId || reqDocVersion !== (sig.agreementDocumentVersion || 1)) {
+        res.status(409).json({
+          success: false,
+          code: 'STALE_AGREEMENT_DOCUMENT',
+          message: 'Provided agreement document ID or version does not match the current Deal Room agreement.',
+        });
+        return;
+      }
+
+      const doc = await DealDocument.findOne({ _id: boundDocId, dealRoom: room._id });
+      if (!doc || doc.category !== 'AGREEMENT_DRAFT') {
+        res.status(422).json({
+          success: false,
+          code: 'AGREEMENT_DOCUMENT_REQUIRED',
+          message: 'Bound agreement document was not found in this Deal Room.',
+        });
+        return;
+      }
+
+      if (doc.status !== 'APPROVED') {
+        res.status(422).json({
+          success: false,
+          code: 'AGREEMENT_NOT_APPROVED',
+          message: `Agreement document must be APPROVED by Admin before confirmation (current status: ${doc.status}).`,
+        });
+        return;
+      }
+
+      if (doc.currentVersion !== reqDocVersion) {
+        res.status(409).json({
+          success: false,
+          code: 'STALE_DOCUMENT_VERSION',
+          message: 'Agreement document version has changed. Please refresh and review the latest version.',
+        });
+        return;
+      }
+
+      const hashCheck = await verifyDocumentStorageReadableAndHash(doc);
+      if (!hashCheck.ok) {
+        res.status(hashCheck.statusCode).json({
+          success: false,
+          code: hashCheck.code,
+          message: hashCheck.message,
+        });
+        return;
+      }
+
+      if (reqDocHash !== hashCheck.hash || (sig.agreementDocumentHash && sig.agreementDocumentHash !== hashCheck.hash)) {
+        res.status(409).json({
+          success: false,
+          code: 'DOCUMENT_HASH_MISMATCH',
+          message: 'Submitted document hash does not match the authoritative agreement document.',
+        });
+        return;
+      }
+
+      const participant = sig.participants.find((p) => p.userId.toString() === userId);
+      if (!participant) {
+        res.status(403).json({
+          success: false,
+          code: 'UNAUTHORIZED_SIGNATORY',
+          message:
+            'Only authorized Investor and Franchisor signatories (or Broker when configured by policy) may confirm for themselves.',
+        });
+        return;
+      }
+      confirmedParticipantName = participant.name;
+
+      if (participant.status === 'signed' && (participant.signedVersion || 1) === currentVersion) {
+        res.status(409).json({
+          success: false,
+          code: 'DUPLICATE_CONFIRMATION',
+          message: `Duplicate confirmation rejected: you have already confirmed agreement v${currentVersion}.`,
+        });
+        return;
+      }
+
+      if (
+        !hasUserReviewedAgreementVersion({
+          room,
+          userId,
+          documentId: doc._id.toString(),
+          documentVersion: doc.currentVersion,
+          documentHash: hashCheck.hash,
+          agreementVersion: currentVersion,
+        })
+      ) {
+        res.status(422).json({
+          success: false,
+          code: 'AGREEMENT_REVIEW_REQUIRED',
+          message: 'You must preview or download this exact agreement version before confirming.',
+        });
+        return;
+      }
+
+      // Compute next participant state & completion from authoritative participants list
+      const now = new Date();
+      const updatedParticipants = sig.participants.map((p: any) => {
+        const plain = typeof p.toObject === 'function' ? p.toObject() : { ...p };
+        if (plain.userId.toString() === userId) {
+          return {
+            ...plain,
+            status: 'signed',
+            signedAt: now,
+            signedVersion: currentVersion,
+            confirmationMethod: 'internal_acknowledgment',
+            consentAccepted: true,
+            agreementDocumentHash: hashCheck.hash,
+            ipAddress: req.ip || '127.0.0.1',
+          };
+        }
+        return plain;
       });
-    } else {
-      room.signatureRequest.status = 'out_for_signature';
-      if (room.stage !== 'deal_finalized') {
-        room.stage = 'out_for_signature';
-      }
-      await room.save();
 
-      const pendingCounterparties = room.signatureRequest.participants.filter(
-        (p) => p.status !== 'signed' && p.userId.toString() !== userId
-      );
-      await Promise.all(
-        pendingCounterparties.map((cp) =>
-          Notification.create({
-            recipient: cp.userId,
-            type: 'deal',
+      const tempRoom = { ...room.toObject(), signatureRequest: { ...sig, participants: updatedParticipants } } as any;
+      allConfirmed = hasAllRequiredConfirmations(tempRoom);
+
+      // Re-verify DealDocument concurrency token (__v) and APPROVED status immediately before commit
+      const docStillValid = await DealDocument.exists({
+        _id: doc._id,
+        __v: doc.__v,
+        status: 'APPROVED',
+        currentVersion: reqDocVersion,
+        contentHash: hashCheck.hash,
+      });
+      if (!docStillValid) {
+        res.status(409).json({
+          success: false,
+          code: 'AGREEMENT_DOCUMENT_MODIFIED',
+          message: 'Agreement document status or version changed concurrently. Please refresh and review.',
+        });
+        return;
+      }
+
+      const $set: Record<string, any> = {
+        'signatureRequest.participants': updatedParticipants,
+        'signatureRequest.agreementDocumentHash': hashCheck.hash,
+      };
+      if (allConfirmed) {
+        $set['signatureRequest.status'] = 'commercially_confirmed';
+        $set['signatureRequest.commerciallyConfirmedAt'] = now;
+        $set['stage'] = 'commercially_confirmed';
+      } else {
+        $set['signatureRequest.status'] = 'out_for_signature';
+        if (room.stage !== 'deal_finalized' && room.stage !== 'commercially_confirmed') {
+          $set['stage'] = 'out_for_signature';
+        }
+      }
+
+      // Build durable outbox side effects atomically with the confirmation write
+      const sideEffects: any[] = [
+        {
+          effectId: `audit_${room._id}_v${currentVersion}_${userId}`,
+          type: 'audit',
+          action: allConfirmed ? 'DEAL_ROOM_COMMERCIAL_CONFIRMED' : 'DEAL_ROOM_DOCUMENT_SIGNED',
+          actorId: userId,
+          actorRole: user.role,
+          actorEmail: user.email,
+          agreementVersion: currentVersion,
+          documentId: reqDocId,
+          documentVersion: reqDocVersion,
+          documentHash: hashCheck.hash,
+          allConfirmed,
+          confirmedAt: now,
+          attempts: 0,
+        },
+      ];
+
+      if (allConfirmed) {
+        const notifyIds = Array.from(
+          new Set(
+            updatedParticipants
+              .map((p: any) => p.userId?.toString())
+              .filter(Boolean)
+          )
+        );
+        for (const rid of notifyIds) {
+          sideEffects.push({
+            effectId: `agreement_commercially_confirmed_v${currentVersion}_${room._id}_${rid}`,
+            type: 'notification',
+            action: 'DEAL_ROOM_COMMERCIAL_CONFIRMED_NOTIFY',
+            actorId: userId,
+            actorRole: user.role,
+            recipientId: rid,
+            title: 'Commercial Agreement Confirmed — Awaiting Final Execution',
+            message: `All required parties confirmed agreement v${currentVersion} for ${room.roomName}. Status is now Awaiting Final Execution.`,
+            agreementVersion: currentVersion,
+            documentId: reqDocId,
+            documentVersion: reqDocVersion,
+            documentHash: hashCheck.hash,
+            allConfirmed: true,
+            confirmedAt: now,
+            attempts: 0,
+          });
+        }
+      } else {
+        const pendingCounterparties = updatedParticipants.filter(
+          (p: any) => p.status !== 'signed' && p.userId.toString() !== userId
+        );
+        for (const cp of pendingCounterparties) {
+          sideEffects.push({
+            effectId: `agreement_party_confirmed_v${currentVersion}_${room._id}_${userId}_${cp.userId}`,
+            type: 'notification',
+            action: 'DEAL_ROOM_PARTY_CONFIRMED_NOTIFY',
+            actorId: userId,
+            actorRole: user.role,
+            recipientId: cp.userId.toString(),
             title: 'Counterparty Agreement Confirmation Recorded',
-            message: `${participant.name} confirmed agreement v${currentVersion} for ${room.roomName}. Your confirmation is required to finalize the deal.`,
-            actionUrl: `/deal-room/${room._id}`,
-            metadata: { dealRoomId: room._id, agreementVersion: currentVersion },
-          })
-        )
-      );
+            message: `${confirmedParticipantName} confirmed agreement v${currentVersion} for ${room.roomName}. Your confirmation is required.`,
+            agreementVersion: currentVersion,
+            documentId: reqDocId,
+            documentVersion: reqDocVersion,
+            documentHash: hashCheck.hash,
+            allConfirmed: false,
+            confirmedAt: now,
+            attempts: 0,
+          });
+        }
+      }
+
+      const updated = await DealRoom.findOneAndUpdate(
+        {
+          _id: room._id,
+          __v: room.__v,
+          'signatureRequest.status': 'out_for_signature',
+          'signatureRequest.agreementVersion': currentVersion,
+          'signatureRequest.agreementDocumentId': doc._id,
+          'signatureRequest.agreementDocumentVersion': doc.currentVersion,
+          $or: [
+            { 'signatureRequest.agreementDocumentStatus': 'APPROVED' },
+            { 'signatureRequest.agreementDocumentStatus': { $exists: false } },
+          ],
+        },
+        {
+          $set,
+          $push: {
+            'signatureRequest.pendingSideEffects': { $each: sideEffects },
+          },
+          $inc: { __v: 1 },
+        },
+        { new: true }
+      )
+        .populate('franchiseListing')
+        .populate('franchisor', 'fullName email phone role')
+        .populate('businessOwner', 'fullName email phone role')
+        .populate('investor', 'fullName email phone role')
+        .populate('broker', 'fullName email phone role')
+        .populate('assignedBroker', 'fullName email phone role')
+        .populate('deal');
+
+      if (updated) {
+        savedRoom = updated;
+        break;
+      }
+      // Retry loop on concurrent __v conflict when another party confirmed simultaneously
     }
 
-    await AuditLog.create({
-      actor: user._id,
-      actorRole: user.role,
-      actorEmail: user.email,
-      action: 'DEAL_ROOM_DOCUMENT_SIGNED',
-      entityType: 'DealRoom',
-      entityId: room._id.toString(),
-      details: {
-        allSigned: allConfirmed,
-        agreementVersion: currentVersion,
-        confirmationMethod: 'internal_acknowledgment',
-        legallyVerifiedEsign: false,
-      },
-    });
+    if (!savedRoom) {
+      res.status(409).json({
+        success: false,
+        code: 'CONCURRENT_CONFIRMATION_CONFLICT',
+        message: 'Agreement state changed concurrently. Please refresh and review before retrying.',
+      });
+      return;
+    }
 
-    const refreshedRoom = await DealRoom.findById(room._id)
-      .populate('franchiseListing')
-      .populate('franchisor', 'fullName email phone role')
-      .populate('businessOwner', 'fullName email phone role')
-      .populate('investor', 'fullName email phone role')
-      .populate('broker', 'fullName email phone role')
-      .populate('assignedBroker', 'fullName email phone role')
-      .populate('deal');
+    // Execute & reconcile durable audit logs and notifications (survives transient failures & recovers idempotently)
+    try {
+      await reconcileAgreementSideEffects(savedRoom._id.toString());
+    } catch {
+      // Pending side effects remain persisted in DealRoom.signatureRequest.pendingSideEffects for idempotent recovery
+    }
+
+    const serialized = await serializeDealRoomForViewer(savedRoom, user);
 
     res.json({
       success: true,
       message: allConfirmed
-        ? `Agreement v${currentVersion} confirmed by all required parties and Deal Room finalized (internal platform acknowledgment; statutory e-signature execution handled externally).`
-        : `Your confirmation for agreement v${currentVersion} was recorded. Awaiting remaining required signatory before finalizing.`,
-      data: refreshedRoom || room,
+        ? `Agreement v${currentVersion} commercially confirmed by all required parties. Status is now Awaiting Final Execution.`
+        : `Your commercial confirmation for agreement v${currentVersion} was recorded. Awaiting remaining required signatory.`,
+      data: serialized,
       acknowledgmentMetadata: {
         isSimulatedAcknowledgment: true,
         legallyVerifiedEsign: false,
         provider: 'INTERNAL_PLATFORM_ACKNOWLEDGMENT',
         agreementVersion: currentVersion,
+        agreementDocumentId: reqDocId,
+        agreementDocumentVersion: reqDocVersion,
+        agreementDocumentHash: reqDocHash,
         allRequiredPartiesConfirmed: allConfirmed,
+        awaitingFinalExecution: allConfirmed,
       },
     });
   } catch (error: any) {

@@ -24,6 +24,7 @@ export interface IDocumentVersionInfo {
   storageKey: string;
   fileSize: number;
   mimeType: string;
+  contentHash?: string;
   uploadedBy: Types.ObjectId;
   uploadedAt: Date;
   changeNote?: string;
@@ -32,6 +33,7 @@ export interface IDocumentVersionInfo {
 export interface IDocumentAccessLog {
   user: Types.ObjectId;
   action: 'view' | 'download';
+  documentVersion?: number;
   timestamp: Date;
   ipAddress?: string;
 }
@@ -48,6 +50,7 @@ export interface IDealDocument extends Document {
   uploadedAt: Date;
   fileSize: number;
   mimeType: string;
+  contentHash?: string;
   status: DealDocumentStatus;
   isInternalOnly: boolean;
   allowedRoles: Array<'investor' | 'business_owner' | 'brand_owner' | 'broker' | 'admin' | 'super_admin'>;
@@ -71,6 +74,7 @@ const documentVersionSchema = new Schema<IDocumentVersionInfo>(
     storageKey: { type: String, required: true },
     fileSize: { type: Number, required: true },
     mimeType: { type: String, required: true },
+    contentHash: { type: String },
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     uploadedAt: { type: Date, default: Date.now },
     changeNote: { type: String, default: '' },
@@ -82,6 +86,7 @@ const accessLogSchema = new Schema<IDocumentAccessLog>(
   {
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     action: { type: String, enum: ['view', 'download'], required: true },
+    documentVersion: { type: Number },
     timestamp: { type: Date, default: Date.now },
     ipAddress: { type: String, default: '' },
   },
@@ -152,6 +157,9 @@ const dealDocumentSchema = new Schema<IDealDocument>(
     mimeType: {
       type: String,
       required: true,
+    },
+    contentHash: {
+      type: String,
     },
     status: {
       type: String,

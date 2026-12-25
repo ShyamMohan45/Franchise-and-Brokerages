@@ -6,6 +6,7 @@ export type DealRoomStage =
   | 'territory_and_financials'
   | 'agreement_drafting'
   | 'out_for_signature'
+  | 'commercially_confirmed'
   | 'deal_finalized'
   | 'cancelled'
   // CRM Deal stages compatibility
@@ -48,6 +49,8 @@ export interface ISignatureParticipant {
   signedAt?: Date;
   signedVersion?: number;
   confirmationMethod?: string;
+  consentAccepted?: boolean;
+  agreementDocumentHash?: string;
   ipAddress?: string;
 }
 
@@ -97,16 +100,47 @@ export interface IDealRoom extends Document {
   sharedDocuments: ISharedDocument[];
   messages: IDealRoomMessage[];
   signatureRequest: {
-    status: 'draft' | 'out_for_signature' | 'completed' | 'cancelled';
+    status: 'draft' | 'out_for_signature' | 'commercially_confirmed' | 'completed' | 'cancelled';
     documentTitle: string;
     documentUrl: string;
     agreementVersion?: number;
     agreementDocumentId?: Types.ObjectId;
     agreementDocumentVersion?: number;
+    agreementDocumentHash?: string;
+    agreementDocumentStatus?: string;
     requireBrokerApproval?: boolean;
     acknowledgmentType?: string;
     participants: ISignatureParticipant[];
+    agreementAccessLogs?: Array<{
+      userId: Types.ObjectId;
+      documentId: Types.ObjectId;
+      documentVersion: number;
+      documentHash: string;
+      agreementVersion: number;
+      accessedAt: Date;
+    }>;
     invalidationHistory?: IAgreementInvalidationEntry[];
+    pendingSideEffects?: Array<{
+      effectId: string;
+      type: 'audit' | 'notification';
+      action: string;
+      actorId: string;
+      actorRole: string;
+      actorEmail?: string;
+      recipientId?: string;
+      title?: string;
+      message?: string;
+      agreementVersion: number;
+      documentId: string;
+      documentVersion: number;
+      documentHash: string;
+      allConfirmed: boolean;
+      confirmedAt: Date;
+      attempts: number;
+      lastError?: string;
+      completedAt?: Date;
+    }>;
+    commerciallyConfirmedAt?: Date;
     completedAt?: Date;
   };
   dealMilestones: Array<{
@@ -160,6 +194,8 @@ const participantSchema = new Schema<ISignatureParticipant>(
     signedAt: { type: Date },
     signedVersion: { type: Number },
     confirmationMethod: { type: String, default: 'internal_acknowledgment' },
+    consentAccepted: { type: Boolean, default: false },
+    agreementDocumentHash: { type: String },
     ipAddress: { type: String },
   },
   { _id: false }
@@ -310,7 +346,7 @@ const dealRoomSchema = new Schema<IDealRoom>(
     signatureRequest: {
       status: {
         type: String,
-        enum: ['draft', 'out_for_signature', 'completed', 'cancelled'],
+        enum: ['draft', 'out_for_signature', 'commercially_confirmed', 'completed', 'cancelled'],
         default: 'draft',
       },
       documentTitle: { type: String, default: 'Franchise Master Development Agreement' },
@@ -318,10 +354,45 @@ const dealRoomSchema = new Schema<IDealRoom>(
       agreementVersion: { type: Number, default: 1 },
       agreementDocumentId: { type: Schema.Types.ObjectId, ref: 'DealDocument' },
       agreementDocumentVersion: { type: Number },
+      agreementDocumentHash: { type: String },
+      agreementDocumentStatus: { type: String },
       requireBrokerApproval: { type: Boolean, default: false },
       acknowledgmentType: { type: String, default: 'INTERNAL_PLATFORM_ACKNOWLEDGMENT' },
       participants: [participantSchema],
+      agreementAccessLogs: [
+        {
+          userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+          documentId: { type: Schema.Types.ObjectId, ref: 'DealDocument', required: true },
+          documentVersion: { type: Number, required: true },
+          documentHash: { type: String, required: true },
+          agreementVersion: { type: Number, required: true },
+          accessedAt: { type: Date, default: Date.now },
+        },
+      ],
       invalidationHistory: [invalidationEntrySchema],
+      pendingSideEffects: [
+        {
+          effectId: { type: String, required: true },
+          type: { type: String, enum: ['audit', 'notification'], required: true },
+          action: { type: String, required: true },
+          actorId: { type: String, required: true },
+          actorRole: { type: String, required: true },
+          actorEmail: { type: String },
+          recipientId: { type: String },
+          title: { type: String },
+          message: { type: String },
+          agreementVersion: { type: Number, required: true },
+          documentId: { type: String, required: true },
+          documentVersion: { type: Number, required: true },
+          documentHash: { type: String, required: true },
+          allConfirmed: { type: Boolean, default: false },
+          confirmedAt: { type: Date, required: true },
+          attempts: { type: Number, default: 0 },
+          lastError: { type: String },
+          completedAt: { type: Date },
+        },
+      ],
+      commerciallyConfirmedAt: { type: Date },
       completedAt: { type: Date },
     },
     dealMilestones: [

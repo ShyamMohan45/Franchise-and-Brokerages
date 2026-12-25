@@ -251,7 +251,7 @@ export async function initializeTrustedSignatureParticipants(
     .filter(Boolean)
     .map((id) => id.toString());
 
-  const users = await User.find({ _id: { $in: userIdsToLoad } }).select('fullName email role');
+  const users = await User.find({ _id: { $in: userIdsToLoad }, status: 'active' }).select('fullName email role status');
   const userMap = new Map(users.map((u) => [u._id.toString(), u]));
 
   const currentVersion = room.signatureRequest.agreementVersion || 1;
@@ -374,12 +374,16 @@ export function invalidateAgreementConfirmations(
   reason: string,
   newDocId?: Types.ObjectId,
   newDocVersion?: number,
-  newDocTitle?: string
+  newDocTitle?: string,
+  newDocHash?: string,
+  newDocStatus: string = 'SUBMITTED'
 ): { hadPriorConfirmations: boolean; previousVersion: number; newVersion: number } {
   const sig = room.signatureRequest;
   const previousVersion = sig?.agreementVersion || 1;
   const hadPriorConfirmations = Boolean(
-    sig?.participants?.some((p) => p.status === 'signed') || sig?.status === 'completed'
+    sig?.participants?.some((p) => p.status === 'signed') ||
+      sig?.status === 'completed' ||
+      sig?.status === 'commercially_confirmed'
   );
 
   // Only increment agreementVersion if an agreement document was already tracked or someone had signed
@@ -394,6 +398,7 @@ export function invalidateAgreementConfirmations(
       agreementVersion: newVersion,
       acknowledgmentType: 'INTERNAL_PLATFORM_ACKNOWLEDGMENT',
       participants: [],
+      agreementAccessLogs: [],
       invalidationHistory: [],
     };
   }
@@ -401,7 +406,13 @@ export function invalidateAgreementConfirmations(
   room.signatureRequest.agreementVersion = newVersion;
   if (newDocId) room.signatureRequest.agreementDocumentId = newDocId;
   if (newDocVersion !== undefined) room.signatureRequest.agreementDocumentVersion = newDocVersion;
+  if (newDocHash !== undefined) room.signatureRequest.agreementDocumentHash = newDocHash;
   if (newDocTitle) room.signatureRequest.documentTitle = newDocTitle;
+  room.signatureRequest.agreementDocumentStatus = newDocStatus;
+
+  // Clear review access logs & consent flags for the new agreement version
+  room.signatureRequest.agreementAccessLogs = [];
+  room.signatureRequest.commerciallyConfirmedAt = undefined;
 
   if (hadPriorConfirmations) {
     room.signatureRequest.participants = (room.signatureRequest.participants || []).map((p) => ({
@@ -413,6 +424,8 @@ export function invalidateAgreementConfirmations(
       signedAt: undefined,
       signedVersion: undefined,
       confirmationMethod: 'internal_acknowledgment',
+      consentAccepted: false,
+      agreementDocumentHash: undefined,
       ipAddress: undefined,
     }));
     room.signatureRequest.completedAt = undefined;
@@ -429,7 +442,11 @@ export function invalidateAgreementConfirmations(
       newVersion,
     });
 
-    if (room.stage === 'out_for_signature' || room.stage === 'agreement_drafting') {
+    if (
+      room.stage === 'out_for_signature' ||
+      room.stage === 'agreement_drafting' ||
+      room.stage === 'commercially_confirmed'
+    ) {
       room.stage = 'agreement_drafting';
     }
   } else if (newDocId) {

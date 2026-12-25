@@ -175,19 +175,30 @@ export interface SignatureParticipant {
   role: string;
   userId: string;
   name: string;
-  email: string;
+  email?: string;
   status: 'pending' | 'signed' | 'declined';
   signedAt?: string;
   signedVersion?: number;
   confirmationMethod?: string;
-  ipAddress?: string;
+  agreementDocumentHash?: string;
+  consentAccepted?: boolean;
 }
 
 export interface SignatureRequest {
-  status: 'draft' | 'out_for_signature' | 'completed' | 'cancelled';
+  status: 'draft' | 'out_for_signature' | 'commercially_confirmed' | 'completed' | 'cancelled';
   documentTitle: string;
-  documentUrl: string;
+  documentUrl?: string;
   agreementVersion?: number;
+  agreementDocumentId?: string;
+  agreementDocumentVersion?: number;
+  agreementDocumentHash?: string;
+  documentStatus?: string;
+  documentAvailable?: boolean;
+  documentUpdatedAt?: string;
+  commerciallyConfirmedAt?: string;
+  currentUserHasReviewed?: boolean;
+  currentUserHasConfirmed?: boolean;
+  missingPrerequisites?: string[];
   requireBrokerApproval?: boolean;
   acknowledgmentType?: string;
   participants: SignatureParticipant[];

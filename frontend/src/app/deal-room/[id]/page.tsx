@@ -78,10 +78,13 @@ interface Signatory {
   role: string;
   userId: string;
   name: string;
-  email: string;
+  email?: string;
   status: 'pending' | 'signed' | 'declined';
   signedAt?: string;
   signedVersion?: number;
+  confirmationMethod?: string;
+  agreementDocumentHash?: string;
+  consentAccepted?: boolean;
 }
 
 interface Milestone {
@@ -115,10 +118,20 @@ interface DealRoomDetail {
   isInternalPrivileged?: boolean;
   dealMilestones: Milestone[];
   signatureRequest: {
-    status: 'draft' | 'out_for_signature' | 'completed';
+    status: 'draft' | 'out_for_signature' | 'commercially_confirmed' | 'completed' | 'cancelled';
     documentTitle: string;
-    documentUrl: string;
+    documentUrl?: string;
     agreementVersion?: number;
+    agreementDocumentId?: string;
+    agreementDocumentVersion?: number;
+    agreementDocumentHash?: string;
+    documentStatus?: string;
+    documentAvailable?: boolean;
+    documentUpdatedAt?: string;
+    commerciallyConfirmedAt?: string;
+    currentUserHasReviewed?: boolean;
+    currentUserHasConfirmed?: boolean;
+    missingPrerequisites?: string[];
     acknowledgmentType?: string;
     participants: Signatory[];
     completedAt?: string;
@@ -195,6 +208,8 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const [signing, setSigning] = useState(false);
   const [signSuccess, setSignSuccess] = useState(false);
   const [signError, setSignError] = useState('');
+  const [signConsentChecked, setSignConsentChecked] = useState(false);
+  const [reviewingAgreement, setReviewingAgreement] = useState(false);
 
   // Confidentiality NDA Acceptance
   const [ndaChecked, setNdaChecked] = useState(false);
@@ -352,6 +367,36 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     }
   };
 
+  const handleReviewAgreement = async (mode: 'preview' | 'download') => {
+    const docId = room?.signatureRequest?.agreementDocumentId;
+    if (!docId) return;
+    setReviewingAgreement(true);
+    setSignError('');
+    try {
+      const query = mode === 'preview' ? '?preview=true' : '';
+      const blob = await api.fetchBlob(
+        `/deal-rooms/${roomId}/documents/${docId}/download${query}`
+      );
+      const url = window.URL.createObjectURL(blob);
+      if (mode === 'preview') {
+        window.open(url, '_blank');
+      } else {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${room?.signatureRequest?.documentTitle || 'agreement-draft'}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(url);
+      }
+      await fetchRoomData();
+    } catch (e: any) {
+      setSignError(e?.message || 'Unable to access agreement document for review.');
+    } finally {
+      setReviewingAgreement(false);
+    }
+  };
+
   const handleScheduleMeeting = async (e: React.FormEvent) => {
     e.preventDefault();
     if (schedulingMeeting) return;
@@ -469,20 +514,38 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   };
 
   const handleSignDocument = async () => {
+    if (!signConsentChecked) {
+      setSignError('Please check the explicit commercial acknowledgment box before confirming.');
+      return;
+    }
     setSigning(true);
     setSignError('');
     try {
       const data = await api.post(`/deal-rooms/${roomId}/sign`, {
         agreementVersion: room?.signatureRequest?.agreementVersion || 1,
+        agreementDocumentId: room?.signatureRequest?.agreementDocumentId,
+        agreementDocumentVersion: room?.signatureRequest?.agreementDocumentVersion,
+        agreementDocumentHash: room?.signatureRequest?.agreementDocumentHash,
+        consentAccepted: true,
       });
       if (data.success) {
         setSignSuccess(true);
-        fetchRoomData();
+        setSignConsentChecked(false);
+        await fetchRoomData();
       } else {
         setSignError(data.message || 'Unable to confirm agreement.');
       }
     } catch (err: any) {
-      setSignError(err?.message || 'Unable to record agreement confirmation.');
+      if (err instanceof ApiRequestError && err.status === 409) {
+        setSignConsentChecked(false);
+        await fetchRoomData();
+        setSignError(
+          err?.message ||
+            'Agreement document or version changed. Latest details have been loaded — please review before confirming.'
+        );
+      } else {
+        setSignError(err?.message || 'Unable to record agreement confirmation.');
+      }
     } finally {
       setSigning(false);
     }
@@ -1108,100 +1171,232 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
           />
         )}
 
-        {/* TAB 5: E-Sign Agreement */}
-        {activeTab === 'esign' && (
-          <div className="surface-card p-6 space-y-6">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E7ECF2]">
-              <h3 className="text-sm font-bold text-[#14243A] flex items-center gap-2">
-                <PenTool className="w-4 h-4 text-[#315EFB]" />
-                Franchise Agreement Commercial Confirmation (v{room.signatureRequest?.agreementVersion || 1})
-              </h3>
-              <span className="text-[11px] font-semibold text-[#159D8B] bg-[#E6F7F5] px-2 py-0.5 rounded">
-                Multi-Party Internal Acknowledgment
-              </span>
-            </div>
+        {/* TAB 5: Commercial Agreement Confirmation */}
+        {activeTab === 'esign' && (() => {
+          const sigReq = room.signatureRequest;
+          const sigStatus = sigReq?.status || 'out_for_signature';
+          const isFinalizedOrConfirmed =
+            sigStatus === 'commercially_confirmed' ||
+            sigStatus === 'completed' ||
+            sigStatus === 'cancelled';
+          const missingPrereqs = sigReq?.missingPrerequisites || [];
+          const hasReviewed = Boolean(sigReq?.currentUserHasReviewed);
+          const hasConfirmed = Boolean(sigReq?.currentUserHasConfirmed);
+          const canConfirm =
+            !isFinalizedOrConfirmed &&
+            !hasConfirmed &&
+            Boolean(sigReq?.documentAvailable) &&
+            sigReq?.documentStatus === 'APPROVED' &&
+            hasReviewed &&
+            missingPrereqs.length === 0 &&
+            signConsentChecked &&
+            !signing;
 
-            {signError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{signError}</span>
-              </div>
-            )}
+          const formatIst = (iso?: string) => {
+            if (!iso) return '—';
+            try {
+              return (
+                new Intl.DateTimeFormat('en-IN', {
+                  dateStyle: 'medium',
+                  timeStyle: 'short',
+                  timeZone: 'Asia/Kolkata',
+                }).format(new Date(iso)) + ' IST'
+              );
+            } catch {
+              return iso;
+            }
+          };
 
-            <div className="bg-amber-50 border border-amber-200 p-3 rounded-xl text-[11px] text-amber-900">
-              <strong>Disclosure:</strong> This step records an internal commercial agreement confirmation (timestamp, identity, IP, and agreement version v{room.signatureRequest?.agreementVersion || 1}). It is not a certified statutory electronic signature provider (e.g., Aadhaar eSign / DocuSign).
-            </div>
-
-            <div className="bg-[#F8FAFC] p-4 rounded-xl border border-[#E7ECF2] space-y-4 text-xs">
-              <div className="flex items-center justify-between">
-                <div>
-                  <strong className="text-sm text-[#14243A] block">
-                    {room.signatureRequest?.documentTitle || 'Master Franchise Development Agreement'}
-                  </strong>
-                  <span className="text-[#64748B]">Includes territory covenant, fee schedule, and audit covenants</span>
-                </div>
-                <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 capitalize">
-                  {room.signatureRequest?.status.replace('_', ' ') || 'Out for Signature'}
+          return (
+            <div className="surface-card p-6 space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E7ECF2]">
+                <h3 className="text-sm font-bold text-[#14243A] flex items-center gap-2">
+                  <PenTool className="w-4 h-4 text-[#315EFB]" />
+                  Franchise Agreement Commercial Confirmation (v{sigReq?.agreementVersion || 1})
+                </h3>
+                <span className="text-[11px] font-semibold text-[#159D8B] bg-[#E6F7F5] px-2 py-0.5 rounded">
+                  Multi-Party Commercial Acknowledgment
                 </span>
               </div>
 
-              {/* Signatories */}
-              <div className="space-y-2 pt-2 border-t border-[#E7ECF2]">
-                {room.signatureRequest?.participants?.map((sig, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-center justify-between p-3 rounded-lg bg-white border border-[#E7ECF2]"
-                  >
-                    <div className="flex items-center gap-2">
-                      <UserCheck className="w-4 h-4 text-[#64748B]" />
-                      <div>
-                        <strong className="text-[#14243A]">{sig.name}</strong>
-                        <span className="text-[10px] text-[#64748B] ml-1 capitalize">({sig.role})</span>
-                      </div>
+              {signError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{signError}</span>
+                </div>
+              )}
+
+              {sigStatus === 'commercially_confirmed' && (
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    Commercially Confirmed — Awaiting Final Execution
+                  </div>
+                  <p>
+                    All required business parties confirmed agreement v{sigReq?.agreementVersion || 1}
+                    {sigReq?.commerciallyConfirmedAt ? ` on ${formatIst(sigReq.commerciallyConfirmedAt)}` : ''}.
+                    Deal closure awaits certified final execution approval.
+                  </p>
+                </div>
+              )}
+
+              <div className="bg-amber-50 border border-amber-200 p-3 rounded-xl text-[11px] text-amber-900">
+                <strong>Disclosure:</strong> This step records an internal commercial agreement acknowledgment (participant identity, timestamp, agreement version v{sigReq?.agreementVersion || 1}, and SHA-256 document hash). It is not a certified statutory electronic signature provider (e.g., Aadhaar eSign / DocuSign).
+              </div>
+
+              {/* Bound Agreement Document Metadata & Review Controls */}
+              <div className="bg-[#F8FAFC] p-4 rounded-xl border border-[#E7ECF2] space-y-4 text-xs">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <strong className="text-sm text-[#14243A] block">
+                      {sigReq?.documentTitle || 'Master Franchise Development Agreement'}
+                    </strong>
+                    <div className="text-[11px] text-[#64748B] flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span>
+                        Document Status:{' '}
+                        <strong className="text-[#14243A]">
+                          {sigReq?.documentStatus || (sigReq?.agreementDocumentId ? 'PENDING' : 'NOT UPLOADED')}
+                        </strong>
+                      </span>
+                      {sigReq?.agreementDocumentVersion && (
+                        <span>Draft v{sigReq.agreementDocumentVersion}</span>
+                      )}
+                      {sigReq?.documentUpdatedAt && (
+                        <span>Updated: {formatIst(sigReq.documentUpdatedAt)}</span>
+                      )}
                     </div>
+                    {sigReq?.agreementDocumentHash && (
+                      <div className="text-[10px] font-mono text-[#64748B] break-all">
+                        SHA-256: {sigReq.agreementDocumentHash}
+                      </div>
+                    )}
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200 capitalize">
+                    {sigStatus === 'commercially_confirmed'
+                      ? 'Awaiting Final Execution'
+                      : sigStatus.replace(/_/g, ' ')}
+                  </span>
+                </div>
+
+                {sigReq?.agreementDocumentId && sigReq?.documentAvailable ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E7ECF2]">
+                    <button
+                      type="button"
+                      onClick={() => handleReviewAgreement('preview')}
+                      disabled={reviewingAgreement}
+                      className="btn-secondary py-1.5 px-3 text-xs inline-flex items-center gap-1.5"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      {reviewingAgreement ? 'Opening...' : 'Preview Agreement PDF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleReviewAgreement('download')}
+                      disabled={reviewingAgreement}
+                      className="btn-secondary py-1.5 px-3 text-xs inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download Agreement PDF
+                    </button>
                     <span
-                      className={`font-semibold text-xs ${
-                        sig.status === 'signed' ? 'text-[#159D8B]' : 'text-amber-600'
+                      className={`ml-auto text-[11px] font-semibold ${
+                        hasReviewed ? 'text-[#159D8B]' : 'text-amber-700'
                       }`}
                     >
-                      {sig.status === 'signed'
-                        ? `✓ Confirmed (v${sig.signedVersion || room.signatureRequest?.agreementVersion || 1})`
-                        : 'Pending Confirmation'}
+                      {hasReviewed ? '✓ Document Reviewed' : 'Review Required Before Confirmation'}
                     </span>
                   </div>
-                ))}
+                ) : (
+                  <div className="p-2.5 bg-amber-50/70 border border-amber-200 rounded-lg text-[11px] text-amber-900">
+                    No approved agreement PDF is currently bound to this Deal Room. A franchisor, assigned broker, or admin must upload and approve an AGREEMENT_DRAFT PDF first.
+                  </div>
+                )}
+
+                {/* Signatories */}
+                <div className="space-y-2 pt-2 border-t border-[#E7ECF2]">
+                  {sigReq?.participants?.map((sig, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-center justify-between p-3 rounded-lg bg-white border border-[#E7ECF2]"
+                    >
+                      <div className="flex items-center gap-2">
+                        <UserCheck className="w-4 h-4 text-[#64748B]" />
+                        <div>
+                          <strong className="text-[#14243A]">{sig.name}</strong>
+                          <span className="text-[10px] text-[#64748B] ml-1 capitalize">({sig.role})</span>
+                        </div>
+                      </div>
+                      <span
+                        className={`font-semibold text-xs ${
+                          sig.status === 'signed' ? 'text-[#159D8B]' : 'text-amber-600'
+                        }`}
+                      >
+                        {sig.status === 'signed'
+                          ? `✓ Confirmed (v${sig.signedVersion || sigReq?.agreementVersion || 1})`
+                          : 'Pending Confirmation'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {missingPrereqs.length > 0 && !isFinalizedOrConfirmed && (
+                <div className="p-3 bg-slate-50 border border-[#E7ECF2] rounded-xl text-xs text-[#64748B] space-y-1">
+                  <strong className="text-[#14243A] block">Pending Prerequisites Before Confirmation:</strong>
+                  <ul className="list-disc pl-5 space-y-0.5">
+                    {missingPrereqs.map((req, idx) => (
+                      <li key={idx}>{req}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {!isFinalizedOrConfirmed && !hasConfirmed && (
+                <label className="flex items-start gap-2.5 p-3 bg-[#F8FAFC] border border-[#E7ECF2] rounded-xl text-xs text-[#14243A] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={signConsentChecked}
+                    onChange={(e) => setSignConsentChecked(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#315EFB] focus:ring-[#315EFB]"
+                  />
+                  <span>
+                    I have reviewed the bound agreement draft PDF (v{sigReq?.agreementVersion || 1}) and record my explicit commercial acknowledgment. I understand final statutory execution requires separate formal completion.
+                  </span>
+                </label>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                <span className="text-xs text-[#64748B]">
+                  {sigStatus === 'commercially_confirmed'
+                    ? 'Awaiting Final Execution — all business parties have confirmed'
+                    : sigStatus === 'completed'
+                    ? 'Agreement finalized'
+                    : hasConfirmed || signSuccess
+                    ? 'Your commercial confirmation has been logged for this version'
+                    : !hasReviewed
+                    ? 'Preview or download the approved agreement PDF to enable confirmation'
+                    : 'Check the acknowledgment box above to record your commercial confirmation'}
+                </span>
+                <button
+                  onClick={handleSignDocument}
+                  disabled={!canConfirm}
+                  className="btn-primary py-2.5 px-6 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <PenTool className="w-3.5 h-3.5 mr-1" />
+                  {signing
+                    ? 'Recording Confirmation...'
+                    : sigStatus === 'commercially_confirmed'
+                    ? '✓ Awaiting Final Execution'
+                    : sigStatus === 'completed'
+                    ? '✓ Finalized'
+                    : hasConfirmed
+                    ? '✓ Your Confirmation Recorded'
+                    : 'Confirm Commercial Agreement'}
+                </button>
               </div>
             </div>
-
-            {typeof room.completionPercentage === 'number' && room.completionPercentage < 100 && (
-              <div className="p-3 bg-slate-50 border border-[#E7ECF2] rounded-xl text-xs text-[#64748B]">
-                <strong className="text-[#14243A]">Diligence Gate Active ({room.completionPercentage}% complete):</strong> All mandatory due diligence items must be approved with supporting evidence before agreement confirmation can proceed.
-              </div>
-            )}
-
-            <div className="flex items-center justify-between pt-2">
-              <span className="text-xs text-[#64748B]">
-                {room.signatureRequest?.status === 'completed'
-                  ? 'All required business parties have confirmed this agreement version'
-                  : signSuccess
-                  ? 'Your commercial confirmation has been logged'
-                  : 'Click below to record your agreement confirmation (internal acknowledgment)'}
-              </span>
-              <button
-                onClick={handleSignDocument}
-                disabled={signing || room.signatureRequest?.status === 'completed'}
-                className="btn-primary py-2.5 px-6 text-xs font-semibold"
-              >
-                <PenTool className="w-3.5 h-3.5 mr-1" />
-                {signing
-                  ? 'Recording Confirmation...'
-                  : room.signatureRequest?.status === 'completed'
-                  ? '✓ Confirmed by All Parties'
-                  : 'Confirm Agreement Participation'}
-              </button>
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Modal: Upload Document */}
         {showUploadModal && (

@@ -277,9 +277,23 @@ export class DealRoomService {
   /**
    * 13. Confirm Deal Room agreement (internal commercial acknowledgment)
    */
-  public static async signAgreement(id: string, agreementVersion?: number): Promise<DealRoom> {
-    const payload = agreementVersion !== undefined ? { agreementVersion } : {};
-    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/sign`, payload);
+  public static async signAgreement(
+    id: string,
+    payload:
+      | number
+      | {
+          agreementVersion?: number;
+          agreementDocumentId?: string;
+          agreementDocumentVersion?: number;
+          agreementDocumentHash?: string;
+          consentAccepted: boolean;
+        }
+  ): Promise<DealRoom> {
+    const body =
+      typeof payload === 'number'
+        ? { agreementVersion: payload, consentAccepted: true }
+        : payload;
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/sign`, body);
     if (!response.data) {
       throw new Error(response.message || 'Failed to confirm agreement');
     }

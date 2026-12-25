@@ -26,6 +26,7 @@ import {
   hasAllRequiredConfirmations,
   syncDealRoomAndCrmClosure,
 } from '../utils/dealCompliance';
+import { assertClosureEligibilityForDeal } from '../services/agreementService';
 import { getValidInvestorUserIds } from '../utils/privacyAndAuth';
 import { getFinancialSummaryAggregation } from '../services/commissionService';
 import { synchronizeBrokerAssignment } from '../services/workflowOrchestrationService';
@@ -1601,15 +1602,16 @@ export async function updateDeal(req: Request, res: Response): Promise<any> {
 
     if (linkedRoom) {
       await initializeTrustedSignatureParticipants(linkedRoom);
-      if (!hasAllRequiredConfirmations(linkedRoom)) {
-        return res.status(400).json({
+      const closureCheck = await assertClosureEligibilityForDeal({ deal, room: linkedRoom });
+      if (!closureCheck.allowed) {
+        return res.status(closureCheck.statusCode).json({
           success: false,
-          message:
-            'Cannot close deal until both Investor and Franchisor have confirmed the current Deal Room agreement.',
+          code: closureCheck.code,
+          message: closureCheck.message,
           data: {
             dealRoomId: linkedRoom._id,
             agreementVersion: linkedRoom.signatureRequest?.agreementVersion || 1,
-            participants: linkedRoom.signatureRequest?.participants || [],
+            signatureStatus: linkedRoom.signatureRequest?.status || 'draft',
           },
         });
       }
