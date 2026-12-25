@@ -1112,6 +1112,22 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
       ],
     });
     await previewDoc(adminToken, legacyDoc._id.toString());
+
+    // Tamper storage bytes without incrementing documentVersion -> must reject and require fresh review
+    fs.writeFileSync(legacyPath, validPdfV2);
+    const tamperedApprove = await request(app)
+      .patch(`/api/v1/deal-rooms/${roomId}/documents/${legacyDoc._id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        status: 'APPROVED',
+        expectedDocumentVersion: 1,
+        adminReviewedConfirmed: true,
+      });
+    expect(tamperedApprove.status).toBe(409);
+    expect(tamperedApprove.body.code).toBe('DOCUMENT_HASH_MISMATCH');
+
+    // Fresh review of new bytes -> approval succeeds and binds the reviewed hash
+    await previewDoc(adminToken, legacyDoc._id.toString());
     const legacyApprove = await request(app)
       .patch(`/api/v1/deal-rooms/${roomId}/documents/${legacyDoc._id}/status`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -1121,8 +1137,8 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         adminReviewedConfirmed: true,
       });
     expect(legacyApprove.status).toBe(200);
-    expect(legacyApprove.body.data.contentHash).toBe(sha256(validPdf));
-    expect(legacyApprove.body.data.approvedContentHash).toBe(sha256(validPdf));
+    expect(legacyApprove.body.data.contentHash).toBe(sha256(validPdfV2));
+    expect(legacyApprove.body.data.approvedContentHash).toBe(sha256(validPdfV2));
 
     // 7b. Deterministic barrier: evidence invalidation occurs AFTER initial diligence pass in POST /sign, BEFORE DealRoom.findOneAndUpdate persists confirmation
     const raceDeal = await BrokerageDeal.create({
@@ -1268,6 +1284,43 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
     const finalRaceRoom = await DealRoom.findById(raceRoomId).lean();
     const invSig = finalRaceRoom?.signatureRequest?.participants?.find((p) => p.role === 'investor');
     expect(invSig?.status).toBe('pending');
+
+    // 7c. Re-approving v1 and invalidating v1 a second time generates a distinct dedupKey
+    const firstDedupKeys = notifSpy.mock.calls.map((c) => c[0].dedupKey);
+    expect(firstDedupKeys.length).toBeGreaterThan(0);
+
+    await previewDoc(adminToken, ev._id, raceRoomId);
+    const reAppEv = await request(app)
+      .patch(`/api/v1/deal-rooms/${raceRoomId}/documents/${ev._id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        status: 'APPROVED',
+        expectedDocumentVersion: ev.currentVersion,
+        expectedDocumentHash: ev.contentHash,
+        adminReviewedConfirmed: true,
+      });
+    expect(reAppEv.status).toBe(200);
+
+    const reAppChecklist = await request(app)
+      .patch(`/api/v1/deal-rooms/${raceRoomId}/due-diligence/dd-brand-legal`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ status: 'APPROVED' });
+    expect(reAppChecklist.status).toBe(200);
+
+    notifSpy.mockClear();
+    const secondRej = await request(app)
+      .patch(`/api/v1/deal-rooms/${raceRoomId}/documents/${ev._id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        status: 'REJECTED',
+        expectedDocumentVersion: ev.currentVersion,
+        expectedDocumentHash: ev.contentHash,
+        rejectionReason: 'Second invalidation on same v1',
+      });
+    expect(secondRej.status).toBe(200);
+    const secondDedupKeys = notifSpy.mock.calls.map((c) => c[0].dedupKey);
+    expect(secondDedupKeys.length).toBeGreaterThan(0);
+    expect(secondDedupKeys[0]).not.toBe(firstDedupKeys[0]);
   });
 
   it('8. Complete 11-item mandatory diligence lifecycle + both confirmations without deal_finalized, CLOSED_WON, or automatic commissions', async () => {

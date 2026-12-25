@@ -34,6 +34,7 @@ export interface IDocumentAccessLog {
   user: Types.ObjectId;
   action: 'view' | 'download';
   documentVersion?: number;
+  contentHash?: string;
   timestamp: Date;
   ipAddress?: string;
 }
@@ -101,6 +102,7 @@ const accessLogSchema = new Schema<IDocumentAccessLog>(
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     action: { type: String, enum: ['view', 'download'], required: true },
     documentVersion: { type: Number },
+    contentHash: { type: String },
     timestamp: { type: Date, default: Date.now },
     ipAddress: { type: String, default: '' },
   },

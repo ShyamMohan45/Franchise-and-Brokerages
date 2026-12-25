@@ -176,6 +176,7 @@ export async function invalidateDiligenceForChangedDocument(params: {
   documentId: Types.ObjectId | string;
   documentTitle: string;
   documentVersion: number;
+  documentRevision?: number;
   documentHash?: string;
   actorId: Types.ObjectId | string;
   actorRole: string;
@@ -301,7 +302,7 @@ export async function invalidateDiligenceForChangedDocument(params: {
       await Promise.all(
         recipients.map((rid) =>
           NotificationService.createDeduplicatedNotification({
-            dedupKey: `diligence_reopened_${params.roomId}_${docIdStr}_v${params.documentVersion}_${rid}`,
+            dedupKey: `diligence_reopened_${params.roomId}_${docIdStr}_v${params.documentVersion}_r${params.documentRevision ?? 0}_${rid}`,
             recipient: rid!,
             type: 'deal',
             title: 'Due Diligence Re-Review Required',

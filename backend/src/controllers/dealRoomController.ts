@@ -1320,6 +1320,7 @@ export const uploadDealDocumentVersion = async (req: Request, res: Response): Pr
         documentId: doc._id,
         documentTitle: doc.title,
         documentVersion: newVersionNumber,
+        documentRevision: updatedDoc.__v,
         documentHash: contentHash,
         actorId: user._id,
         actorRole: user.role,
@@ -1559,11 +1560,25 @@ export const downloadDealDocument = async (req: Request, res: Response): Promise
       }
     }
 
+    // Compute SHA-256 of reviewed bytes when missing on legacy documents
+    let reviewedContentHash = doc.contentHash;
+    if (!reviewedContentHash || !/^[a-f0-9]{64}$/i.test(reviewedContentHash)) {
+      if (storage.name === 's3') {
+        const hashRes = await computeDocumentStorageSha256(doc);
+        if (hashRes.ok) {
+          reviewedContentHash = hashRes.hash;
+        }
+      } else if (verifiedLocalPath) {
+        reviewedContentHash = computeBufferSha256(await fs.promises.readFile(verifiedLocalPath));
+      }
+    }
+
     // Record access history only after storage object verification succeeded
     doc.accessHistory.push({
       user: user._id,
       action: isPreview ? 'view' : 'download',
       documentVersion: doc.currentVersion,
+      ...(reviewedContentHash ? { contentHash: reviewedContentHash } : {}),
       timestamp: new Date(),
       ipAddress: req.ip || '',
     });
@@ -1837,6 +1852,26 @@ export const updateDealDocumentStatus = async (req: Request, res: Response): Pro
         return;
       }
       resolvedContentHash = storageCheck.hash;
+      if (!isAgreementDoc && !hasStoredHash) {
+        const reviewedExactBytes =
+          Array.isArray(doc.accessHistory) &&
+          doc.accessHistory.some(
+            (entry: any) =>
+              entry.user?.toString() === user._id.toString() &&
+              Number(entry.documentVersion) === Number(doc.currentVersion) &&
+              typeof entry.contentHash === 'string' &&
+              entry.contentHash.toLowerCase() === resolvedContentHash.toLowerCase()
+          );
+        if (!reviewedExactBytes) {
+          res.status(409).json({
+            success: false,
+            code: 'DOCUMENT_HASH_MISMATCH',
+            message:
+              'Document storage content changed since your last review. Please preview or download the document again before approving.',
+          });
+          return;
+        }
+      }
       doc.contentHash = resolvedContentHash;
     }
 
@@ -1966,6 +2001,7 @@ export const updateDealDocumentStatus = async (req: Request, res: Response): Pro
         documentId: doc._id,
         documentTitle: doc.title,
         documentVersion: doc.currentVersion,
+        documentRevision: updatedDoc.__v,
         documentHash: doc.contentHash,
         actorId: user._id,
         actorRole: user.role,
@@ -2107,6 +2143,7 @@ export const deleteDealDocument = async (req: Request, res: Response): Promise<v
       documentId: doc._id,
       documentTitle: deletedDocTitle,
       documentVersion: deletedDocVersion,
+      documentRevision: (doc.__v ?? 0) + 1,
       documentHash: deletedDocHash,
       actorId: user._id,
       actorRole: user.role,
