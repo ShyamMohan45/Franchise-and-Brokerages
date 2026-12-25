@@ -4,6 +4,8 @@ import mongoose from 'mongoose';
 import { app } from '../app';
 import { env } from '../config/env';
 import { FranchiseListing } from '../models/FranchiseListing';
+import { User } from '../models/User';
+import { hashPassword } from '../utils/password';
 
 let dbAvailable = false;
 
@@ -18,6 +20,21 @@ beforeAll(async () => {
     }
   } else {
     dbAvailable = mongoose.connection.readyState === 1;
+  }
+  if (dbAvailable) {
+    const existingAdmin = await User.findOne({ email: 'broker.admin@franchisebridge.com' });
+    if (!existingAdmin) {
+      const passwordHash = await hashPassword('Password123!');
+      await User.create({
+        fullName: 'Broker Admin',
+        email: 'broker.admin@franchisebridge.com',
+        phone: '+91 90000 00099',
+        passwordHash,
+        role: 'admin',
+        status: 'active',
+        emailVerified: true,
+      });
+    }
   }
 }, 5000);
 

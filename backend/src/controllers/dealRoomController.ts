@@ -45,8 +45,13 @@ import {
   syncDealRoomAndCrmClosure,
 } from '../utils/dealCompliance';
 import {
+  validateSupportingEvidenceForItem,
+  invalidateDiligenceForChangedDocument,
+} from '../services/diligenceEvidenceService';
+import {
   AgreementValidationError,
   computeBufferSha256,
+  computeDocumentStorageSha256,
   validateAgreementPdfBuffer,
   verifyDocumentStorageReadableAndHash,
   canUploadAgreementDraft,
@@ -1266,6 +1271,7 @@ export const uploadDealDocumentVersion = async (req: Request, res: Response): Pr
     });
 
     // Update current active pointers
+    const prevStatus = doc.status;
     doc.currentVersion = newVersionNumber;
     doc.fileName = file.originalname;
     doc.storageKey = finalKey;
@@ -1274,8 +1280,53 @@ export const uploadDealDocumentVersion = async (req: Request, res: Response): Pr
     doc.mimeType = file.mimetype;
     doc.contentHash = contentHash;
     doc.status = 'UNDER_REVIEW';
+    doc.approvedVersion = undefined;
+    doc.approvedContentHash = undefined;
 
-    await doc.save();
+    const updatedDoc = await DealDocument.findOneAndUpdate(
+      { _id: doc._id, __v: doc.__v },
+      {
+        $set: {
+          currentVersion: doc.currentVersion,
+          fileName: doc.fileName,
+          storageKey: doc.storageKey,
+          filePath: doc.filePath,
+          fileSize: doc.fileSize,
+          mimeType: doc.mimeType,
+          contentHash: doc.contentHash,
+          status: doc.status,
+          versions: doc.versions,
+        },
+        $unset: {
+          approvedVersion: 1,
+          approvedContentHash: 1,
+        },
+        $inc: { __v: 1 },
+      },
+      { new: true }
+    );
+    if (!updatedDoc) {
+      res.status(409).json({
+        success: false,
+        code: 'DOCUMENT_VERSION_CONFLICT',
+        message: 'Document was modified concurrently. Please refresh and try again.',
+      });
+      return;
+    }
+
+    if (prevStatus === 'APPROVED') {
+      await invalidateDiligenceForChangedDocument({
+        roomId: room._id,
+        documentId: doc._id,
+        documentTitle: doc.title,
+        documentVersion: newVersionNumber,
+        documentHash: contentHash,
+        actorId: user._id,
+        actorRole: user.role,
+        actorEmail: user.email,
+        reason: `Evidence document "${doc.title}" was updated to version ${newVersionNumber} and requires re-review.`,
+      });
+    }
 
     if (isAgreementDoc) {
       await initializeTrustedSignatureParticipants(room);
@@ -1595,6 +1646,7 @@ export const updateDealDocumentStatus = async (req: Request, res: Response): Pro
     const {
       status,
       reviewerNotes,
+      rejectionReason,
       expectedDocumentVersion,
       expectedDocumentHash,
       adminReviewedConfirmed,
@@ -1643,6 +1695,19 @@ export const updateDealDocumentStatus = async (req: Request, res: Response): Pro
     }
 
     if (
+      user.role === 'broker' &&
+      status === 'APPROVED' &&
+      doc.uploadedBy?.toString() === user._id.toString()
+    ) {
+      res.status(403).json({
+        success: false,
+        code: 'SELF_APPROVAL_FORBIDDEN',
+        message: 'Brokers cannot approve documents they uploaded themselves. An Admin or Super Admin must review and approve this document.',
+      });
+      return;
+    }
+
+    if (
       isAgreementDoc &&
       (room.stage === 'deal_finalized' ||
         room.signatureRequest?.status === 'completed' ||
@@ -1657,118 +1722,141 @@ export const updateDealDocumentStatus = async (req: Request, res: Response): Pro
       return;
     }
 
-    if (isAgreementDoc) {
-      if (
-        !room.signatureRequest?.agreementDocumentId ||
-        room.signatureRequest.agreementDocumentId.toString() !== doc._id.toString()
-      ) {
-        res.status(409).json({
-          success: false,
-          code: 'UNBOUND_AGREEMENT_DOCUMENT',
-          message: 'This agreement draft is no longer the currently bound agreement for this Deal Room.',
-        });
-        return;
-      }
+    if (
+      isAgreementDoc &&
+      (!room.signatureRequest?.agreementDocumentId ||
+        room.signatureRequest.agreementDocumentId.toString() !== doc._id.toString())
+    ) {
+      res.status(409).json({
+        success: false,
+        code: 'UNBOUND_AGREEMENT_DOCUMENT',
+        message: 'This agreement draft is no longer the currently bound agreement for this Deal Room.',
+      });
+      return;
+    }
 
-      if (status === 'APPROVED' || status === 'REJECTED') {
-        if (expectedDocumentVersion === undefined || !Number.isInteger(Number(expectedDocumentVersion))) {
-          res.status(400).json({
-            success: false,
-            code: 'EXPECTED_DOCUMENT_VERSION_REQUIRED',
-            message: 'expectedDocumentVersion is required when approving or rejecting an agreement draft.',
-          });
-          return;
-        }
-        if (typeof expectedDocumentHash !== 'string' || !/^[a-f0-9]{64}$/i.test(expectedDocumentHash)) {
-          res.status(400).json({
-            success: false,
-            code: 'EXPECTED_DOCUMENT_HASH_REQUIRED',
-            message: 'expectedDocumentHash (64-char SHA-256) is required when approving or rejecting an agreement draft.',
-          });
-          return;
-        }
-      }
+    const hasStoredHash = Boolean(doc.contentHash && /^[a-f0-9]{64}$/i.test(doc.contentHash));
 
-      if (
-        expectedDocumentVersion !== undefined &&
-        Number(expectedDocumentVersion) !== Number(doc.currentVersion)
-      ) {
-        res.status(409).json({
-          success: false,
-          code: 'STALE_DOCUMENT_VERSION',
-          message: `Agreement document version changed to v${doc.currentVersion}. Please refresh and review the latest version.`,
-        });
-        return;
-      }
-
-      if (
-        expectedDocumentHash &&
-        doc.contentHash &&
-        expectedDocumentHash.toLowerCase() !== doc.contentHash.toLowerCase()
-      ) {
-        res.status(409).json({
-          success: false,
-          code: 'DOCUMENT_HASH_MISMATCH',
-          message: 'Agreement document hash no longer matches. Please refresh and review the updated draft.',
-        });
-        return;
-      }
-
-      if (status === 'APPROVED') {
-        if (adminReviewedConfirmed !== true) {
-          res.status(400).json({
-            success: false,
-            code: 'ADMIN_CONFIRMATION_REQUIRED',
-            message: 'Explicit administrative review confirmation (adminReviewedConfirmed: true) is required.',
-          });
-          return;
-        }
-
-        if (doc.status === 'APPROVED') {
-          res.status(409).json({
-            success: false,
-            code: 'ALREADY_APPROVED',
-            message: 'This agreement draft version is already approved.',
-          });
-          return;
-        }
-
-        const adminHasAccessed =
-          Array.isArray(doc.accessHistory) &&
-          doc.accessHistory.some(
-            (entry: any) =>
-              entry.user?.toString() === user._id.toString() &&
-              Number(entry.documentVersion) === Number(doc.currentVersion)
-          );
-        if (!adminHasAccessed) {
-          res.status(422).json({
-            success: false,
-            code: 'ADMIN_REVIEW_REQUIRED',
-            message: 'Administrator must preview or download the current agreement draft version before approving it.',
-          });
-          return;
-        }
-
-        const storageCheck = await verifyDocumentStorageReadableAndHash(doc);
-        if (!storageCheck.ok) {
-          res.status(storageCheck.statusCode).json({
-            success: false,
-            code: storageCheck.code,
-            message: storageCheck.message,
-          });
-          return;
-        }
-      }
-
-      if (status === 'REJECTED' && (typeof reviewerNotes !== 'string' || reviewerNotes.trim().length < 5)) {
+    if (status === 'APPROVED' || status === 'REJECTED') {
+      if (expectedDocumentVersion === undefined || !Number.isInteger(Number(expectedDocumentVersion))) {
         res.status(400).json({
           success: false,
-          code: 'REJECTION_REASON_REQUIRED',
-          message: 'A clear rejection reason (at least 5 characters) is required when rejecting an agreement draft.',
+          code: 'EXPECTED_DOCUMENT_VERSION_REQUIRED',
+          message: 'expectedDocumentVersion is required when approving or rejecting a document.',
+        });
+        return;
+      }
+      if (
+        (isAgreementDoc || hasStoredHash) &&
+        (typeof expectedDocumentHash !== 'string' || !/^[a-f0-9]{64}$/i.test(expectedDocumentHash))
+      ) {
+        res.status(400).json({
+          success: false,
+          code: 'EXPECTED_DOCUMENT_HASH_REQUIRED',
+          message: 'expectedDocumentHash (64-char SHA-256) is required when approving or rejecting a document.',
+        });
+        return;
+      }
+    }
+
+    if (
+      expectedDocumentVersion !== undefined &&
+      Number(expectedDocumentVersion) !== Number(doc.currentVersion)
+    ) {
+      res.status(409).json({
+        success: false,
+        code: 'STALE_DOCUMENT_VERSION',
+        message: `Document version changed to v${doc.currentVersion}. Please refresh and review the latest version.`,
+      });
+      return;
+    }
+
+    if (
+      expectedDocumentHash &&
+      doc.contentHash &&
+      expectedDocumentHash.toLowerCase() !== doc.contentHash.toLowerCase()
+    ) {
+      res.status(409).json({
+        success: false,
+        code: 'DOCUMENT_HASH_MISMATCH',
+        message: 'Document hash no longer matches. Please refresh and review the updated document.',
+      });
+      return;
+    }
+
+    let resolvedContentHash = doc.contentHash || '';
+
+    if (status === 'APPROVED') {
+      if (adminReviewedConfirmed !== true) {
+        res.status(400).json({
+          success: false,
+          code: 'ADMIN_CONFIRMATION_REQUIRED',
+          message: 'Explicit review confirmation (adminReviewedConfirmed: true) is required before approving.',
         });
         return;
       }
 
+      if (
+        doc.status === 'APPROVED' &&
+        Number(doc.approvedVersion || doc.currentVersion) === Number(doc.currentVersion)
+      ) {
+        res.status(409).json({
+          success: false,
+          code: 'ALREADY_APPROVED',
+          message: 'This document version is already approved.',
+        });
+        return;
+      }
+
+      const reviewerHasAccessed =
+        Array.isArray(doc.accessHistory) &&
+        doc.accessHistory.some(
+          (entry: any) =>
+            entry.user?.toString() === user._id.toString() &&
+            Number(entry.documentVersion) === Number(doc.currentVersion)
+        );
+      if (!reviewerHasAccessed) {
+        res.status(422).json({
+          success: false,
+          code: 'ADMIN_REVIEW_REQUIRED',
+          message: 'Reviewer must preview or download the current document version before approving it.',
+        });
+        return;
+      }
+
+      const storageCheck =
+        !isAgreementDoc && !hasStoredHash
+          ? await computeDocumentStorageSha256(doc)
+          : await verifyDocumentStorageReadableAndHash(doc);
+      if (!storageCheck.ok) {
+        res.status(storageCheck.statusCode).json({
+          success: false,
+          code: storageCheck.code,
+          message: storageCheck.message,
+        });
+        return;
+      }
+      resolvedContentHash = storageCheck.hash;
+      doc.contentHash = resolvedContentHash;
+    }
+
+    const effectiveRejectionReason =
+      typeof rejectionReason === 'string' && rejectionReason.trim().length > 0
+        ? rejectionReason.trim()
+        : typeof reviewerNotes === 'string'
+        ? reviewerNotes.trim()
+        : '';
+
+    if (status === 'REJECTED' && effectiveRejectionReason.length < 5) {
+      res.status(400).json({
+        success: false,
+        code: 'REJECTION_REASON_REQUIRED',
+        message: 'A clear rejection reason (at least 5 characters) is required when rejecting a document.',
+      });
+      return;
+    }
+
+    if (isAgreementDoc) {
       if (
         status !== 'APPROVED' &&
         room.signatureRequest?.agreementDocumentId?.toString() === doc._id.toString()
@@ -1812,11 +1900,82 @@ export const updateDealDocumentStatus = async (req: Request, res: Response): Pro
       }
     }
 
-    doc.status = status;
-    if (reviewerNotes !== undefined) doc.reviewerNotes = reviewerNotes;
-    doc.reviewedBy = user._id;
-    doc.reviewedAt = new Date();
-    await doc.save();
+    const prevStatus = doc.status;
+    const now = new Date();
+    const approvalEntry = {
+      status,
+      documentVersion: doc.currentVersion,
+      contentHash: doc.contentHash || '',
+      reviewedBy: user._id,
+      reviewerRole: user.role,
+      reviewedAt: now,
+      ...(status === 'REJECTED' ? { rejectionReason: effectiveRejectionReason } : {}),
+      ...(reviewerNotes !== undefined ? { reviewerNotes: String(reviewerNotes) } : {}),
+    };
+
+    const setFields: Record<string, any> = {
+      status,
+      reviewedBy: user._id,
+      reviewedAt: now,
+    };
+    const unsetFields: Record<string, any> = {};
+
+    if (reviewerNotes !== undefined) {
+      setFields.reviewerNotes = reviewerNotes;
+    }
+    if (status === 'APPROVED') {
+      setFields.contentHash = resolvedContentHash;
+      setFields.approvedVersion = doc.currentVersion;
+      setFields.approvedContentHash = resolvedContentHash;
+      unsetFields.rejectionReason = 1;
+    } else if (status === 'REJECTED') {
+      setFields.rejectionReason = effectiveRejectionReason;
+      unsetFields.approvedVersion = 1;
+      unsetFields.approvedContentHash = 1;
+    } else {
+      unsetFields.approvedVersion = 1;
+      unsetFields.approvedContentHash = 1;
+    }
+
+    const updateQuery: Record<string, any> = {
+      $set: setFields,
+      $push: { approvalHistory: approvalEntry },
+      $inc: { __v: 1 },
+    };
+    if (Object.keys(unsetFields).length > 0) {
+      updateQuery.$unset = unsetFields;
+    }
+
+    const updatedDoc = await DealDocument.findOneAndUpdate(
+      { _id: doc._id, __v: doc.__v },
+      updateQuery,
+      { new: true }
+    );
+    if (!updatedDoc) {
+      res.status(409).json({
+        success: false,
+        code: 'DOCUMENT_VERSION_CONFLICT',
+        message: 'Document was modified concurrently. Please refresh and try again.',
+      });
+      return;
+    }
+
+    if (prevStatus === 'APPROVED' && status !== 'APPROVED') {
+      await invalidateDiligenceForChangedDocument({
+        roomId: room._id,
+        documentId: doc._id,
+        documentTitle: doc.title,
+        documentVersion: doc.currentVersion,
+        documentHash: doc.contentHash,
+        actorId: user._id,
+        actorRole: user.role,
+        actorEmail: user.email,
+        reason:
+          status === 'REJECTED'
+            ? `Supporting document "${doc.title}" was rejected: ${effectiveRejectionReason}`
+            : `Supporting document "${doc.title}" status changed from APPROVED to ${status}.`,
+      });
+    }
 
     await AuditLog.create({
       actor: user._id,
@@ -1825,10 +1984,14 @@ export const updateDealDocumentStatus = async (req: Request, res: Response): Pro
       action: 'DEAL_DOCUMENT_STATUS_UPDATED',
       entityType: 'DealDocument',
       entityId: doc._id.toString(),
-      details: { status, reviewerNotes },
+      details: {
+        status,
+        documentVersion: updatedDoc.currentVersion,
+        ...(status === 'REJECTED' ? { rejectionReason: effectiveRejectionReason } : {}),
+      },
     });
 
-    res.json({ success: true, message: 'Document status updated', data: serializeDealDocumentForViewer(doc, user) });
+    res.json({ success: true, message: 'Document status updated', data: serializeDealDocumentForViewer(updatedDoc, user) });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -1880,12 +2043,15 @@ export const deleteDealDocument = async (req: Request, res: Response): Promise<v
 
     if (
       isAgreementDoc &&
-      (room.stage === 'deal_finalized' || room.signatureRequest?.status === 'completed')
+      (room.stage === 'deal_finalized' ||
+        room.signatureRequest?.status === 'completed' ||
+        room.stage === 'commercially_confirmed' ||
+        room.signatureRequest?.status === 'commercially_confirmed')
     ) {
       res.status(409).json({
         success: false,
         code: 'AGREEMENT_FINALIZED',
-        message: 'Cannot alter status of a finalized agreement document.',
+        message: 'Cannot delete a commercially confirmed or finalized agreement document.',
       });
       return;
     }
@@ -1926,11 +2092,28 @@ export const deleteDealDocument = async (req: Request, res: Response): Promise<v
       }
     }
 
+    const deletedDocTitle = doc.title;
+    const deletedDocVersion = doc.currentVersion;
+    const deletedDocHash = doc.contentHash;
+
     await DealDocument.deleteOne({ _id: doc._id });
 
     // Also remove from room.sharedDocuments
     room.sharedDocuments = room.sharedDocuments.filter((sd) => sd.docId !== docId);
     await room.save();
+
+    await invalidateDiligenceForChangedDocument({
+      roomId: room._id,
+      documentId: doc._id,
+      documentTitle: deletedDocTitle,
+      documentVersion: deletedDocVersion,
+      documentHash: deletedDocHash,
+      actorId: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      reason: `Supporting document "${deletedDocTitle}" was deleted from the Deal Room.`,
+      detachDeletedDocument: true,
+    });
 
     await AuditLog.create({
       actor: user._id,
@@ -2114,20 +2297,36 @@ export const updateDealRoomDueDiligenceItem = async (req: Request, res: Response
       }
     }
 
-    const nextEvidenceCount =
+    const nextEvidenceIds =
       evidenceDocumentIds !== undefined
-        ? evidenceDocumentIds.length
+        ? evidenceDocumentIds
         : Array.isArray(item.evidenceDocuments)
-        ? item.evidenceDocuments.length
-        : 0;
+        ? item.evidenceDocuments
+        : [];
     const nextDocRef = documentRef !== undefined ? String(documentRef).trim() : String(item.documentRef || '').trim();
+    const isApproving = status === 'APPROVED' || status === 'verified';
+    const effectiveStatus = status || item.status;
+    const isApprovingOrApproved = effectiveStatus === 'APPROVED' || effectiveStatus === 'verified';
 
-    if ((status === 'APPROVED' || status === 'verified') && nextEvidenceCount === 0 && !nextDocRef) {
-      res.status(400).json({
-        success: false,
-        message: `Supporting evidence document is required before approving "${item.title}". Upload and attach at least one Deal Room evidence document first.`,
+    if (isApprovingOrApproved || evidenceDocumentIds !== undefined) {
+      const evidenceValidation = await validateSupportingEvidenceForItem({
+        roomId: room._id,
+        item,
+        evidenceDocumentIds: nextEvidenceIds,
+        requireApproved: isApprovingOrApproved,
+        verifyStorage: isApprovingOrApproved,
       });
-      return;
+      if (!evidenceValidation.valid) {
+        res.status(422).json({
+          success: false,
+          code: evidenceValidation.code || 'INVALID_SUPPORTING_EVIDENCE',
+          message:
+            evidenceValidation.message ||
+            `Approved Deal Room evidence is required before approving "${item.title}".`,
+          invalidDocuments: evidenceValidation.failures,
+        });
+        return;
+      }
     }
 
     if (status) item.status = status;
@@ -2146,11 +2345,13 @@ export const updateDealRoomDueDiligenceItem = async (req: Request, res: Response
       item.evidenceDocuments = evidenceDocumentIds as any;
     }
 
-    if (status === 'APPROVED' || status === 'verified') {
+    if (isApproving) {
       item.verifiedAt = new Date();
       item.verifiedBy = user._id;
       item.reviewedAt = new Date();
       item.reviewedBy = user._id;
+      item.evidenceInvalidationReason = undefined;
+      item.evidenceInvalidatedAt = undefined;
     }
 
     // Recalculate completion percentage
@@ -2469,6 +2670,26 @@ export const signDealRoomDocument = async (req: Request, res: Response): Promise
     let currentVersion = 1;
 
     for (let attempt = 0; attempt < maxRetries; attempt++) {
+      if (attempt > 0) {
+        const retryDdCheck = await validateMandatoryDueDiligence({
+          dealRoomId: initialRoom._id,
+          dealId: linkedDealId,
+        });
+        if (!retryDdCheck.passed) {
+          res.status(422).json({
+            success: false,
+            code: 'DILIGENCE_INCOMPLETE',
+            message: retryDdCheck.message,
+            data: {
+              completionPercentage: retryDdCheck.completionPercentage,
+              overallStatus: retryDdCheck.overallStatus,
+              outstanding: retryDdCheck.outstanding,
+            },
+          });
+          return;
+        }
+      }
+
       const room = await DealRoom.findById(id);
       if (!room) {
         res.status(404).json({ success: false, code: 'DEAL_ROOM_NOT_FOUND', message: 'Deal room not found' });

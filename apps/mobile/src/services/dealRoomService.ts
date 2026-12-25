@@ -202,13 +202,15 @@ export class DealRoomService {
     reviewerNotes?: string,
     expectedDocumentVersion?: number,
     expectedDocumentHash?: string,
-    adminReviewedConfirmed?: boolean
+    adminReviewedConfirmed?: boolean,
+    rejectionReason?: string
   ): Promise<DealDocument> {
     const response = await apiClient.patch<DealDocument>(
       `/deal-rooms/${id}/documents/${docId}/status`,
       {
         status,
         reviewerNotes,
+        ...(rejectionReason ? { rejectionReason } : {}),
         ...(expectedDocumentVersion !== undefined ? { expectedDocumentVersion } : {}),
         ...(expectedDocumentHash ? { expectedDocumentHash } : {}),
         ...(adminReviewedConfirmed !== undefined ? { adminReviewedConfirmed } : {}),

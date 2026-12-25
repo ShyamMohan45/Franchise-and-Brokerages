@@ -178,3 +178,38 @@ export function formatIstTimestamp(iso?: string | null): string {
     return String(iso);
   }
 }
+
+export function getAgreementConfirmationHelperText(params: {
+  sigStatus?: string | null;
+  documentStatus?: string | null;
+  hasConfirmed?: boolean;
+  signSuccess?: boolean;
+  missingPrerequisites?: string[];
+  hasReviewed?: boolean;
+  consentChecked?: boolean;
+}): string {
+  const sigStatus = String(params.sigStatus || '').toLowerCase();
+  const docStatus = String(params.documentStatus || '').toUpperCase();
+  if (sigStatus === 'commercially_confirmed') {
+    return 'Awaiting Final Execution — all business parties have confirmed';
+  }
+  if (sigStatus === 'completed') {
+    return 'Agreement finalized';
+  }
+  if (params.hasConfirmed || params.signSuccess) {
+    return 'Your commercial confirmation has been logged for this version';
+  }
+  if (docStatus !== 'APPROVED') {
+    return 'Awaiting Admin approval of the bound agreement draft before confirmation';
+  }
+  if ((params.missingPrerequisites?.length || 0) > 0) {
+    return 'Complete all pending due diligence and prerequisites above to enable confirmation';
+  }
+  if (!params.hasReviewed) {
+    return 'Preview or download the approved agreement PDF to enable confirmation';
+  }
+  if (!params.consentChecked) {
+    return 'Check the acknowledgment box above to record your commercial confirmation';
+  }
+  return 'Ready to record your commercial confirmation';
+}

@@ -21,6 +21,7 @@ export const createDealDocumentSchema = z.object({
 export const updateDealDocumentStatusSchema = z.object({
   status: z.enum(['PENDING', 'SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'SUPERSEDED']),
   reviewerNotes: z.string().optional(),
+  rejectionReason: z.string().optional(),
   expectedDocumentVersion: z.number().int().positive().optional(),
   expectedDocumentHash: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
   adminReviewedConfirmed: z.boolean().optional(),

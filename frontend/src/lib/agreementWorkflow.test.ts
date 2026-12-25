@@ -9,6 +9,7 @@ import {
   canUploadAgreementDraftCategory,
   formatAgreementRoleLabel,
   formatIstTimestamp,
+  getAgreementConfirmationHelperText,
   getAgreementStatusPresentation,
   shouldShowSignatoryControls,
   AgreementSignatureSummary,
@@ -162,6 +163,76 @@ runTest('5. Source-Contract: Web Deal Room & AgreementReviewPanel wire approval,
   assert.ok(mobileCard.includes('AWAITING ADMIN REVIEW'), 'Mobile card missing AWAITING ADMIN REVIEW label');
   assert.ok(mobileCard.includes('Approve Agreement') && mobileCard.includes('Reject Agreement'), 'Mobile missing Admin approval controls');
   assert.ok(mobileUpload.includes("cat.value !== 'AGREEMENT_DRAFT' || userRole !== 'investor'"), 'Mobile upload must hide AGREEMENT_DRAFT for investor');
+});
+
+runTest('6. Agreement helper text precedence reflects document approval and diligence before consent', () => {
+  assert.equal(
+    getAgreementConfirmationHelperText({
+      sigStatus: 'out_for_signature',
+      documentStatus: 'SUBMITTED',
+      missingPrerequisites: ['Complete due diligence'],
+      hasReviewed: false,
+      consentChecked: false,
+    }),
+    'Awaiting Admin approval of the bound agreement draft before confirmation'
+  );
+  assert.equal(
+    getAgreementConfirmationHelperText({
+      sigStatus: 'out_for_signature',
+      documentStatus: 'APPROVED',
+      missingPrerequisites: ['Complete 2 mandatory items'],
+      hasReviewed: true,
+      consentChecked: true,
+    }),
+    'Complete all pending due diligence and prerequisites above to enable confirmation'
+  );
+  assert.equal(
+    getAgreementConfirmationHelperText({
+      sigStatus: 'out_for_signature',
+      documentStatus: 'APPROVED',
+      missingPrerequisites: [],
+      hasReviewed: false,
+      consentChecked: false,
+    }),
+    'Preview or download the approved agreement PDF to enable confirmation'
+  );
+  assert.equal(
+    getAgreementConfirmationHelperText({
+      sigStatus: 'out_for_signature',
+      documentStatus: 'APPROVED',
+      missingPrerequisites: [],
+      hasReviewed: true,
+      consentChecked: false,
+    }),
+    'Check the acknowledgment box above to record your commercial confirmation'
+  );
+  assert.equal(
+    getAgreementConfirmationHelperText({
+      sigStatus: 'out_for_signature',
+      documentStatus: 'APPROVED',
+      missingPrerequisites: [],
+      hasReviewed: true,
+      consentChecked: true,
+    }),
+    'Ready to record your commercial confirmation'
+  );
+});
+
+runTest('7. Source-Contract: Phase C.4B.6B.4 Web & Mobile non-agreement document review and diligence evidence UI parity', () => {
+  const webPage = fs.readFileSync(path.resolve(__dirname, '../app/deal-room/[id]/page.tsx'), 'utf8');
+  const docReviewControls = fs.readFileSync(path.resolve(__dirname, '../components/deal-room/DocumentReviewControls.tsx'), 'utf8');
+  const mobileDocs = fs.readFileSync(path.resolve(__dirname, '../../../apps/mobile/app/(deal-room)/[id]/documents.tsx'), 'utf8');
+  const mobileReviewModal = fs.readFileSync(path.resolve(__dirname, '../../../apps/mobile/src/components/deal-room/DocumentReviewModal.tsx'), 'utf8');
+
+  assert.ok(webPage.includes('DocumentReviewControls'), 'Web Deal Room must render DocumentReviewControls');
+  assert.ok(webPage.includes('evidenceInvalidationReason'), 'Web Deal Room must display evidenceInvalidationReason');
+  assert.ok(webPage.includes('diligenceSaveError'), 'Web Deal Room must display inline diligenceSaveError');
+  assert.ok(docReviewControls.includes('expectedDocumentVersion') && docReviewControls.includes('expectedDocumentHash'));
+  assert.ok(docReviewControls.includes('adminReviewedConfirmed') && docReviewControls.includes('rejectionReason'));
+
+  assert.ok(mobileDocs.includes('DocumentReviewModal'), 'Mobile documents screen must use DocumentReviewModal');
+  assert.ok(mobileReviewModal.includes('expectedDocumentVersion') && mobileReviewModal.includes('rejectionReason'));
+  assert.ok(mobileReviewModal.includes('Uploaded by you'), 'Mobile DocumentReviewModal must guard against broker self-approval');
 });
 
 console.log(`All ${passed} agreement workflow tests passed.`);

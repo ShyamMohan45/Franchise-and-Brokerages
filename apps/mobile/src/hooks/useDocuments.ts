@@ -92,19 +92,31 @@ export function useDocuments(dealRoomId: string) {
   const updateStatus = async (
     docId: string,
     status: DealDocumentStatus,
-    reviewerNotes?: string
+    reviewerNotes?: string,
+    options?: {
+      expectedDocumentVersion?: number;
+      expectedDocumentHash?: string;
+      adminReviewedConfirmed?: boolean;
+      rejectionReason?: string;
+    }
   ) => {
     try {
       const updated = await DealRoomService.updateDocumentStatus(
         dealRoomId,
         docId,
         status,
-        reviewerNotes
+        reviewerNotes,
+        options?.expectedDocumentVersion,
+        options?.expectedDocumentHash,
+        options?.adminReviewedConfirmed,
+        options?.rejectionReason
       );
       setDocuments((prev) => prev.map((d) => (d._id === docId ? updated : d)));
       return updated;
     } catch (err: any) {
-      throw new Error(err?.message || 'Failed to update document status');
+      const wrapped: any = new Error(err?.message || 'Failed to update document status');
+      wrapped.status = err?.status || err?.response?.status;
+      throw wrapped;
     }
   };
 

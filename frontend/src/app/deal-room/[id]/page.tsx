@@ -11,6 +11,7 @@ import {
   sanitizeMeetingHttpsUrl,
 } from '@/lib/meetingLifecycle';
 import AgreementReviewPanel from '@/components/deal-room/AgreementReviewPanel';
+import DocumentReviewControls from '@/components/deal-room/DocumentReviewControls';
 import {
   AGREEMENT_MAX_PDF_MB,
   AGREEMENT_MISSING_DOCUMENT_COPY,
@@ -19,6 +20,7 @@ import {
   canUploadAgreementDraftCategory,
   formatAgreementRoleLabel,
   formatIstTimestamp,
+  getAgreementConfirmationHelperText,
   getAgreementStatusPresentation,
   shouldShowSignatoryControls,
 } from '@/lib/agreementWorkflow';
@@ -60,10 +62,13 @@ interface DealDoc {
   isInternalOnly: boolean;
   currentVersion: number;
   contentHash?: string;
+  approvedVersion?: number;
+  approvedContentHash?: string;
+  rejectionReason?: string;
   uploadedAt: string;
   reviewedAt?: string;
   reviewerNotes?: string;
-  uploadedBy?: { fullName: string; role: string };
+  uploadedBy?: { _id?: string; fullName: string; role: string };
   reviewedBy?: { fullName: string; role: string };
 }
 
@@ -73,9 +78,12 @@ interface DiligenceItem {
   title: string;
   description: string;
   status: string;
+  isMandatory?: boolean;
   notes: string;
   reviewerNotes?: string;
   clarificationRequest?: string;
+  evidenceInvalidationReason?: string;
+  evidenceInvalidatedAt?: string;
   evidenceDocuments?: any[];
 }
 
@@ -248,6 +256,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const [newReviewerNotes, setNewReviewerNotes] = useState('');
   const [selectedEvidenceIds, setSelectedEvidenceIds] = useState<string[]>([]);
   const [updatingItem, setUpdatingItem] = useState(false);
+  const [diligenceSaveError, setDiligenceSaveError] = useState('');
 
   const fetchRoomData = async () => {
     try {
@@ -481,6 +490,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const handleUpdateDiligenceItem = async () => {
     if (!editingItem) return;
     setUpdatingItem(true);
+    setDiligenceSaveError('');
 
     try {
       const data = await api.patch(
@@ -493,12 +503,13 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
       );
       if (data.success) {
         setEditingItem(null);
+        setDiligenceSaveError('');
         fetchRoomData();
       } else {
-        alert(data.message || 'Failed to update item');
+        setDiligenceSaveError(data.message || 'Failed to update diligence item');
       }
     } catch (e: any) {
-      alert(e?.message || 'Failed to update item');
+      setDiligenceSaveError(e?.message || 'Failed to update diligence item');
     } finally {
       setUpdatingItem(false);
     }
@@ -868,9 +879,18 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                   >
                     <div className="flex items-start justify-between gap-4">
                       <div className="space-y-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-[10px] uppercase font-bold text-[#64748B] bg-slate-100 px-2 py-0.5 rounded">
                             {item.category}
+                          </span>
+                          <span
+                            className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded ${
+                              item.isMandatory !== false
+                                ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                : 'bg-slate-50 text-slate-600 border border-slate-200'
+                            }`}
+                          >
+                            {item.isMandatory !== false ? 'Mandatory' : 'Optional'}
                           </span>
                           <strong className="text-[#14243A] text-sm">{item.title}</strong>
                         </div>
@@ -890,6 +910,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                               setEditingItem(item);
                               setNewStatus(item.status);
                               setNewReviewerNotes(item.reviewerNotes || item.notes || '');
+                              setDiligenceSaveError('');
                               setSelectedEvidenceIds(
                                 Array.isArray(item.evidenceDocuments)
                                   ? item.evidenceDocuments.map((d: any) => d?._id || d).filter(Boolean)
@@ -903,6 +924,39 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                         )}
                       </div>
                     </div>
+
+                    {/* Attached Evidence Metadata */}
+                    {Array.isArray(item.evidenceDocuments) && item.evidenceDocuments.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <span className="text-[11px] font-semibold text-[#64748B]">Evidence:</span>
+                        {item.evidenceDocuments.map((ev: any, evIdx: number) => {
+                          const evTitle = ev?.title || ev?.fileName || String(ev);
+                          const evStatus = String(ev?.status || 'UNKNOWN').toUpperCase();
+                          const evVersion = ev?.currentVersion ? `v${ev.currentVersion}` : '';
+                          return (
+                            <span
+                              key={ev?._id || evIdx}
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[10px] font-medium ${
+                                evStatus === 'APPROVED'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              <span>{evTitle}</span>
+                              {evVersion && <span>({evVersion})</span>}
+                              <span className="font-bold">• {evStatus}</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {item.evidenceInvalidationReason && (
+                      <div className="bg-amber-50 p-2.5 rounded-lg border border-amber-200 text-[11px] text-amber-800 flex items-start gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                        <span><strong>Evidence Re-Review Required:</strong> {item.evidenceInvalidationReason}</span>
+                      </div>
+                    )}
 
                     {/* Notes & Evidence */}
                     {(item.reviewerNotes || item.notes) && (
@@ -1077,6 +1131,30 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                           </button>
                         </div>
                       </div>
+
+                      {doc.status === 'REJECTED' && (doc.rejectionReason || doc.reviewerNotes) && (
+                        <div className="bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 rounded-lg text-[11px]">
+                          <strong>Rejection Reason:</strong> {doc.rejectionReason || doc.reviewerNotes}
+                        </div>
+                      )}
+
+                      {doc.category !== 'AGREEMENT_DRAFT' && (
+                        <DocumentReviewControls
+                          roomId={roomId}
+                          doc={doc}
+                          currentUserId={user?._id}
+                          currentUserRole={user?.role}
+                          linkedPillars={diligenceItems
+                            .filter((item) =>
+                              Array.isArray(item.evidenceDocuments) &&
+                              item.evidenceDocuments.some((ev: any) => String(ev?._id || ev) === doc._id)
+                            )
+                            .map((item) => item.title)}
+                          onReviewDocument={(docId, mode) => handleReviewDocumentById(docId, mode, doc.title)}
+                          onActionComplete={fetchRoomData}
+                          reviewingDoc={reviewingAgreement}
+                        />
+                      )}
 
                       {doc.category === 'AGREEMENT_DRAFT' && canAdminReviewAgreement(user?.role) && (
                         <AgreementReviewPanel
@@ -1453,15 +1531,15 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                     <span className="text-xs text-[#64748B]">
-                      {sigStatus === 'commercially_confirmed'
-                        ? 'Awaiting Final Execution — all business parties have confirmed'
-                        : sigStatus === 'completed'
-                        ? 'Agreement finalized'
-                        : hasConfirmed || signSuccess
-                        ? 'Your commercial confirmation has been logged for this version'
-                        : !hasReviewed
-                        ? 'Preview or download the approved agreement PDF to enable confirmation'
-                        : 'Check the acknowledgment box above to record your commercial confirmation'}
+                      {getAgreementConfirmationHelperText({
+                        sigStatus,
+                        documentStatus: sigReq?.documentStatus,
+                        hasConfirmed,
+                        signSuccess,
+                        missingPrerequisites: missingPrereqs,
+                        hasReviewed,
+                        consentChecked: signConsentChecked,
+                      })}
                     </span>
                     <button
                       onClick={handleSignDocument}
@@ -1657,30 +1735,46 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                 </div>
 
                 <div>
-                  <label className="block text-[#64748B] font-semibold mb-1">Supporting Evidence Documents</label>
-                  {documents.length === 0 ? (
-                    <p className="text-[11px] text-[#64748B] italic">Upload evidence in the Documents tab before marking APPROVED.</p>
+                  <label className="block text-[#64748B] font-semibold mb-1">
+                    Supporting Evidence Documents (Approved non-internal Vault docs required for APPROVED)
+                  </label>
+                  {documents.filter((d) => !d.isInternalOnly).length === 0 ? (
+                    <p className="text-[11px] text-[#64748B] italic">Upload non-internal evidence in the Documents tab before marking APPROVED.</p>
                   ) : (
-                    <div className="max-h-28 overflow-y-auto space-y-1 border border-[#E7ECF2] rounded-xl p-2">
-                      {documents.map((d) => {
-                        const checked = selectedEvidenceIds.includes(d._id);
-                        return (
-                          <label key={d._id} className="flex items-center gap-2 text-[11px] text-[#14243A] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setSelectedEvidenceIds((prev) => [...prev, d._id]);
-                                } else {
-                                  setSelectedEvidenceIds((prev) => prev.filter((x) => x !== d._id));
-                                }
-                              }}
-                            />
-                            <span className="truncate">{d.title} ({d.fileName})</span>
-                          </label>
-                        );
-                      })}
+                    <div className="max-h-36 overflow-y-auto space-y-1.5 border border-[#E7ECF2] rounded-xl p-2.5">
+                      {documents
+                        .filter((d) => !d.isInternalOnly)
+                        .map((d) => {
+                          const checked = selectedEvidenceIds.includes(d._id);
+                          const isDocApproved = String(d.status || '').toUpperCase() === 'APPROVED';
+                          return (
+                            <label key={d._id} className="flex items-center justify-between gap-2 text-[11px] text-[#14243A] cursor-pointer">
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setSelectedEvidenceIds((prev) => [...prev, d._id]);
+                                    } else {
+                                      setSelectedEvidenceIds((prev) => prev.filter((x) => x !== d._id));
+                                    }
+                                  }}
+                                />
+                                <span className="truncate">{d.title} (v{d.currentVersion} • {d.category.replace(/_/g, ' ')})</span>
+                              </span>
+                              <span
+                                className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                  isDocApproved
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : 'bg-amber-50 text-amber-700'
+                                }`}
+                              >
+                                {d.status}
+                              </span>
+                            </label>
+                          );
+                        })}
                     </div>
                   )}
                 </div>
@@ -1695,6 +1789,12 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                     className="w-full px-3 py-2 rounded-xl border border-[#E7ECF2] text-[#14243A]"
                   />
                 </div>
+
+                {diligenceSaveError && (
+                  <div className="bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 rounded-lg text-[11px]">
+                    {diligenceSaveError}
+                  </div>
+                )}
               </div>
 
               <div className="pt-4 flex justify-end gap-2 border-t border-[#E7ECF2]">

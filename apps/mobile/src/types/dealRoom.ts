@@ -73,6 +73,10 @@ export interface DealDocument {
   isInternalOnly: boolean;
   allowedRoles: Array<'investor' | 'business_owner' | 'brand_owner' | 'broker' | 'admin' | 'super_admin'>;
   currentVersion: number;
+  contentHash?: string;
+  approvedVersion?: number;
+  approvedContentHash?: string;
+  rejectionReason?: string;
   versions: DocumentVersionInfo[];
   reviewerNotes?: string;
   reviewedBy?: {
@@ -108,8 +112,11 @@ export interface DueDiligenceCategoryItem {
   title: string;
   description: string;
   status: DueDiligenceItemStatus;
+  isMandatory?: boolean;
   notes: string;
   reviewerNotes?: string;
+  evidenceInvalidationReason?: string;
+  evidenceInvalidatedAt?: string;
   reviewedBy?: string;
   reviewedAt?: string;
   verifiedAt?: string;

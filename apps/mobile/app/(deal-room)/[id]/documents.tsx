@@ -22,6 +22,7 @@ import {
   DocumentCard,
   UploadDocumentModal,
 } from '../../../src/components';
+import { DocumentReviewModal } from '../../../src/components/deal-room/DocumentReviewModal';
 import { useDocuments } from '../../../src/hooks/useDocuments';
 import { useAuth } from '../../../src/hooks/useAuth';
 import { DealDocument } from '../../../src/types/dealRoom';
@@ -43,6 +44,7 @@ export default function DealRoomDocumentsScreen() {
   const { user } = useAuth();
 
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+  const [reviewingDoc, setReviewingDoc] = useState<DealDocument | null>(null);
 
   const {
     documents,
@@ -104,47 +106,7 @@ export default function DealRoomDocumentsScreen() {
       );
       return;
     }
-
-    Alert.alert('Review Document', `Set review status for "${doc.title}" (v${doc.currentVersion}):`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Approve',
-        onPress: async () => {
-          try {
-            await updateStatus(doc._id, 'APPROVED');
-            Alert.alert('Status Updated', 'Document marked as APPROVED');
-          } catch (err: any) {
-            Alert.alert('Error', err?.message || 'Unable to approve document');
-          }
-        },
-      },
-      {
-        text: 'Reject',
-        style: 'destructive',
-        onPress: async () => {
-          const reason =
-            doc.category === 'AGREEMENT_DRAFT'
-              ? 'Agreement draft requires revisions before participant confirmation.'
-              : undefined;
-          try {
-            await updateStatus(doc._id, 'REJECTED', reason);
-            Alert.alert('Status Updated', 'Document marked as REJECTED');
-          } catch (err: any) {
-            Alert.alert('Error', err?.message || 'Unable to reject document');
-          }
-        },
-      },
-      {
-        text: 'Under Review',
-        onPress: async () => {
-          try {
-            await updateStatus(doc._id, 'UNDER_REVIEW');
-          } catch (err: any) {
-            Alert.alert('Error', err?.message || 'Unable to mark under review');
-          }
-        },
-      },
-    ]);
+    setReviewingDoc(doc);
   };
 
   return (
@@ -282,6 +244,18 @@ export default function DealRoomDocumentsScreen() {
           onUpload={uploadDocument}
           isInternalPrivileged={isBrokerOrAdmin}
           userRole={user?.role}
+        />
+
+        <DocumentReviewModal
+          visible={Boolean(reviewingDoc)}
+          doc={reviewingDoc}
+          currentUserId={user?._id}
+          currentUserRole={user?.role}
+          downloading={Boolean(reviewingDoc && downloadingDocId === reviewingDoc._id)}
+          onClose={() => setReviewingDoc(null)}
+          onDownload={downloadDocument}
+          onUpdateStatus={updateStatus}
+          onRefresh={refresh}
         />
       </SafeAreaView>
     </RoleGuard>

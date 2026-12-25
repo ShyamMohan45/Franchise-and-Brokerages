@@ -636,7 +636,7 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
         await downloadDealDocument(req as any, res as any);
 
         expect(res.statusCode).toBe(403);
-        expect(res.body.message).toContain('Presigned URLs are prohibited for internal confidential documents');
+        expect(res.body.message).toContain('Presigned URLs are prohibited for internal documents');
       } finally {
         (env as any).ALLOW_PRESIGNED_URLS = originalAllow;
       }

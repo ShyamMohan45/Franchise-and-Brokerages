@@ -235,6 +235,41 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
       },
     });
 
+    const ddStorageKey = `c4b6b2-dd-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.pdf`;
+    const ddFilePath = path.join(PRIVATE_STORAGE_DIR, ddStorageKey);
+    fs.mkdirSync(PRIVATE_STORAGE_DIR, { recursive: true });
+    fs.writeFileSync(ddFilePath, validPdf);
+    const ddHash = sha256(validPdf);
+
+    const ddEvidenceDoc = await DealDocument.create({
+      dealRoom: room._id,
+      deal: deal._id,
+      title: 'FDD Supporting Evidence',
+      fileName: 'dd-verified.pdf',
+      storageKey: ddStorageKey,
+      filePath: ddFilePath,
+      category: 'FRANCHISE_DISCLOSURE',
+      uploadedBy: ownerId,
+      fileSize: validPdf.length,
+      mimeType: 'application/pdf',
+      contentHash: ddHash,
+      status: 'APPROVED',
+      approvedVersion: 1,
+      approvedContentHash: ddHash,
+      currentVersion: 1,
+      versions: [
+        {
+          versionNumber: 1,
+          fileName: 'dd-verified.pdf',
+          storageKey: ddStorageKey,
+          fileSize: validPdf.length,
+          mimeType: 'application/pdf',
+          contentHash: ddHash,
+          uploadedBy: ownerId,
+        },
+      ],
+    });
+
     await DueDiligenceChecklist.create({
       deal: deal._id,
       dealRoom: room._id,
@@ -250,6 +285,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
           description: 'Verified',
           status: 'APPROVED',
           documentRef: 'dd-verified.pdf',
+          evidenceDocuments: [ddEvidenceDoc._id],
           isMandatory: true,
         },
       ],

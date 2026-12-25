@@ -8,6 +8,7 @@ import { Notification } from '../models/Notification';
 import { User } from '../models/User';
 import { CommissionAgreement } from '../models/CommissionAgreement';
 import { recalculateAgreementLedger } from '../services/commissionService';
+import { validateSupportingEvidenceForItem } from '../services/diligenceEvidenceService';
 import { isVerifiedAgreementConfirmation } from './privacyAndAuth';
 
 export interface DiligenceOutstandingItem {
@@ -72,6 +73,7 @@ export async function validateMandatoryDueDiligence(params: {
   const clarificationItems: DiligenceOutstandingItem[] = [];
   const pendingItems: DiligenceOutstandingItem[] = [];
   const missingEvidenceItems: DiligenceOutstandingItem[] = [];
+  const storageCache = new Map<string, any>();
 
   for (const item of checklist.items) {
     const isMandatory = (item as any).isMandatory !== false;
@@ -109,15 +111,34 @@ export async function validateMandatoryDueDiligence(params: {
       continue;
     }
 
-    const hasLinkedDoc = Array.isArray(item.evidenceDocuments) && item.evidenceDocuments.length > 0;
-    const hasDocRef = typeof item.documentRef === 'string' && item.documentRef.trim().length > 0;
-    if (!hasLinkedDoc && !hasDocRef) {
-      missingEvidenceItems.push({
-        itemId: item.itemId,
-        title: item.title,
-        status: item.status,
-        reason: 'Approved mandatory item is missing supporting evidence document',
+    if (params.dealRoomId) {
+      const evCheck = await validateSupportingEvidenceForItem({
+        roomId: params.dealRoomId,
+        item,
+        evidenceDocumentIds: item.evidenceDocuments,
+        requireApproved: true,
+        verifyStorage: true,
+        storageCache,
       });
+      if (!evCheck.valid) {
+        missingEvidenceItems.push({
+          itemId: item.itemId,
+          title: item.title,
+          status: item.status,
+          reason: evCheck.message,
+        });
+      }
+    } else {
+      const hasLinkedDoc = Array.isArray(item.evidenceDocuments) && item.evidenceDocuments.length > 0;
+      const hasDocRef = typeof item.documentRef === 'string' && item.documentRef.trim().length > 0;
+      if (!hasLinkedDoc && !hasDocRef) {
+        missingEvidenceItems.push({
+          itemId: item.itemId,
+          title: item.title,
+          status: item.status,
+          reason: 'Approved mandatory item is missing supporting evidence document',
+        });
+      }
     }
   }
 

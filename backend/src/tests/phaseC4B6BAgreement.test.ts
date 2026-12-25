@@ -255,6 +255,73 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
     });
     roomId = room._id.toString();
 
+    const fddStorageKey = `evidence-fdd-${Date.now()}.pdf`;
+    const fddFilePath = path.join(PRIVATE_STORAGE_DIR, fddStorageKey);
+    fs.mkdirSync(PRIVATE_STORAGE_DIR, { recursive: true });
+    fs.writeFileSync(fddFilePath, SAMPLE_PDF);
+    const fddHash = crypto.createHash('sha256').update(SAMPLE_PDF).digest('hex');
+
+    const fddDoc = await DealDocument.create({
+      dealRoom: room._id,
+      deal: deal._id,
+      title: 'FDD Disclosure Evidence',
+      fileName: 'evidence-fdd.pdf',
+      storageKey: fddStorageKey,
+      filePath: fddFilePath,
+      category: 'FRANCHISE_DISCLOSURE',
+      uploadedBy: owner._id,
+      fileSize: SAMPLE_PDF.length,
+      mimeType: 'application/pdf',
+      contentHash: fddHash,
+      status: 'APPROVED',
+      approvedVersion: 1,
+      approvedContentHash: fddHash,
+      currentVersion: 1,
+      versions: [
+        {
+          versionNumber: 1,
+          fileName: 'evidence-fdd.pdf',
+          storageKey: fddStorageKey,
+          fileSize: SAMPLE_PDF.length,
+          mimeType: 'application/pdf',
+          contentHash: fddHash,
+          uploadedBy: owner._id,
+        },
+      ],
+    });
+
+    const pnlStorageKey = `evidence-pnl-${Date.now()}.pdf`;
+    const pnlFilePath = path.join(PRIVATE_STORAGE_DIR, pnlStorageKey);
+    fs.writeFileSync(pnlFilePath, SAMPLE_PDF);
+    const pnlDoc = await DealDocument.create({
+      dealRoom: room._id,
+      deal: deal._id,
+      title: 'Unit Economics Evidence',
+      fileName: 'evidence-pnl.pdf',
+      storageKey: pnlStorageKey,
+      filePath: pnlFilePath,
+      category: 'FINANCIAL',
+      uploadedBy: owner._id,
+      fileSize: SAMPLE_PDF.length,
+      mimeType: 'application/pdf',
+      contentHash: fddHash,
+      status: 'APPROVED',
+      approvedVersion: 1,
+      approvedContentHash: fddHash,
+      currentVersion: 1,
+      versions: [
+        {
+          versionNumber: 1,
+          fileName: 'evidence-pnl.pdf',
+          storageKey: pnlStorageKey,
+          fileSize: SAMPLE_PDF.length,
+          mimeType: 'application/pdf',
+          contentHash: fddHash,
+          uploadedBy: owner._id,
+        },
+      ],
+    });
+
     await DueDiligenceChecklist.create({
       dealRoom: room._id,
       investor: investor._id,
@@ -268,6 +335,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
           description: 'Review FDD',
           status: 'APPROVED',
           documentRef: 'evidence-fdd.pdf',
+          evidenceDocuments: [fddDoc._id],
           isMandatory: true,
         },
         {
@@ -277,6 +345,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
           description: 'Review P&L',
           status: 'PENDING',
           documentRef: 'evidence-pnl.pdf',
+          evidenceDocuments: [pnlDoc._id],
           isMandatory: true,
         },
       ],

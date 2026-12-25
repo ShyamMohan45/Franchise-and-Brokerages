@@ -38,6 +38,16 @@ export interface IDocumentAccessLog {
   ipAddress?: string;
 }
 
+export interface IDocumentApprovalRecord {
+  status: DealDocumentStatus;
+  documentVersion: number;
+  contentHash?: string;
+  reviewedBy: Types.ObjectId;
+  reviewedAt: Date;
+  reviewerNotes?: string;
+  rejectionReason?: string;
+}
+
 export interface IDealDocument extends Document {
   dealRoom: Types.ObjectId;
   deal: Types.ObjectId;
@@ -57,8 +67,12 @@ export interface IDealDocument extends Document {
   currentVersion: number;
   versions: IDocumentVersionInfo[];
   reviewerNotes?: string;
+  rejectionReason?: string;
   reviewedBy?: Types.ObjectId;
   reviewedAt?: Date;
+  approvedVersion?: number;
+  approvedContentHash?: string;
+  approvalHistory?: IDocumentApprovalRecord[];
   accessHistory: IDocumentAccessLog[];
   isLegallyCertified: boolean;
   legalDisclaimer: string;
@@ -185,6 +199,10 @@ const dealDocumentSchema = new Schema<IDealDocument>(
       type: String,
       default: '',
     },
+    rejectionReason: {
+      type: String,
+      default: '',
+    },
     reviewedBy: {
       type: Schema.Types.ObjectId,
       ref: 'User',
@@ -192,6 +210,23 @@ const dealDocumentSchema = new Schema<IDealDocument>(
     reviewedAt: {
       type: Date,
     },
+    approvedVersion: {
+      type: Number,
+    },
+    approvedContentHash: {
+      type: String,
+    },
+    approvalHistory: [
+      {
+        status: { type: String, required: true },
+        documentVersion: { type: Number, required: true },
+        contentHash: { type: String },
+        reviewedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        reviewedAt: { type: Date, default: Date.now },
+        reviewerNotes: { type: String, default: '' },
+        rejectionReason: { type: String, default: '' },
+      },
+    ],
     accessHistory: [accessLogSchema],
     isLegallyCertified: {
       type: Boolean,

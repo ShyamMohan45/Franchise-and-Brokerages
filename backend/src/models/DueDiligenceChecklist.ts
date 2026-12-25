@@ -31,6 +31,8 @@ export interface IDueDiligenceCategoryItem {
   documentRef?: string;
   evidenceDocuments?: Types.ObjectId[];
   clarificationRequest?: string;
+  evidenceInvalidationReason?: string;
+  evidenceInvalidatedAt?: Date;
   deadline?: Date;
 }
 
@@ -87,6 +89,8 @@ const itemSchema = new Schema<IDueDiligenceCategoryItem>(
     documentRef: { type: String, default: '' },
     evidenceDocuments: [{ type: Schema.Types.ObjectId, ref: 'DealDocument' }],
     clarificationRequest: { type: String, default: '' },
+    evidenceInvalidationReason: { type: String, default: '' },
+    evidenceInvalidatedAt: { type: Date },
     deadline: { type: Date },
   },
   { _id: false }

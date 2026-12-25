@@ -111,6 +111,40 @@ async function readStreamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer
   return Buffer.concat(chunks);
 }
 
+export async function computeDocumentStorageSha256(
+  doc: IDealDocument
+): Promise<{ ok: true; hash: string } | { ok: false; code: string; statusCode: number; message: string }> {
+  const storage = getStorageService();
+  try {
+    let actualBuffer: Buffer;
+    if (storage.name === 's3') {
+      const fileData = await storage.getFileStream(doc.storageKey || doc.fileName);
+      actualBuffer = await readStreamToBuffer(fileData.stream);
+    } else {
+      const absolutePath = path.isAbsolute(doc.filePath)
+        ? doc.filePath
+        : path.join(process.cwd(), doc.filePath);
+      if (!fs.existsSync(absolutePath)) {
+        return {
+          ok: false,
+          code: 'MISSING_STORAGE_OBJECT',
+          statusCode: 422,
+          message: 'Document storage object is missing or unreadable.',
+        };
+      }
+      actualBuffer = await fs.promises.readFile(absolutePath);
+    }
+    return { ok: true, hash: computeBufferSha256(actualBuffer) };
+  } catch {
+    return {
+      ok: false,
+      code: 'MISSING_STORAGE_OBJECT',
+      statusCode: 422,
+      message: 'Document storage object could not be read from private storage.',
+    };
+  }
+}
+
 export async function verifyDocumentStorageReadableAndHash(
   doc: IDealDocument
 ): Promise<{ ok: true; hash: string } | { ok: false; code: string; statusCode: number; message: string }> {
@@ -136,46 +170,20 @@ export async function verifyDocumentStorageReadableAndHash(
     };
   }
 
-  const storage = getStorageService();
-  try {
-    let actualBuffer: Buffer;
-    if (storage.name === 's3') {
-      const fileData = await storage.getFileStream(doc.storageKey || doc.fileName);
-      actualBuffer = await readStreamToBuffer(fileData.stream);
-    } else {
-      const absolutePath = path.isAbsolute(doc.filePath)
-        ? doc.filePath
-        : path.join(process.cwd(), doc.filePath);
-      if (!fs.existsSync(absolutePath)) {
-        return {
-          ok: false,
-          code: 'MISSING_STORAGE_OBJECT',
-          statusCode: 422,
-          message: 'Agreement storage object is missing or unreadable.',
-        };
-      }
-      actualBuffer = await fs.promises.readFile(absolutePath);
-    }
-
-    const actualHash = computeBufferSha256(actualBuffer);
-    if (actualHash !== expectedHash) {
-      return {
-        ok: false,
-        code: 'DOCUMENT_HASH_MISMATCH',
-        statusCode: 409,
-        message: 'Agreement document content failed SHA-256 integrity verification.',
-      };
-    }
-
-    return { ok: true, hash: actualHash };
-  } catch {
+  const computed = await computeDocumentStorageSha256(doc);
+  if (!computed.ok) {
+    return computed;
+  }
+  if (computed.hash !== expectedHash) {
     return {
       ok: false,
-      code: 'MISSING_STORAGE_OBJECT',
-      statusCode: 422,
-      message: 'Agreement storage object could not be read from private storage.',
+      code: 'DOCUMENT_HASH_MISMATCH',
+      statusCode: 409,
+      message: 'Agreement document content failed SHA-256 integrity verification.',
     };
   }
+
+  return { ok: true, hash: computed.hash };
 }
 
 export function canUploadAgreementDraft(user: any, room: IDealRoom): boolean {
@@ -608,8 +616,15 @@ export function serializeDealDocumentForViewer(
 
   if (!isStaff) {
     delete obj.accessHistory;
+    delete obj.reviewerNotes;
     if (obj.status !== 'REJECTED') {
-      delete obj.reviewerNotes;
+      delete obj.rejectionReason;
+    }
+    if (Array.isArray(obj.approvalHistory)) {
+      obj.approvalHistory = obj.approvalHistory.map((h: any) => {
+        const { reviewerNotes: _rn, ...safeHist } = h;
+        return safeHist;
+      });
     }
     if (obj.uploadedBy && typeof obj.uploadedBy === 'object') {
       const { email: _e, phone: _p, ...safeUploader } = obj.uploadedBy;
