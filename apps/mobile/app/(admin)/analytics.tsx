@@ -10,6 +10,7 @@ import {
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Header } from '../../src/components/Header';
+import { RoleGuard } from '../../src/components/RoleGuard';
 import { Card } from '../../src/components/Card';
 import { LoadingOverlay } from '../../src/components/LoadingOverlay';
 import { AdminService } from '../../src/services/adminService';
@@ -60,6 +61,7 @@ export default function AdminAnalyticsScreen() {
   };
 
   return (
+    <RoleGuard allowedRoles={['admin', 'super_admin']}>
     <SafeAreaView style={styles.container}>
       <Header
         title="Platform Analytics"
@@ -175,6 +177,7 @@ export default function AdminAnalyticsScreen() {
         </ScrollView>
       )}
     </SafeAreaView>
+    </RoleGuard>
   );
 }
 

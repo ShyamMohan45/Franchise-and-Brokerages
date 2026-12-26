@@ -291,4 +291,18 @@ runTest('9. Source-Contract: Phase C.4B.6B.4.6 Web & Mobile pillar sharing, uplo
   assert.ok(mobileService.includes('updateDocumentPillarAssignments'), 'Mobile dealRoomService must expose updateDocumentPillarAssignments');
 });
 
+runTest('10. Source-Contract: Phase C.4B.6C Web & Mobile OTP verification, decline, and cancel parity', () => {
+  const webPage = fs.readFileSync(path.resolve(__dirname, '../app/deal-room/[id]/page.tsx'), 'utf8');
+  const mobileCard = fs.readFileSync(path.resolve(__dirname, '../../../apps/mobile/src/components/deal-room/AgreementSignCard.tsx'), 'utf8');
+  const mobileScreen = fs.readFileSync(path.resolve(__dirname, '../../../apps/mobile/app/(deal-room)/[id]/agreements.tsx'), 'utf8');
+  const mobileService = fs.readFileSync(path.resolve(__dirname, '../../../apps/mobile/src/services/dealRoomService.ts'), 'utf8');
+
+  assert.ok(webPage.includes('/agreement/otp/request') && webPage.includes('otpCode'), 'Web Deal Room must wire OTP request & submission');
+  assert.ok(webPage.includes('/agreement/decline') && webPage.includes('/agreement/cancel'), 'Web Deal Room must wire decline & admin cancel');
+  assert.ok(webPage.includes('not a certified statutory electronic signature'), 'Web Deal Room must state internal commercial acknowledgment notice');
+  assert.ok(mobileCard.includes('Email OTP Verification') && mobileCard.includes('Verify OTP & Confirm Agreement'));
+  assert.ok(mobileScreen.includes('handleRequestOtp') && mobileScreen.includes('handleDeclineAgreement') && mobileScreen.includes('handleAdminCancelAgreement'));
+  assert.ok(mobileService.includes('requestAgreementOtp') && mobileService.includes('declineAgreement') && mobileService.includes('cancelAgreement'));
+});
+
 console.log(`All ${passed} agreement workflow tests passed.`);

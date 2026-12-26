@@ -10,6 +10,7 @@ import {
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Header } from '../../src/components/Header';
+import { RoleGuard } from '../../src/components/RoleGuard';
 import { EmptyState } from '../../src/components/EmptyState';
 import { LoadingOverlay } from '../../src/components/LoadingOverlay';
 import { AuditLogRow } from '../../src/components/admin/AuditLogRow';
@@ -47,6 +48,7 @@ export default function AdminAuditLogsScreen() {
   }, [fetchLogs]);
 
   return (
+    <RoleGuard allowedRoles={['admin', 'super_admin']}>
     <SafeAreaView style={styles.container}>
       <Header
         title="Security Audit Logs"
@@ -82,6 +84,7 @@ export default function AdminAuditLogsScreen() {
         />
       )}
     </SafeAreaView>
+    </RoleGuard>
   );
 }
 

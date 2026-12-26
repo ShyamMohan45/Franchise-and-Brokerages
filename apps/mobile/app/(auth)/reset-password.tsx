@@ -40,8 +40,8 @@ export default function ResetPasswordScreen() {
 
     if (!newPassword) {
       newErrors.newPassword = 'New password is required';
-    } else if (newPassword.length < 8) {
-      newErrors.newPassword = 'Password must be at least 8 characters (backend security requirement)';
+    } else if (newPassword.length < 16) {
+      newErrors.newPassword = 'Password must be at least 16 characters (backend security requirement)';
     }
 
     if (newPassword !== confirmPassword) {

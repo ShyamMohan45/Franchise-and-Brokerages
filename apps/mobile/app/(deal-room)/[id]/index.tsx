@@ -7,6 +7,7 @@ import {
   Pressable,
   ActivityIndicator,
   RefreshControl,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -245,8 +246,10 @@ export default function DealRoomDetailScreen() {
                     setAcceptingNda(true);
                     const updated = await DealRoomService.acceptNda(room._id, room.ndaVersion || 1);
                     setRoom(updated);
+                    await fetchRoom(true);
+                    Alert.alert('NDA Accepted', 'Confidentiality NDA accepted and Document Vault unlocked.');
                   } catch (err: any) {
-                    console.warn('NDA acceptance error:', err?.message);
+                    Alert.alert('NDA Acceptance Failed', err?.message || 'Unable to accept NDA right now.');
                   } finally {
                     setAcceptingNda(false);
                   }
@@ -356,7 +359,15 @@ export default function DealRoomDetailScreen() {
                 </Text>
                 <View style={styles.moduleFooter}>
                   <Text style={styles.moduleBadge}>
-                    {room.signatureRequest?.status === 'completed' ? 'Executed' : 'Out For Signature'}
+                    {room.signatureRequest?.status === 'completed'
+                      ? 'Executed'
+                      : room.signatureRequest?.status === 'out_for_signature'
+                        ? 'Out For Signature'
+                        : room.signatureRequest?.status === 'cancelled'
+                          ? 'Cancelled'
+                          : room.signatureRequest?.status === 'commercially_confirmed'
+                            ? 'Confirmed'
+                            : 'Agreement Review'}
                   </Text>
                   <Ionicons name="chevron-forward" size={16} color={colors.text.muted} />
                 </View>
@@ -479,7 +490,7 @@ export default function DealRoomDetailScreen() {
           <View style={styles.disclaimerBanner}>
             <Ionicons name="shield-checkmark-outline" size={18} color={colors.accent.teal} />
             <Text style={styles.disclaimerBannerText}>
-              All document exchanges and diligence evaluations are conducted under execute NDAs.
+              All document exchanges and diligence evaluations are conducted under executed NDAs.
               Private files are encrypted in storage and accessible only by verified participants.
             </Text>
           </View>

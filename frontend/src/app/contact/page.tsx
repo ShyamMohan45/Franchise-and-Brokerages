@@ -90,9 +90,9 @@ export default function ContactPage() {
             <div className="space-y-4">
               <div>
                 <span className="inline-block text-[11px] font-bold uppercase tracking-wider text-[#2DD4BF] mb-1">
-                  Website Owner &amp; Founder
+                  Institutional Brokerage Desk
                 </span>
-                <h3 className="text-xl font-bold !text-white">Rockstar</h3>
+                <h3 className="text-xl font-bold !text-white">FranchiseBridge Advisory</h3>
               </div>
               <p className="text-xs text-slate-300 leading-relaxed">
                 Have questions about expanding your brand, evaluating an opportunity, or partnering with FranchiseBridge? Reach out directly or submit the inquiry form to notify our admin team immediately.
@@ -105,8 +105,11 @@ export default function ContactPage() {
                 </div>
                 <div className="flex items-center gap-3">
                   <Mail className="w-4 h-4 text-[#315EFB] shrink-0" />
-                  <a href="mailto:dealbranzo@gmail.com" className="hover:text-white font-medium transition-colors break-all">
-                    dealbranzo@gmail.com
+                  <a
+                    href={`mailto:${process.env.NEXT_PUBLIC_CONTACT_EMAIL || 'support@franchisebridge.in'}`}
+                    className="hover:text-white font-medium transition-colors break-all"
+                  >
+                    {process.env.NEXT_PUBLIC_CONTACT_EMAIL || 'support@franchisebridge.in'}
                   </a>
                 </div>
               </div>

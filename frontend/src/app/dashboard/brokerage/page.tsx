@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Briefcase,
   TrendingUp,
@@ -69,7 +70,8 @@ const STAGES = [
 ];
 
 export default function BrokerageDashboardPage() {
-  const { user } = useAuth();
+  const router = useRouter();
+  const { user, isLoading } = useAuth();
   const [activeTab, setActiveTab] = useState<"leads" | "pipeline" | "tasks" | "meetings" | "analytics" | "commissions" | "reminders">("leads");
 
   // Core Data States
@@ -555,8 +557,18 @@ export default function BrokerageDashboardPage() {
   };
 
   useEffect(() => {
-    loadData();
-  }, []);
+    if (!isLoading && !user) {
+      router.push("/login");
+      return;
+    }
+    if (!isLoading && user && !["broker", "admin", "super_admin"].includes(user.role)) {
+      router.push("/dashboard");
+      return;
+    }
+    if (!isLoading && user) {
+      loadData();
+    }
+  }, [isLoading, user, router]);
 
   // --- ACTIONS ---
 

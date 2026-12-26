@@ -248,6 +248,7 @@ export default function DealRoomDocumentsScreen() {
 
         <DocumentReviewModal
           visible={Boolean(reviewingDoc)}
+          roomId={id}
           doc={reviewingDoc}
           currentUserId={user?._id}
           currentUserRole={user?.role}

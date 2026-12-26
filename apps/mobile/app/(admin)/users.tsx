@@ -14,6 +14,7 @@ import { useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Header } from '../../src/components/Header';
+import { RoleGuard } from '../../src/components/RoleGuard';
 import { Input } from '../../src/components/Input';
 import { Button } from '../../src/components/Button';
 import { Card } from '../../src/components/Card';
@@ -202,6 +203,7 @@ export default function AdminUsersScreen() {
   };
 
   return (
+    <RoleGuard allowedRoles={['admin', 'super_admin']}>
     <SafeAreaView style={styles.container}>
       <Header
         title="User Management"
@@ -502,6 +504,7 @@ export default function AdminUsersScreen() {
         </View>
       </Modal>
     </SafeAreaView>
+    </RoleGuard>
   );
 }
 

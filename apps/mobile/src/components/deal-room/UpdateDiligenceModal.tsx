@@ -151,9 +151,10 @@ export const UpdateDiligenceModal: React.FC<UpdateDiligenceModalProps> = ({
             <View style={styles.statusList}>
               {STATUS_OPTIONS.map((opt) => {
                 const isSelected = status.toUpperCase() === opt.value.toUpperCase();
-                // Non-privileged users (investors/brand) cannot approve or reject
+                // Non-privileged users (investors/brand) cannot set review/approval statuses
                 const isDisabled =
-                  !isInternalPrivileged && (opt.value === 'APPROVED' || opt.value === 'REJECTED');
+                  !isInternalPrivileged &&
+                  ['APPROVED', 'REJECTED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION'].includes(opt.value);
 
                 return (
                   <Pressable

@@ -306,7 +306,62 @@ export class DealRoomService {
   }
 
   /**
-   * 13. Confirm Deal Room agreement (internal commercial acknowledgment)
+   * 13a. Request / resend 6-digit email OTP for commercial confirmation
+   */
+  public static async requestAgreementOtp(
+    id: string,
+    payload: {
+      agreementVersion: number;
+      agreementDocumentId: string;
+      agreementDocumentVersion: number;
+      agreementDocumentHash: string;
+    }
+  ): Promise<{
+    challengeId: string;
+    maskedEmail: string;
+    expiresAt: string;
+    resendAvailableAt: string;
+    attemptsRemaining: number;
+    resendsRemaining: number;
+  }> {
+    const response = await apiClient.post<any>(
+      `/deal-rooms/${id}/agreement/otp/request`,
+      payload
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to send verification code');
+    }
+    return response.data;
+  }
+
+  /**
+   * 13b. Decline agreement confirmation with mandatory reason
+   */
+  public static async declineAgreement(id: string, reason: string): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/agreement/decline`, {
+      reason,
+    });
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to decline agreement');
+    }
+    return response.data;
+  }
+
+  /**
+   * 13c. Admin / Super Admin cancel agreement workflow
+   */
+  public static async cancelAgreement(id: string, reason: string): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/agreement/cancel`, {
+      reason,
+    });
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to cancel agreement');
+    }
+    return response.data;
+  }
+
+  /**
+   * 13. Confirm Deal Room agreement (internal commercial acknowledgment with OTP)
    */
   public static async signAgreement(
     id: string,
@@ -318,6 +373,7 @@ export class DealRoomService {
           agreementDocumentVersion?: number;
           agreementDocumentHash?: string;
           consentAccepted: boolean;
+          otpCode: string;
         }
   ): Promise<DealRoom> {
     const body =
@@ -449,6 +505,46 @@ export class DealRoomService {
     );
     if (!response.data) {
       throw new Error(response.message || 'Failed to update meeting status');
+    }
+    return response.data;
+  }
+
+  /**
+   * 20. Submit final executed agreement PDF / document reference
+   */
+  public static async submitFinalExecution(
+    id: string,
+    params: {
+      documentId: string;
+      executionMethod: 'wet_ink_scanned' | 'aadhaar_esign' | 'docusign' | 'notarized_counterpart' | 'other_certified';
+      executionDate: string;
+      notes?: string;
+    }
+  ): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/final-execution/submit`, params);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to submit final executed agreement');
+    }
+    return response.data;
+  }
+
+  /**
+   * 23. Admin review of final executed agreement
+   */
+  public static async reviewFinalExecution(
+    id: string,
+    params: {
+      status: 'APPROVED' | 'REJECTED';
+      expectedDocumentVersion: number;
+      expectedDocumentHash: string;
+      adminReviewedConfirmed?: boolean;
+      reviewerNotes?: string;
+      rejectionReason?: string;
+    }
+  ): Promise<DealRoom> {
+    const response = await apiClient.patch<DealRoom>(`/deal-rooms/${id}/final-execution/review`, params);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to review final executed agreement');
     }
     return response.data;
   }

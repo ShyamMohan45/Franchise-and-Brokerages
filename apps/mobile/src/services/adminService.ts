@@ -13,7 +13,7 @@ export class AdminService {
    * 1. Fetch live admin dashboard metrics
    */
   public static async getDashboardMetrics(): Promise<AdminDashboardMetrics> {
-    const response = await apiClient.get<AdminDashboardMetrics>('/admin/dashboard');
+    const response = await apiClient.get<AdminDashboardMetrics>('/admin/metrics');
     if (!response.data) {
       throw new Error(response.message || 'Failed to load admin metrics');
     }
@@ -117,7 +117,7 @@ export class AdminService {
    */
   public static async updateBusinessStatus(
     id: string,
-    status: 'approved' | 'rejected' | 'under_review' | 'action_required',
+    status: 'approved' | 'rejected' | 'pending' | 'suspended',
     adminReviewNotes?: string
   ): Promise<AdminBusinessItem> {
     const response = await apiClient.patch<AdminBusinessItem>(
@@ -242,7 +242,7 @@ export class AdminService {
    * 8. Fetch platform business operations analytics
    */
   public static async getAnalytics(): Promise<BusinessAnalytics> {
-    const response = await apiClient.get<BusinessAnalytics>('/analytics/dashboard');
+    const response = await apiClient.get<BusinessAnalytics>('/admin/analytics');
     if (!response.data) {
       throw new Error(response.message || 'Failed to load business analytics');
     }

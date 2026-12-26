@@ -30,9 +30,9 @@ interface DealRoomItem {
     slug: string;
     heroImageUrl: string;
   };
-  franchisor?: { name: string; email: string };
-  investor?: { name: string; email: string };
-  broker?: { name: string; email: string };
+  franchisor?: { fullName?: string; name?: string; email: string };
+  investor?: { fullName?: string; name?: string; email: string };
+  broker?: { fullName?: string; name?: string; email: string };
   signatureRequest?: {
     status: string;
     documentTitle: string;
@@ -68,6 +68,12 @@ export default function DealRoomsListPage() {
             Deal Finalized
           </span>
         );
+      case "commercially_confirmed":
+        return (
+          <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+            Commercially Confirmed
+          </span>
+        );
       case "out_for_signature":
         return (
           <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-amber-50 text-amber-700 border border-amber-200">
@@ -78,6 +84,24 @@ export default function DealRoomsListPage() {
         return (
           <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-[#EFF4FF] text-[#315EFB] border border-[#BFD3FE]">
             Agreement Drafting
+          </span>
+        );
+      case "cancelled":
+        return (
+          <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+            Cancelled
+          </span>
+        );
+      case "fdd_and_sop_disclosure":
+        return (
+          <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+            FDD & SOP Disclosure
+          </span>
+        );
+      case "territory_and_financials":
+        return (
+          <span className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-sky-50 text-sky-700 border border-sky-200">
+            Territory & Financials
           </span>
         );
       default:
@@ -197,11 +221,11 @@ export default function DealRoomsListPage() {
                   <div className="space-y-1.5 text-xs text-[#64748B] pt-2 border-t border-[#E7ECF2]">
                     <div className="flex items-center justify-between">
                       <span>Franchisor:</span>
-                      <strong className="text-[#14243A]">{r.franchisor?.name || "Brand Lead"}</strong>
+                      <strong className="text-[#14243A]">{r.franchisor?.fullName || r.franchisor?.name || "Brand Lead"}</strong>
                     </div>
                     <div className="flex items-center justify-between">
                       <span>Investor:</span>
-                      <strong className="text-[#14243A]">{r.investor?.name || "Accredited Investor"}</strong>
+                      <strong className="text-[#14243A]">{r.investor?.fullName || r.investor?.name || "Accredited Investor"}</strong>
                     </div>
                   </div>
                 </div>

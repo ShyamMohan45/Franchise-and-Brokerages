@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, TextInput } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../theme';
 import { Card } from '../Card';
@@ -17,6 +17,16 @@ interface AgreementSignCardProps {
   onAdminReject?: () => void;
   consentChecked: boolean;
   onToggleConsent: (checked: boolean) => void;
+  otpCode: string;
+  onChangeOtpCode: (code: string) => void;
+  onRequestOtp?: () => void;
+  onDecline?: () => void;
+  onAdminCancel?: () => void;
+  otpRequesting?: boolean;
+  otpCooldownSec?: number;
+  otpExpirySec?: number;
+  otpError?: string | null;
+  otpSuccess?: string | null;
   isSigning?: boolean;
   isReviewing?: boolean;
   isUpdatingStatus?: boolean;
@@ -50,6 +60,16 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
   onAdminReject,
   consentChecked,
   onToggleConsent,
+  otpCode,
+  onChangeOtpCode,
+  onRequestOtp,
+  onDecline,
+  onAdminCancel,
+  otpRequesting = false,
+  otpCooldownSec = 0,
+  otpExpirySec = 0,
+  otpError,
+  otpSuccess,
   isSigning = false,
   isReviewing = false,
   isUpdatingStatus = false,
@@ -115,6 +135,7 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
     hasReviewed &&
     missingPrereqs.length === 0 &&
     consentChecked &&
+    /^\d{6}$/.test(otpCode.trim()) &&
     !isSigning;
 
   const formatIst = (iso?: string) => {
@@ -314,8 +335,61 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
               commercial acknowledgment. Final statutory execution requires separate formal completion.
             </Text>
           </TouchableOpacity>
+
+          <View style={styles.otpBox}>
+            <View style={styles.otpHeaderRow}>
+              <Text style={styles.otpTitle}>Email OTP Verification</Text>
+              <Button
+                title={
+                  otpRequesting
+                    ? 'Sending...'
+                    : otpCooldownSec > 0
+                    ? `Resend in ${otpCooldownSec}s`
+                    : signatureRequest.activeOtpChallenge
+                    ? 'Resend Code'
+                    : 'Send 6-Digit Code'
+                }
+                variant="secondary"
+                size="sm"
+                loading={otpRequesting}
+                disabled={
+                  !onRequestOtp ||
+                  otpRequesting ||
+                  otpCooldownSec > 0 ||
+                  missingPrereqs.length > 0 ||
+                  docStatus !== 'APPROVED' ||
+                  !hasReviewed
+                }
+                onPress={onRequestOtp ?? (() => {})}
+              />
+            </View>
+            <Text style={styles.otpSubtext}>
+              {signatureRequest.activeOtpChallenge
+                ? `Sent to ${signatureRequest.activeOtpChallenge.maskedEmail} • Expires ${Math.floor(
+                    otpExpirySec / 60
+                  )}:${String(otpExpirySec % 60).padStart(2, '0')} • ${
+                    signatureRequest.activeOtpChallenge.attemptsRemaining
+                  } attempts left`
+                : 'Request a single-use 6-digit code sent to your registered email.'}
+            </Text>
+            {otpError ? <Text style={styles.otpErrorText}>{otpError}</Text> : null}
+            {otpSuccess ? <Text style={styles.otpSuccessText}>{otpSuccess}</Text> : null}
+            <TextInput
+              style={styles.otpInput}
+              value={otpCode}
+              onChangeText={(txt) => onChangeOtpCode(txt.replace(/\D/g, '').slice(0, 6))}
+              placeholder="Enter 6-digit OTP"
+              placeholderTextColor={colors.text.muted}
+              keyboardType="number-pad"
+              maxLength={6}
+            />
+            <Text style={styles.otpNoticeText}>
+              Internal commercial acknowledgment verification only — not a certified statutory electronic signature.
+            </Text>
+          </View>
+
           <Button
-            title="Confirm Commercial Agreement"
+            title="Verify OTP & Confirm Agreement"
             variant="primary"
             loading={isSigning}
             disabled={!canConfirm}
@@ -323,6 +397,15 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
             icon={<Ionicons name="checkmark-done" size={16} color="#FFFFFF" />}
             style={styles.signButton}
           />
+          {onDecline && (
+            <Button
+              title="Decline Agreement"
+              variant="secondary"
+              size="sm"
+              onPress={onDecline}
+              style={{ marginTop: spacing.xs }}
+            />
+          )}
         </>
       ) : isRequiredSignatory && hasUserSigned && !isCommerciallyConfirmed ? (
         <View style={styles.signedBadge}>
@@ -332,11 +415,22 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
           </Text>
         </View>
       ) : !isRequiredSignatory && !isFinalOrConfirmed ? (
-        <Text style={styles.warningText}>
-          {isAdminViewer
-            ? 'Administrator view: Review and approve/reject drafts above. Only required signatories record commercial confirmation.'
-            : 'Your role is not configured as a required signatory for this agreement version.'}
-        </Text>
+        <View style={{ gap: spacing.xs }}>
+          <Text style={styles.warningText}>
+            {isAdminViewer
+              ? 'Administrator view: Review and approve/reject drafts above. Only required signatories record commercial confirmation.'
+              : 'Your role is not configured as a required signatory for this agreement version.'}
+          </Text>
+          {isAdminViewer && onAdminCancel && (
+            <Button
+              title="Cancel Agreement Workflow"
+              variant="secondary"
+              size="sm"
+              loading={isUpdatingStatus}
+              onPress={onAdminCancel}
+            />
+          )}
+        </View>
       ) : null}
 
       {/* Legal disclaimer */}
@@ -542,5 +636,54 @@ const styles = StyleSheet.create({
     color: colors.text.primary,
     flex: 1,
     lineHeight: 16,
+  },
+  otpBox: {
+    padding: spacing.sm,
+    backgroundColor: '#EFF4FF',
+    borderWidth: 1,
+    borderColor: '#BFD3FE',
+    borderRadius: borderRadius.md,
+    marginBottom: spacing.sm,
+    gap: 6,
+  },
+  otpHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  otpTitle: {
+    ...typography.captionBold,
+    color: colors.text.primary,
+  },
+  otpSubtext: {
+    ...typography.caption,
+    color: colors.text.secondary,
+  },
+  otpInput: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: borderRadius.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 8,
+    fontSize: 16,
+    fontWeight: '700',
+    letterSpacing: 6,
+    textAlign: 'center',
+    color: colors.text.primary,
+  },
+  otpErrorText: {
+    ...typography.caption,
+    color: colors.error,
+  },
+  otpSuccessText: {
+    ...typography.caption,
+    color: colors.success.DEFAULT,
+  },
+  otpNoticeText: {
+    ...typography.caption,
+    color: colors.text.muted,
+    fontSize: 11,
   },
 });

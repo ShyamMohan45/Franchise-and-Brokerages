@@ -48,12 +48,18 @@ export default function ComparePage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const idsParam = params?.get('ids');
+    const requestedIds = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : [];
+
     fetch(`${API_BASE_URL}/franchises`)
       .then((r) => r.json())
       .then((data) => {
         if (data.success && data.data.length > 0) {
           setAllListings(data.data);
-          setSelectedIds(data.data.slice(0, 2).map((item: any) => item._id));
+          const availableIds = new Set(data.data.map((item: any) => item._id));
+          const matchedIds = requestedIds.filter((id) => availableIds.has(id)).slice(0, 3);
+          setSelectedIds(matchedIds.length > 0 ? matchedIds : data.data.slice(0, 2).map((item: any) => item._id));
         }
       })
       .catch((err) => console.error(err))

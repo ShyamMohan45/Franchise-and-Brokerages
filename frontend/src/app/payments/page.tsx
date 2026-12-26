@@ -596,7 +596,19 @@ export default function PaymentGatewayPage() {
 
                     <button
                       type="button"
-                      onClick={() => handlePlanCheckout(plan)}
+                      onClick={async () => {
+                        if (price === 0 && user) {
+                          setCheckoutPlanId(plan.id);
+                          try {
+                            await api.post("/payments/subscription/activate-free", {});
+                            await refreshBillingData(user);
+                          } finally {
+                            setCheckoutPlanId(null);
+                          }
+                        } else {
+                          handlePlanCheckout(plan);
+                        }
+                      }}
                       disabled={isCurrent || Boolean(checkoutPlanId)}
                       className={`w-full py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
                         isCurrent
@@ -920,12 +932,12 @@ export default function PaymentGatewayPage() {
                             <td className="py-3 pr-3 font-mono font-bold text-[#14243A] dark:text-white">
                               {inv.invoiceNumber}
                               <span className="block text-[10px] text-[#64748B] font-normal">
-                                {new Date(inv.issuedAt || inv.createdAt).toLocaleDateString()}
+                                {new Date(inv.issuedDate || inv.issuedAt || inv.createdAt).toLocaleDateString()}
                               </span>
                             </td>
                             <td className="py-3 pr-3">
                               <div className="font-semibold text-[#14243A] dark:text-white">
-                                {inv.billingMilestoneTitle || inv.lineItems?.[0]?.description || "Platform Invoice"}
+                                {inv.billingMilestoneTitle || inv.items?.[0]?.description || inv.lineItems?.[0]?.description || "Platform Invoice"}
                               </div>
                               <div className="text-[10px] text-[#64748B] uppercase">
                                 {inv.invoiceType || "tax_invoice"}
@@ -1021,7 +1033,7 @@ export default function PaymentGatewayPage() {
                     ) : (
                       paymentHistory.map((tx: any) => {
                         const isSuccess = ["captured", "partially_refunded", "refunded"].includes(tx.status);
-                        const canRetry = ["failed", "cancelled", "created"].includes(tx.status);
+                        const canRetry = ["failed", "cancelled"].includes(tx.status);
                         return (
                           <tr key={tx._id} className="hover:bg-[#F8FAFC] dark:hover:bg-[#111111]">
                             <td className="py-3 pr-3 font-mono font-bold text-[#14243A] dark:text-white">

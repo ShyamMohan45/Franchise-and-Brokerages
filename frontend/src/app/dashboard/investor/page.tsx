@@ -101,9 +101,15 @@ export default function InvestorDashboardPage() {
   };
 
   useEffect(() => {
-    if (!isLoading && !user) {
-      router.push("/login");
-      return;
+    if (!isLoading) {
+      if (!user) {
+        router.push("/login");
+        return;
+      }
+      if (user.role !== "investor" && user.role !== "admin" && user.role !== "super_admin") {
+        router.push("/");
+        return;
+      }
     }
 
     async function loadData() {
@@ -594,7 +600,7 @@ export default function InvestorDashboardPage() {
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          Investment: <span className="font-semibold text-slate-800">{formatCurrency(f?.investmentRange?.min)} - {formatCurrency(f?.investmentRange?.max)}</span> • Space: {f?.spaceRequiredSqFt?.min}-{f?.spaceRequiredSqFt?.max} sq.ft
+                          Investment: <span className="font-semibold text-slate-800">{formatCurrency(f?.totalInvestmentMin ?? f?.investmentRange?.min)} - {formatCurrency(f?.totalInvestmentMax ?? f?.investmentRange?.max)}</span> • Space: {f?.commercialSpaceMinSqFt ?? f?.spaceRequiredSqFt?.min ?? "-"}-{f?.commercialSpaceMaxSqFt ?? f?.spaceRequiredSqFt?.max ?? "-"} sq.ft
                         </p>
                       </div>
                     </div>

@@ -7,6 +7,18 @@ export interface AgreementSignatorySummary {
   signedAt?: string;
   signedVersion?: number;
   confirmationMethod?: string;
+  otpVerifiedAt?: string;
+  declinedAt?: string;
+  declinedReason?: string;
+}
+
+export interface AgreementOtpChallengeSummary {
+  challengeId: string;
+  maskedEmail: string;
+  expiresAt: string;
+  resendAvailableAt: string;
+  attemptsRemaining: number;
+  resendsRemaining: number;
 }
 
 export interface AgreementSignatureSummary {
@@ -27,6 +39,10 @@ export interface AgreementSignatureSummary {
   rejectionReason?: string;
   reviewerNotes?: string;
   requireBrokerApproval?: boolean;
+  otpRequired?: boolean;
+  activeOtpChallenge?: AgreementOtpChallengeSummary | null;
+  cancelledAt?: string;
+  cancellationReason?: string;
   participants?: AgreementSignatorySummary[];
   commerciallyConfirmedAt?: string;
   completedAt?: string;

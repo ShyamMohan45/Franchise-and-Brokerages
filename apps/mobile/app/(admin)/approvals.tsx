@@ -16,6 +16,7 @@ import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Header } from '../../src/components/Header';
+import { RoleGuard } from '../../src/components/RoleGuard';
 import { EmptyState } from '../../src/components/EmptyState';
 import { LoadingOverlay } from '../../src/components/LoadingOverlay';
 import { Card } from '../../src/components/Card';
@@ -394,6 +395,7 @@ export default function AdminApprovalsScreen() {
   };
 
   return (
+    <RoleGuard allowedRoles={['admin', 'super_admin']}>
     <SafeAreaView style={styles.container}>
       <Header
         title="Approvals & Compliance"
@@ -619,6 +621,7 @@ export default function AdminApprovalsScreen() {
         </View>
       </Modal>
     </SafeAreaView>
+    </RoleGuard>
   );
 }
 

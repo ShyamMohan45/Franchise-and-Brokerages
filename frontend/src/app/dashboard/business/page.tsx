@@ -219,6 +219,10 @@ export default function BusinessDashboardPage() {
       router.push("/login");
       return;
     }
+    if (!isLoading && user && !["business_owner", "brand_owner", "admin", "super_admin"].includes(user.role)) {
+      router.push("/dashboard");
+      return;
+    }
 
     async function loadDashboardData() {
       try {

@@ -4,6 +4,7 @@ export type DealRoomStage =
   | 'territory_and_financials'
   | 'agreement_drafting'
   | 'out_for_signature'
+  | 'commercially_confirmed'
   | 'deal_finalized'
   | 'cancelled'
   | 'NEW_ENQUIRY'
@@ -22,6 +23,7 @@ export type DealDocumentCategory =
   | 'FRANCHISE_DISCLOSURE'
   | 'FINANCIAL'
   | 'AGREEMENT_DRAFT'
+  | 'EXECUTED_AGREEMENT'
   | 'IDENTITY_BUSINESS'
   | 'PROPERTY_LOCATION'
   | 'DUE_DILIGENCE_EVIDENCE'
@@ -198,6 +200,18 @@ export interface SignatureParticipant {
   confirmationMethod?: string;
   agreementDocumentHash?: string;
   consentAccepted?: boolean;
+  otpVerifiedAt?: string;
+  declinedAt?: string;
+  declinedReason?: string;
+}
+
+export interface AgreementOtpChallengeSummary {
+  challengeId: string;
+  maskedEmail: string;
+  expiresAt: string;
+  resendAvailableAt: string;
+  attemptsRemaining: number;
+  resendsRemaining: number;
 }
 
 export interface SignatureRequest {
@@ -218,6 +232,10 @@ export interface SignatureRequest {
   documentReviewedByName?: string;
   rejectionReason?: string;
   commerciallyConfirmedAt?: string;
+  cancelledAt?: string;
+  cancellationReason?: string;
+  otpRequired?: boolean;
+  activeOtpChallenge?: AgreementOtpChallengeSummary | null;
   currentUserHasReviewed?: boolean;
   currentUserHasConfirmed?: boolean;
   currentUserIsRequiredSignatory?: boolean;
@@ -295,6 +313,21 @@ export interface DealRoom {
   ndaStatus?: 'pending' | 'accepted';
   hasVerifiedNda?: boolean;
   ndaVersion?: number;
+  finalExecution?: {
+    enabled?: boolean;
+    status?: 'not_started' | 'pending_review' | 'approved' | 'rejected' | string;
+    documentId?: string;
+    documentTitle?: string;
+    documentVersion?: number;
+    documentHash?: string;
+    executionMethod?: string;
+    executionDate?: string;
+    submissionNotes?: string;
+    reviewerNotes?: string;
+    rejectionReason?: string;
+    submittedAt?: string;
+    reviewedAt?: string;
+  };
   ndaTerms?: {
     version: number;
     title: string;

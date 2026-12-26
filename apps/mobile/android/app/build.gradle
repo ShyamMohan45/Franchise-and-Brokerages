@@ -101,15 +101,25 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        release {
+            def releaseStoreFile = findProperty('FRANCHISEBRIDGE_UPLOAD_STORE_FILE') ?: System.getenv('FRANCHISEBRIDGE_UPLOAD_STORE_FILE')
+            if (releaseStoreFile) {
+                storeFile file(releaseStoreFile)
+                storePassword (findProperty('FRANCHISEBRIDGE_UPLOAD_STORE_PASSWORD') ?: System.getenv('FRANCHISEBRIDGE_UPLOAD_STORE_PASSWORD'))
+                keyAlias (findProperty('FRANCHISEBRIDGE_UPLOAD_KEY_ALIAS') ?: System.getenv('FRANCHISEBRIDGE_UPLOAD_KEY_ALIAS'))
+                keyPassword (findProperty('FRANCHISEBRIDGE_UPLOAD_KEY_PASSWORD') ?: System.getenv('FRANCHISEBRIDGE_UPLOAD_KEY_PASSWORD'))
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Production release builds require an explicit upload keystore (never fall back to debug signing).
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
             shrinkResources (findProperty('android.enableShrinkResourcesInReleaseBuilds')?.toBoolean() ?: false)
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"

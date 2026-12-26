@@ -7,15 +7,17 @@ import {
   ActivityIndicator,
   RefreshControl,
   Alert,
+  Pressable,
+  TextInput,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../../src/theme';
-import { Header, Card, Badge, RoleGuard, AgreementSignCard } from '../../../src/components';
+import { Header, Card, Badge, Button, RoleGuard, AgreementSignCard } from '../../../src/components';
 import { DealRoomService } from '../../../src/services/dealRoomService';
 import { useAuth } from '../../../src/hooks/useAuth';
-import { DealRoom } from '../../../src/types/dealRoom';
+import { DealDocument, DealRoom } from '../../../src/types/dealRoom';
 
 export default function DealRoomAgreementsScreen() {
   const router = useRouter();
@@ -29,6 +31,17 @@ export default function DealRoomAgreementsScreen() {
   const [isReviewing, setIsReviewing] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpRequesting, setOtpRequesting] = useState(false);
+  const [otpCooldownSec, setOtpCooldownSec] = useState(0);
+  const [otpExpirySec, setOtpExpirySec] = useState(0);
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [otpSuccess, setOtpSuccess] = useState<string | null>(null);
+  const [executedDocs, setExecutedDocs] = useState<DealDocument[]>([]);
+  const [selectedExecDocId, setSelectedExecDocId] = useState('');
+  const [execNotes, setExecNotes] = useState('');
+  const [execReviewNotes, setExecReviewNotes] = useState('');
+  const [execBusy, setExecBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const fetchRoom = useCallback(
@@ -41,8 +54,12 @@ export default function DealRoomAgreementsScreen() {
           setLoading(true);
         }
         setError(null);
-        const data = await DealRoomService.getDealRoomById(id);
+        const [data, docs] = await Promise.all([
+          DealRoomService.getDealRoomById(id),
+          DealRoomService.getDealRoomDocuments(id).catch(() => [] as DealDocument[]),
+        ]);
         setRoom(data);
+        setExecutedDocs(docs.filter((d) => d.category === 'EXECUTED_AGREEMENT'));
       } catch (err: any) {
         setError(err?.message || 'Failed to load agreement details');
       } finally {
@@ -56,6 +73,109 @@ export default function DealRoomAgreementsScreen() {
   useEffect(() => {
     fetchRoom();
   }, [fetchRoom]);
+
+  useEffect(() => {
+    const ch = room?.signatureRequest?.activeOtpChallenge;
+    if (!ch) {
+      setOtpCooldownSec(0);
+      setOtpExpirySec(0);
+      return;
+    }
+    const tick = () => {
+      const now = Date.now();
+      setOtpExpirySec(Math.max(0, Math.ceil((new Date(ch.expiresAt).getTime() - now) / 1000)));
+      setOtpCooldownSec(Math.max(0, Math.ceil((new Date(ch.resendAvailableAt).getTime() - now) / 1000)));
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [room?.signatureRequest?.activeOtpChallenge?.challengeId, room?.signatureRequest?.activeOtpChallenge?.expiresAt, room?.signatureRequest?.activeOtpChallenge?.resendAvailableAt]);
+
+  const handleRequestOtp = async () => {
+    const sigReq = room?.signatureRequest;
+    if (!id || !sigReq?.agreementDocumentId || !sigReq?.agreementDocumentHash || otpRequesting || otpCooldownSec > 0) {
+      return;
+    }
+    try {
+      setOtpRequesting(true);
+      setOtpError(null);
+      setOtpSuccess(null);
+      const res = await DealRoomService.requestAgreementOtp(id, {
+        agreementVersion: sigReq.agreementVersion || 1,
+        agreementDocumentId: sigReq.agreementDocumentId,
+        agreementDocumentVersion: sigReq.agreementDocumentVersion || 1,
+        agreementDocumentHash: sigReq.agreementDocumentHash,
+      });
+      setOtpSuccess(`6-digit verification code sent to ${res.maskedEmail}.`);
+      await fetchRoom(true);
+    } catch (err: any) {
+      setOtpError(err?.message || 'Unable to send verification code.');
+    } finally {
+      setOtpRequesting(false);
+    }
+  };
+
+  const handleDeclineAgreement = () => {
+    if (!id) return;
+    Alert.alert(
+      'Decline Agreement Draft',
+      'Declining voids active OTPs and notifies counterparties so a revised draft can be uploaded.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Decline',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              setIsUpdatingStatus(true);
+              const updated = await DealRoomService.declineAgreement(
+                id,
+                'Agreement terms declined by signatory; revision requested.'
+              );
+              setRoom(updated);
+              setOtpCode('');
+              Alert.alert('Agreement Declined', 'Your decline has been recorded.');
+            } catch (err: any) {
+              Alert.alert('Decline Failed', err?.message || 'Unable to decline agreement.');
+            } finally {
+              setIsUpdatingStatus(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleAdminCancelAgreement = () => {
+    if (!id) return;
+    Alert.alert(
+      'Cancel Agreement Workflow',
+      'Administrative cancellation voids pending confirmations and invalidates all active OTPs.',
+      [
+        { text: 'Back', style: 'cancel' },
+        {
+          text: 'Cancel Workflow',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              setIsUpdatingStatus(true);
+              const updated = await DealRoomService.cancelAgreement(
+                id,
+                'Agreement confirmation workflow cancelled by Administrator.'
+              );
+              setRoom(updated);
+              setOtpCode('');
+              Alert.alert('Cancelled', 'Agreement workflow has been cancelled.');
+            } catch (err: any) {
+              Alert.alert('Cancellation Failed', err?.message || 'Unable to cancel agreement workflow.');
+            } finally {
+              setIsUpdatingStatus(false);
+            }
+          },
+        },
+      ]
+    );
+  };
 
   const handleReviewAgreement = async () => {
     const docId = room?.signatureRequest?.agreementDocumentId;
@@ -131,6 +251,14 @@ export default function DealRoomAgreementsScreen() {
       );
       return;
     }
+    const cleanOtp = otpCode.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      Alert.alert(
+        'Verification Code Required',
+        'Please request and enter the 6-digit email verification code before confirming.'
+      );
+      return;
+    }
 
     Alert.alert(
       'Commercial Agreement Acknowledgment',
@@ -138,7 +266,7 @@ export default function DealRoomAgreementsScreen() {
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Confirm Agreement',
+          text: 'Verify OTP & Confirm',
           onPress: async () => {
             if (!id) return;
             try {
@@ -149,9 +277,12 @@ export default function DealRoomAgreementsScreen() {
                 agreementDocumentVersion: room?.signatureRequest?.agreementDocumentVersion,
                 agreementDocumentHash: room?.signatureRequest?.agreementDocumentHash,
                 consentAccepted: true,
+                otpCode: cleanOtp,
               });
               setRoom(updated);
               setConsentChecked(false);
+              setOtpCode('');
+              setOtpSuccess(null);
               Alert.alert(
                 'Confirmation Recorded',
                 'Your internal commercial agreement confirmation has been logged.'
@@ -160,6 +291,7 @@ export default function DealRoomAgreementsScreen() {
               const status = err?.status || err?.response?.status;
               if (status === 409) {
                 setConsentChecked(false);
+                setOtpCode('');
                 await fetchRoom(true);
               }
               Alert.alert('Confirmation Failed', err?.message || 'Could not confirm agreement');
@@ -240,6 +372,16 @@ export default function DealRoomAgreementsScreen() {
               onAdminReject={() => handleAdminStatusDecision('REJECTED')}
               consentChecked={consentChecked}
               onToggleConsent={setConsentChecked}
+              otpCode={otpCode}
+              onChangeOtpCode={setOtpCode}
+              onRequestOtp={handleRequestOtp}
+              onDecline={handleDeclineAgreement}
+              onAdminCancel={handleAdminCancelAgreement}
+              otpRequesting={otpRequesting}
+              otpCooldownSec={otpCooldownSec}
+              otpExpirySec={otpExpirySec}
+              otpError={otpError}
+              otpSuccess={otpSuccess}
               isSigning={isSigning}
               isReviewing={isReviewing}
               isUpdatingStatus={isUpdatingStatus}
@@ -252,6 +394,207 @@ export default function DealRoomAgreementsScreen() {
                 The master agreement is currently being drafted by the brokerage legal counsel. Once
                 finalized, it will be dispatched for e-signature.
               </Text>
+            </Card>
+          )}
+
+          {/* Final Legal Execution Status & Actions (when enabled) */}
+          {room.finalExecution?.enabled && (
+            <Card style={styles.summaryCard} padding="lg">
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm }}>
+                <Text style={styles.summaryTitle}>Final Legal Execution</Text>
+                <Badge
+                  label={(room.finalExecution.status || 'not_submitted').toUpperCase()}
+                  variant={
+                    room.finalExecution.status === 'approved'
+                      ? 'success'
+                      : room.finalExecution.status === 'rejected'
+                        ? 'error'
+                        : 'warning'
+                  }
+                  size="sm"
+                />
+              </View>
+              <Text style={styles.emptyDesc}>
+                {room.finalExecution.status === 'approved'
+                  ? `Final executed agreement (${room.finalExecution.documentTitle || 'Executed PDF'}) verified by administration.`
+                  : room.finalExecution.status === 'pending_review'
+                    ? 'Countersigned executed agreement submitted and awaiting administrative verification.'
+                    : 'Upload an EXECUTED_AGREEMENT PDF in the Document Vault, then submit it below after OTP commercial confirmation.'}
+              </Text>
+
+              {room.stage === 'commercially_confirmed' &&
+                !['pending_review', 'approved'].includes(room.finalExecution.status || '') &&
+                ['business_owner', 'brand_owner', 'broker', 'admin', 'super_admin'].includes(
+                  String(user?.role || '').toLowerCase()
+                ) && (
+                  <View style={{ marginTop: spacing.md, gap: spacing.sm }}>
+                    <Text style={{ ...typography.caption, fontWeight: '700', color: colors.text.primary }}>
+                      Select Executed Agreement PDF:
+                    </Text>
+                    {executedDocs.length === 0 ? (
+                      <Text style={{ ...typography.caption, color: colors.text.muted }}>
+                        No EXECUTED_AGREEMENT PDFs uploaded in Document Vault yet.
+                      </Text>
+                    ) : (
+                      executedDocs.map((ed) => {
+                        const selected = selectedExecDocId === ed._id;
+                        return (
+                          <Pressable
+                            key={ed._id}
+                            onPress={() => setSelectedExecDocId(ed._id)}
+                            style={{
+                              padding: spacing.sm,
+                              borderRadius: borderRadius.md,
+                              borderWidth: 1,
+                              borderColor: selected ? colors.primary.DEFAULT : colors.border,
+                              backgroundColor: selected ? '#EFF6FF' : colors.background,
+                            }}
+                          >
+                            <Text style={{ ...typography.caption, fontWeight: '600', color: colors.text.primary }}>
+                              {selected ? '✓ ' : ''}{ed.title} (v{ed.currentVersion})
+                            </Text>
+                          </Pressable>
+                        );
+                      })
+                    )}
+                    <TextInput
+                      value={execNotes}
+                      onChangeText={setExecNotes}
+                      placeholder="Execution notes (optional)"
+                      style={{
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: borderRadius.md,
+                        padding: spacing.sm,
+                        color: colors.text.primary,
+                      }}
+                    />
+                    <Button
+                      title={execBusy ? 'Submitting...' : 'Submit Executed Agreement'}
+                      size="sm"
+                      loading={execBusy}
+                      disabled={execBusy || !selectedExecDocId}
+                      onPress={() => {
+                        if (!id || !selectedExecDocId) return;
+                        Alert.alert(
+                          'Submit Executed Agreement',
+                          'Submit this countersigned agreement for final administrative verification?',
+                          [
+                            { text: 'Cancel', style: 'cancel' },
+                            {
+                              text: 'Submit',
+                              onPress: async () => {
+                                try {
+                                  setExecBusy(true);
+                                  const updated = await DealRoomService.submitFinalExecution(id, {
+                                    documentId: selectedExecDocId,
+                                    executionMethod: 'wet_ink_scanned',
+                                    executionDate: new Date().toISOString(),
+                                    notes: execNotes.trim() || undefined,
+                                  });
+                                  setRoom(updated);
+                                  setExecNotes('');
+                                  Alert.alert('Submitted', 'Executed agreement submitted for admin review.');
+                                } catch (err: any) {
+                                  Alert.alert('Submission Failed', err?.message || 'Unable to submit executed agreement.');
+                                } finally {
+                                  setExecBusy(false);
+                                }
+                              },
+                            },
+                          ]
+                        );
+                      }}
+                    />
+                  </View>
+                )}
+
+              {room.finalExecution.status === 'pending_review' &&
+                ['admin', 'super_admin'].includes(String(user?.role || '').toLowerCase()) && (
+                  <View style={{ marginTop: spacing.md, gap: spacing.sm }}>
+                    <TextInput
+                      value={execReviewNotes}
+                      onChangeText={setExecReviewNotes}
+                      placeholder="Admin review notes (required for rejection, min 5 chars)"
+                      style={{
+                        borderWidth: 1,
+                        borderColor: colors.border,
+                        borderRadius: borderRadius.md,
+                        padding: spacing.sm,
+                        color: colors.text.primary,
+                      }}
+                    />
+                    <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+                      <Button
+                        title="Approve & Finalize"
+                        size="sm"
+                        loading={execBusy}
+                        disabled={execBusy}
+                        onPress={() => {
+                          if (!id) return;
+                          Alert.alert(
+                            'Approve Final Execution',
+                            'Approve executed agreement and finalize this Deal Room?',
+                            [
+                              { text: 'Cancel', style: 'cancel' },
+                              {
+                                text: 'Approve',
+                                onPress: async () => {
+                                  try {
+                                    setExecBusy(true);
+                                    const updated = await DealRoomService.reviewFinalExecution(id, {
+                                      status: 'APPROVED',
+                                      expectedDocumentVersion: room.finalExecution?.documentVersion || 1,
+                                      expectedDocumentHash: room.finalExecution?.documentHash || '',
+                                      adminReviewedConfirmed: true,
+                                      reviewerNotes: execReviewNotes.trim() || undefined,
+                                    });
+                                    setRoom(updated);
+                                    setExecReviewNotes('');
+                                    Alert.alert('Finalized', 'Deal Room finalized and closed won.');
+                                  } catch (err: any) {
+                                    Alert.alert('Approval Failed', err?.message || 'Unable to approve final execution.');
+                                  } finally {
+                                    setExecBusy(false);
+                                  }
+                                },
+                              },
+                            ]
+                          );
+                        }}
+                      />
+                      <Button
+                        title="Reject"
+                        variant="secondary"
+                        size="sm"
+                        disabled={execBusy}
+                        onPress={async () => {
+                          if (!id) return;
+                          if (execReviewNotes.trim().length < 5) {
+                            Alert.alert('Reason Required', 'Enter at least 5 characters explaining the rejection.');
+                            return;
+                          }
+                          try {
+                            setExecBusy(true);
+                            const updated = await DealRoomService.reviewFinalExecution(id, {
+                              status: 'REJECTED',
+                              expectedDocumentVersion: room.finalExecution?.documentVersion || 1,
+                              expectedDocumentHash: room.finalExecution?.documentHash || '',
+                              rejectionReason: execReviewNotes.trim(),
+                            });
+                            setRoom(updated);
+                            setExecReviewNotes('');
+                            Alert.alert('Rejected', 'Executed agreement returned for revision.');
+                          } catch (err: any) {
+                            Alert.alert('Rejection Failed', err?.message || 'Unable to reject.');
+                          } finally {
+                            setExecBusy(false);
+                          }
+                        }}
+                      />
+                    </View>
+                  </View>
+                )}
             </Card>
           )}
 

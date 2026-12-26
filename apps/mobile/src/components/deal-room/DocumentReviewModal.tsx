@@ -7,14 +7,32 @@ import {
   Pressable,
   TextInput,
   ScrollView,
+  Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
 import { colors, typography, spacing, borderRadius } from '../../theme';
 import { DealDocument, DealDocumentStatus } from '../../types/dealRoom';
+import { DealRoomService } from '../../services/dealRoomService';
 import { Button } from '../Button';
+
+const DILIGENCE_PILLAR_OPTIONS = [
+  { id: 'dd-brand-legal', label: 'Brand Legal & Incorporation' },
+  { id: 'dd-trademark', label: 'Trademark & IP' },
+  { id: 'dd-franchise-agreement', label: 'Franchise Agreement & Terms' },
+  { id: 'dd-fees-royalties', label: 'Fees & Royalties' },
+  { id: 'dd-financials', label: 'Financial Statements' },
+  { id: 'dd-outlet-performance', label: 'Outlet Performance' },
+  { id: 'dd-location-feasibility', label: 'Location Feasibility' },
+  { id: 'dd-property-lease', label: 'Property & Lease' },
+  { id: 'dd-licenses-approvals', label: 'Licenses & Approvals' },
+  { id: 'dd-training-operations', label: 'Training & Operations' },
+  { id: 'dd-investor-readiness', label: 'Investor Readiness' },
+];
 
 interface DocumentReviewModalProps {
   visible: boolean;
+  roomId?: string;
   doc: DealDocument | null;
   currentUserId?: string;
   currentUserRole?: string;
@@ -52,6 +70,7 @@ function formatIst(iso?: string): string {
 
 export const DocumentReviewModal: React.FC<DocumentReviewModalProps> = ({
   visible,
+  roomId,
   doc,
   currentUserId,
   currentUserRole,
@@ -67,6 +86,11 @@ export const DocumentReviewModal: React.FC<DocumentReviewModalProps> = ({
   const [reviewerNotes, setReviewerNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [versionNote, setVersionNote] = useState('');
+  const [uploadingVersion, setUploadingVersion] = useState(false);
+  const [selectedPillars, setSelectedPillars] = useState<string[]>([]);
+  const [pillarJustification, setPillarJustification] = useState('');
+  const [savingPillars, setSavingPillars] = useState(false);
 
   useEffect(() => {
     setMode(null);
@@ -74,7 +98,16 @@ export const DocumentReviewModal: React.FC<DocumentReviewModalProps> = ({
     setRejectionReason('');
     setReviewerNotes('');
     setErrorMessage('');
-  }, [doc?._id, visible]);
+    setVersionNote('');
+    const currentVer = Number(doc?.currentVersion || 1);
+    const activeAdditional = Array.isArray(doc?.additionalAuthorizedPillars)
+      ? doc!.additionalAuthorizedPillars
+          .filter((ap) => ap?.itemId && (ap.documentVersion === undefined || Number(ap.documentVersion) === currentVer))
+          .map((ap) => String(ap.itemId))
+      : [];
+    setSelectedPillars(activeAdditional);
+    setPillarJustification('');
+  }, [doc?._id, doc?.currentVersion, visible]);
 
   if (!doc) return null;
 
@@ -93,6 +126,82 @@ export const DocumentReviewModal: React.FC<DocumentReviewModalProps> = ({
     doc.status !== 'REJECTED' &&
     doc.status !== 'SUPERSEDED';
   const canMarkUnderReview = doc.status === 'SUBMITTED' || doc.status === 'REJECTED';
+
+  const isAdminActor = roleLower === 'admin' || roleLower === 'super_admin';
+  const canUploadNewVersion =
+    Boolean(roomId) &&
+    doc.status !== 'SUPERSEDED' &&
+    (isAdminActor ||
+      roleLower === 'broker' ||
+      roleLower === 'business_owner' ||
+      roleLower === 'brand_owner' ||
+      Boolean(doc.uploadedBy?._id && currentUserId && String(doc.uploadedBy._id) === String(currentUserId)));
+
+  const handleUploadNewVersion = async () => {
+    if (!roomId || uploadingVersion) return;
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: ['application/pdf'],
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled || !picked.assets?.[0]) return;
+      const asset = picked.assets[0];
+      setUploadingVersion(true);
+      setErrorMessage('');
+      await DealRoomService.uploadDocumentVersion(
+        roomId,
+        doc._id,
+        {
+          uri: asset.uri,
+          name: asset.name || 'document-update.pdf',
+          mimeType: asset.mimeType || 'application/pdf',
+        },
+        versionNote.trim() || undefined
+      );
+      setVersionNote('');
+      await onRefresh();
+      Alert.alert('Version Uploaded', 'New document version uploaded and queued for review.');
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Failed to upload document version.');
+    } finally {
+      setUploadingVersion(false);
+    }
+  };
+
+  const handleSavePillarSharing = async () => {
+    if (!roomId || savingPillars) return;
+    if (pillarJustification.trim().length < 5) {
+      setErrorMessage('Enter a sharing/revocation justification (min 5 characters).');
+      return;
+    }
+    Alert.alert(
+      'Update Pillar Sharing',
+      `Apply ${selectedPillars.length} additional authorized pillar(s) for v${doc.currentVersion}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Save Sharing',
+          onPress: async () => {
+            try {
+              setSavingPillars(true);
+              setErrorMessage('');
+              await DealRoomService.updateDocumentPillarAssignments(roomId, doc._id, {
+                additionalPillars: selectedPillars,
+                justification: pillarJustification.trim(),
+              });
+              setPillarJustification('');
+              await onRefresh();
+              Alert.alert('Sharing Updated', 'Authorized diligence pillars updated for this version.');
+            } catch (err: any) {
+              setErrorMessage(err?.message || 'Failed to update pillar sharing.');
+            } finally {
+              setSavingPillars(false);
+            }
+          },
+        },
+      ]
+    );
+  };
 
   const handleMarkUnderReview = async () => {
     setSubmitting(true);
@@ -284,6 +393,95 @@ export const DocumentReviewModal: React.FC<DocumentReviewModalProps> = ({
             {Boolean(errorMessage) && (
               <View style={styles.errorBox}>
                 <Text style={styles.errorText}>{errorMessage}</Text>
+              </View>
+            )}
+
+            {/* Version History & New Version Upload */}
+            {Array.isArray(doc.versions) && doc.versions.length > 0 && (
+              <View style={styles.formSection}>
+                <Text style={styles.inputLabel}>Version History ({doc.versions.length})</Text>
+                {doc.versions.map((ver, idx) => (
+                  <Text key={idx} style={styles.metaText}>
+                    • v{ver.versionNumber}: {ver.changeNote || 'Uploaded'} ({formatIst(ver.uploadedAt)})
+                  </Text>
+                ))}
+              </View>
+            )}
+
+            {canUploadNewVersion && (
+              <View style={styles.formSection}>
+                <Text style={styles.inputLabel}>Upload New Version (PDF)</Text>
+                <TextInput
+                  style={styles.textArea}
+                  value={versionNote}
+                  onChangeText={setVersionNote}
+                  placeholder="Optional version change note..."
+                />
+                <Button
+                  title={uploadingVersion ? 'Uploading Version...' : 'Select PDF & Upload New Version'}
+                  variant="secondary"
+                  size="sm"
+                  loading={uploadingVersion}
+                  disabled={uploadingVersion}
+                  onPress={handleUploadNewVersion}
+                />
+              </View>
+            )}
+
+            {/* Admin-Only Multi-Pillar Evidence Sharing */}
+            {isAdminActor && !isAgreementDoc && Boolean(roomId) && doc.status !== 'SUPERSEDED' && (
+              <View style={styles.formSection}>
+                <Text style={styles.inputLabel}>
+                  Manage Additional Authorized Pillars (v{doc.currentVersion})
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {DILIGENCE_PILLAR_OPTIONS.filter((p) => p.id !== doc.relatedDiligenceItem).map((p) => {
+                    const active = selectedPillars.includes(p.id);
+                    return (
+                      <Pressable
+                        key={p.id}
+                        onPress={() =>
+                          setSelectedPillars((prev) =>
+                            prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]
+                          )
+                        }
+                        style={{
+                          paddingHorizontal: 8,
+                          paddingVertical: 5,
+                          borderRadius: borderRadius.sm,
+                          borderWidth: 1,
+                          borderColor: active ? colors.primary.DEFAULT : colors.border,
+                          backgroundColor: active ? '#EFF6FF' : colors.background,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '600',
+                            color: active ? colors.primary.DEFAULT : colors.text.secondary,
+                          }}
+                        >
+                          {active ? '✓ ' : ''}{p.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <TextInput
+                  style={styles.textArea}
+                  value={pillarJustification}
+                  onChangeText={setPillarJustification}
+                  placeholder="Justification for sharing or revoking pillars (min 5 chars)..."
+                  multiline
+                />
+                <Button
+                  title={savingPillars ? 'Saving Sharing...' : 'Save Pillar Sharing'}
+                  variant="secondary"
+                  size="sm"
+                  loading={savingPillars}
+                  disabled={savingPillars}
+                  onPress={handleSavePillarSharing}
+                />
               </View>
             )}
           </ScrollView>

@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState, ReactNode } from
 import { User } from '../types/auth';
 import { AuthService } from '../services/authService';
 import { SecureStorageService } from '../services/secureStorage';
+import { registerDevicePushToken, unregisterDevicePushToken } from '../services/pushNotificationService';
 
 interface AuthContextType {
   user: User | null;
@@ -63,6 +64,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setBusinessProfile(data.businessProfile || null);
         setInvestorProfile(data.investorProfile || null);
       } catch {}
+      void registerDevicePushToken();
       return loggedUser;
     } finally {
       setIsLoading(false);
@@ -91,6 +93,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const logout = async (): Promise<void> => {
     setIsLoading(true);
     try {
+      await unregisterDevicePushToken();
       await AuthService.logout();
       setUser(null);
       setToken(null);

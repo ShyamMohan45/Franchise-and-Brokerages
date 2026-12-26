@@ -175,7 +175,7 @@ export default function InvestorDashboard() {
               <View style={styles.profileItem}>
                 <Text style={styles.profileLabel}>Preferred Industries</Text>
                 <Text style={styles.profileValue}>
-                  {investorProfile?.targetIndustries?.join(', ') || 'F&B, Retail, Healthcare'}
+                  {investorProfile?.preferredIndustries?.join(', ') || 'F&B, Retail, Healthcare'}
                 </Text>
               </View>
             </View>

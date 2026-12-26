@@ -78,8 +78,8 @@ export default function NotificationPreferencesScreen() {
         <Card style={styles.card}>
           <View style={styles.row}>
             <View style={styles.textContainer}>
-              <Text style={styles.itemTitle}>Push & In-App Alerts</Text>
-              <Text style={styles.itemDesc}>Receive alerts within the mobile application</Text>
+              <Text style={styles.itemTitle}>In-App Alerts</Text>
+              <Text style={styles.itemDesc}>Receive alerts within the notification center</Text>
             </View>
             <Switch
               value={form.inAppNotifications}

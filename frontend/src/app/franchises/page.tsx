@@ -401,7 +401,7 @@ export default function FranchisesMarketplacePage() {
           <div className="flex items-center gap-3">
             {compareIds.length > 0 && (
               <Link
-                href="/compare"
+                href={`/compare?ids=${encodeURIComponent(compareIds.join(","))}`}
                 className="bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 px-4 text-xs font-bold rounded-xl shadow transition-colors flex items-center gap-1.5"
               >
                 <Scale className="w-4 h-4" />
@@ -864,29 +864,6 @@ export default function FranchisesMarketplacePage() {
                 </button>
               </div>
             </div>
-          </div>
-        )}
-
-        {/* Pagination Bar */}
-        {totalPages > 1 && (
-          <div className="flex items-center justify-center gap-3 pt-6">
-            <button
-              onClick={() => setPage((prev) => Math.max(prev - 1, 1))}
-              disabled={page === 1}
-              className="p-2.5 rounded-lg border border-[#E7ECF2] bg-white disabled:opacity-40 hover:bg-[#F8FAFC] text-[#14243A] transition-colors"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="text-xs font-bold text-[#14243A] px-4">
-              Page {page} of {totalPages}
-            </span>
-            <button
-              onClick={() => setPage((prev) => Math.min(prev + 1, totalPages))}
-              disabled={page === totalPages}
-              className="p-2.5 rounded-lg border border-[#E7ECF2] bg-white disabled:opacity-40 hover:bg-[#F8FAFC] text-[#14243A] transition-colors"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
           </div>
         )}
 

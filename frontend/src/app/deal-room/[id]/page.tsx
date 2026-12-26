@@ -115,6 +115,9 @@ interface Signatory {
   confirmationMethod?: string;
   agreementDocumentHash?: string;
   consentAccepted?: boolean;
+  otpVerifiedAt?: string;
+  declinedAt?: string;
+  declinedReason?: string;
 }
 
 interface Milestone {
@@ -166,6 +169,17 @@ interface DealRoomDetail {
     rejectionReason?: string;
     reviewerNotes?: string;
     requireBrokerApproval?: boolean;
+    otpRequired?: boolean;
+    activeOtpChallenge?: {
+      challengeId: string;
+      maskedEmail: string;
+      expiresAt: string;
+      resendAvailableAt: string;
+      attemptsRemaining: number;
+      resendsRemaining: number;
+    } | null;
+    cancelledAt?: string;
+    cancellationReason?: string;
     commerciallyConfirmedAt?: string;
     currentUserHasReviewed?: boolean;
     currentUserHasConfirmed?: boolean;
@@ -183,6 +197,18 @@ interface DealRoomDetail {
     investmentRange?: { min: number; max: number };
   };
   franchisor?: { fullName: string; email: string };
+  finalExecution?: {
+    enabled?: boolean;
+    status?: string;
+    documentId?: string;
+    documentTitle?: string;
+    documentVersion?: number;
+    documentHash?: string;
+    executionNotes?: string;
+    reviewNotes?: string;
+    submittedAt?: string;
+    reviewedAt?: string;
+  };
   businessOwner?: { fullName: string; email: string };
   investor?: { fullName: string; email: string };
   broker?: { fullName: string; email: string };
@@ -201,6 +227,25 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const [meetings, setMeetings] = useState<DealMeeting[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'checklist' | 'documents' | 'chat' | 'meetings' | 'esign'>('checklist');
+  const [otpCodeInput, setOtpCodeInput] = useState('');
+  const [otpRequesting, setOtpRequesting] = useState(false);
+  const [otpError, setOtpError] = useState('');
+  const [otpSuccess, setOtpSuccess] = useState('');
+  const [otpCooldownSec, setOtpCooldownSec] = useState(0);
+  const [otpExpirySec, setOtpExpirySec] = useState(0);
+  const [declineModalOpen, setDeclineModalOpen] = useState(false);
+  const [declineReason, setDeclineReason] = useState('');
+  const [declining, setDeclining] = useState(false);
+  const [declineError, setDeclineError] = useState('');
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState('');
+  const [finalExecDocId, setFinalExecDocId] = useState('');
+  const [finalExecNotes, setFinalExecNotes] = useState('');
+  const [finalExecReviewNotes, setFinalExecReviewNotes] = useState('');
+  const [finalExecBusy, setFinalExecBusy] = useState(false);
+  const [finalExecError, setFinalExecError] = useState('');
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -560,9 +605,67 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     }
   };
 
+  useEffect(() => {
+    const challenge = room?.signatureRequest?.activeOtpChallenge;
+    if (!challenge) {
+      setOtpCooldownSec(0);
+      setOtpExpirySec(0);
+      return;
+    }
+    const updateCountdowns = () => {
+      const now = Date.now();
+      const exp = Math.max(0, Math.ceil((new Date(challenge.expiresAt).getTime() - now) / 1000));
+      const cool = Math.max(0, Math.ceil((new Date(challenge.resendAvailableAt).getTime() - now) / 1000));
+      setOtpExpirySec(exp);
+      setOtpCooldownSec(cool);
+    };
+    updateCountdowns();
+    const timer = setInterval(updateCountdowns, 1000);
+    return () => clearInterval(timer);
+  }, [room?.signatureRequest?.activeOtpChallenge?.challengeId, room?.signatureRequest?.activeOtpChallenge?.expiresAt, room?.signatureRequest?.activeOtpChallenge?.resendAvailableAt]);
+
+  const handleRequestOtp = async () => {
+    if (otpRequesting || otpCooldownSec > 0) return;
+    const sigReq = room?.signatureRequest;
+    if (!sigReq?.agreementDocumentId || !sigReq?.agreementDocumentHash) {
+      setOtpError('An approved agreement draft must be loaded before requesting a verification code.');
+      return;
+    }
+    setOtpRequesting(true);
+    setOtpError('');
+    setOtpSuccess('');
+    try {
+      const res = await api.post<any>(`/deal-rooms/${roomId}/agreement/otp/request`, {
+        agreementVersion: sigReq.agreementVersion || 1,
+        agreementDocumentId: sigReq.agreementDocumentId,
+        agreementDocumentVersion: sigReq.agreementDocumentVersion || 1,
+        agreementDocumentHash: sigReq.agreementDocumentHash,
+      });
+      if (res.success) {
+        setOtpSuccess(res.message || 'Verification code sent to your registered email.');
+        await fetchRoomData();
+      } else {
+        setOtpError(res.message || 'Unable to send verification code.');
+      }
+    } catch (err: any) {
+      if (err instanceof ApiRequestError && err.status === 409) {
+        await fetchRoomData();
+      }
+      setOtpError(err?.message || 'Unable to send verification code. Please check your connection.');
+    } finally {
+      setOtpRequesting(false);
+    }
+  };
+
   const handleSignDocument = async () => {
+    if (signing) return;
     if (!signConsentChecked) {
       setSignError('Please check the explicit commercial acknowledgment box before confirming.');
+      return;
+    }
+    const cleanOtp = otpCodeInput.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setSignError('Please enter the 6-digit email verification code sent to your registered email.');
       return;
     }
     setSigning(true);
@@ -574,27 +677,138 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
         agreementDocumentVersion: room?.signatureRequest?.agreementDocumentVersion,
         agreementDocumentHash: room?.signatureRequest?.agreementDocumentHash,
         consentAccepted: true,
+        otpCode: cleanOtp,
       });
       if (data.success) {
         setSignSuccess(true);
         setSignConsentChecked(false);
+        setOtpCodeInput('');
+        setOtpSuccess('');
         await fetchRoomData();
       } else {
         setSignError(data.message || 'Unable to confirm agreement.');
       }
     } catch (err: any) {
-      if (err instanceof ApiRequestError && err.status === 409) {
+      if (err instanceof ApiRequestError && (err.status === 409 || err.code === 'OTP_PREREQUISITES_CHANGED' || err.code === 'OTP_INVALIDATED')) {
         setSignConsentChecked(false);
+        setOtpCodeInput('');
         await fetchRoomData();
-        setSignError(
-          err?.message ||
-            'Agreement document or version changed. Latest details have been loaded — please review before confirming.'
-        );
-      } else {
-        setSignError(err?.message || 'Unable to record agreement confirmation.');
       }
+      setSignError(err?.message || 'Unable to record agreement confirmation.');
     } finally {
       setSigning(false);
+    }
+  };
+
+  const handleDeclineAgreement = async () => {
+    if (declining) return;
+    if (declineReason.trim().length < 5) {
+      setDeclineError('Please enter a decline reason (at least 5 characters).');
+      return;
+    }
+    setDeclining(true);
+    setDeclineError('');
+    try {
+      const res = await api.post(`/deal-rooms/${roomId}/agreement/decline`, {
+        reason: declineReason.trim(),
+      });
+      if (res.success) {
+        setDeclineModalOpen(false);
+        setDeclineReason('');
+        setOtpCodeInput('');
+        await fetchRoomData();
+      } else {
+        setDeclineError(res.message || 'Unable to decline agreement.');
+      }
+    } catch (err: any) {
+      setDeclineError(err?.message || 'Unable to decline agreement.');
+    } finally {
+      setDeclining(false);
+    }
+  };
+
+  const handleCancelAgreement = async () => {
+    if (cancelling) return;
+    if (cancelReason.trim().length < 5) {
+      setCancelError('Please enter a cancellation reason (at least 5 characters).');
+      return;
+    }
+    setCancelling(true);
+    setCancelError('');
+    try {
+      const res = await api.post(`/deal-rooms/${roomId}/agreement/cancel`, {
+        reason: cancelReason.trim(),
+      });
+      if (res.success) {
+        setCancelModalOpen(false);
+        setCancelReason('');
+        setOtpCodeInput('');
+        await fetchRoomData();
+      } else {
+        setCancelError(res.message || 'Unable to cancel agreement workflow.');
+      }
+    } catch (err: any) {
+      setCancelError(err?.message || 'Unable to cancel agreement workflow.');
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handleSubmitFinalExecution = async () => {
+    if (finalExecBusy) return;
+    if (!finalExecDocId) {
+      setFinalExecError('Select an uploaded EXECUTED_AGREEMENT PDF document first.');
+      return;
+    }
+    setFinalExecBusy(true);
+    setFinalExecError('');
+    try {
+      const res = await api.post(`/deal-rooms/${roomId}/final-execution/submit`, {
+        documentId: finalExecDocId,
+        executionMethod: 'wet_ink_scanned',
+        executionDate: new Date().toISOString(),
+        notes: finalExecNotes.trim() || undefined,
+      });
+      if (res.success) {
+        setFinalExecNotes('');
+        await fetchRoomData();
+      } else {
+        setFinalExecError(res.message || 'Failed to submit executed agreement.');
+      }
+    } catch (err: any) {
+      setFinalExecError(err?.message || 'Failed to submit executed agreement.');
+    } finally {
+      setFinalExecBusy(false);
+    }
+  };
+
+  const handleReviewFinalExecution = async (decision: 'approved' | 'rejected') => {
+    if (finalExecBusy) return;
+    if (decision === 'rejected' && finalExecReviewNotes.trim().length < 5) {
+      setFinalExecError('Please enter review notes (at least 5 characters) when rejecting.');
+      return;
+    }
+    setFinalExecBusy(true);
+    setFinalExecError('');
+    try {
+      const res = await api.patch(`/deal-rooms/${roomId}/final-execution/review`, {
+        status: decision === 'approved' ? 'APPROVED' : 'REJECTED',
+        expectedDocumentVersion: room?.finalExecution?.documentVersion || 1,
+        expectedDocumentHash: room?.finalExecution?.documentHash || '',
+        adminReviewedConfirmed: decision === 'approved',
+        reviewerNotes: decision === 'approved' ? finalExecReviewNotes.trim() || undefined : undefined,
+        rejectionReason: decision === 'rejected' ? finalExecReviewNotes.trim() : undefined,
+      });
+      if (res.success) {
+        setFinalExecReviewNotes('');
+        await fetchRoomData();
+      } else {
+        setFinalExecError(res.message || 'Failed to review final execution.');
+      }
+    } catch (err: any) {
+      setFinalExecError(err?.message || 'Failed to review final execution.');
+    } finally {
+      setFinalExecBusy(false);
     }
   };
 
@@ -1542,20 +1756,82 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                 </div>
               )}
 
+              {sigStatus === 'cancelled' && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 space-y-1">
+                  <strong className="block">Agreement Workflow Cancelled</strong>
+                  <p>{sigReq?.cancellationReason || 'This agreement workflow was cancelled by an Administrator.'}</p>
+                </div>
+              )}
+
               {isRequiredSignatory ? (
                 <>
                   {!isFinalizedOrConfirmed && !hasConfirmed && (
-                    <label className="flex items-start gap-2.5 p-3 bg-[#F8FAFC] border border-[#E7ECF2] rounded-xl text-xs text-[#14243A] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={signConsentChecked}
-                        onChange={(e) => setSignConsentChecked(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#315EFB] focus:ring-[#315EFB]"
-                      />
-                      <span>
-                        I have reviewed the bound agreement draft PDF (v{sigReq?.agreementVersion || 1}) and record my explicit commercial acknowledgment. I understand final statutory execution requires separate formal completion.
-                      </span>
-                    </label>
+                    <>
+                      <label className="flex items-start gap-2.5 p-3 bg-[#F8FAFC] border border-[#E7ECF2] rounded-xl text-xs text-[#14243A] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={signConsentChecked}
+                          onChange={(e) => setSignConsentChecked(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#315EFB] focus:ring-[#315EFB]"
+                        />
+                        <span>
+                          I have reviewed the bound agreement draft PDF (v{sigReq?.agreementVersion || 1}) and record my explicit commercial acknowledgment. I understand final statutory execution requires separate formal completion.
+                        </span>
+                      </label>
+
+                      <div className="p-4 bg-[#EFF4FF]/60 border border-[#BFD3FE] rounded-xl space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-bold text-[#14243A]">Email OTP Verification (Commercial Acknowledgment)</div>
+                            <p className="text-[11px] text-[#64748B]">
+                              {sigReq?.activeOtpChallenge
+                                ? `Active 6-digit code sent to ${sigReq.activeOtpChallenge.maskedEmail} • Expires in ${Math.floor(otpExpirySec / 60)}:${String(otpExpirySec % 60).padStart(2, '0')} • ${sigReq.activeOtpChallenge.attemptsRemaining} attempts left`
+                                : 'Request a single-use 6-digit verification code sent to your registered email address.'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleRequestOtp}
+                            disabled={otpRequesting || otpCooldownSec > 0 || missingPrereqs.length > 0 || String(sigReq?.documentStatus || '').toUpperCase() !== 'APPROVED' || !hasReviewed}
+                            className="px-3 py-1.5 rounded-lg bg-[#14243A] text-white text-xs font-semibold hover:bg-[#1E3352] disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            {otpRequesting
+                              ? 'Sending...'
+                              : otpCooldownSec > 0
+                              ? `Resend in ${otpCooldownSec}s`
+                              : sigReq?.activeOtpChallenge
+                              ? 'Resend 6-Digit Code'
+                              : 'Send 6-Digit Code'}
+                          </button>
+                        </div>
+
+                        {otpError && (
+                          <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700">
+                            {otpError}
+                          </div>
+                        )}
+                        {otpSuccess && (
+                          <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-700">
+                            {otpSuccess}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-3">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            value={otpCodeInput}
+                            onChange={(e) => setOtpCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            placeholder="Enter 6-digit OTP"
+                            className="w-44 px-3 py-2 border border-[#CBD5E1] rounded-lg text-sm font-mono tracking-widest text-center bg-white text-[#14243A]"
+                          />
+                          <span className="text-[11px] text-[#64748B]">
+                            Internal commercial acknowledgment verification only — not a certified statutory electronic signature.
+                          </span>
+                        </div>
+                      </div>
+                    </>
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
@@ -1570,29 +1846,225 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                         consentChecked: signConsentChecked,
                       })}
                     </span>
-                    <button
-                      onClick={handleSignDocument}
-                      disabled={!canConfirm}
-                      className="btn-primary py-2.5 px-6 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      <PenTool className="w-3.5 h-3.5 mr-1" />
-                      {signing
-                        ? 'Recording Confirmation...'
-                        : sigStatus === 'commercially_confirmed'
-                        ? '✓ Awaiting Final Execution'
-                        : sigStatus === 'completed'
-                        ? '✓ Finalized'
-                        : hasConfirmed
-                        ? '✓ Your Confirmation Recorded'
-                        : 'Confirm Commercial Agreement'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!isFinalizedOrConfirmed && !hasConfirmed && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeclineError('');
+                            setDeclineReason('');
+                            setDeclineModalOpen(true);
+                          }}
+                          className="px-4 py-2.5 rounded-xl border border-rose-300 text-rose-700 text-xs font-semibold hover:bg-rose-50"
+                        >
+                          Decline Agreement
+                        </button>
+                      )}
+                      <button
+                        onClick={handleSignDocument}
+                        disabled={!canConfirm || !/^\d{6}$/.test(otpCodeInput.trim())}
+                        className="btn-primary py-2.5 px-6 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <PenTool className="w-3.5 h-3.5 mr-1" />
+                        {signing
+                          ? 'Verifying & Confirming...'
+                          : sigStatus === 'commercially_confirmed'
+                          ? '✓ Awaiting Final Execution'
+                          : sigStatus === 'completed'
+                          ? '✓ Finalized'
+                          : hasConfirmed
+                          ? '✓ Your Confirmation Recorded'
+                          : 'Verify OTP & Confirm'}
+                      </button>
+                    </div>
                   </div>
                 </>
               ) : (
-                <div className="p-3 bg-slate-50 border border-[#E7ECF2] rounded-xl text-xs text-[#64748B]">
-                  {isAdminViewer
-                    ? 'Administrator view: You can review and approve/reject the agreement draft above. Only required business signatories can record commercial confirmation.'
-                    : 'Your role is not configured as a required signatory for this agreement version. You can monitor confirmation progress above.'}
+                <div className="p-3 bg-slate-50 border border-[#E7ECF2] rounded-xl text-xs text-[#64748B] flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {isAdminViewer
+                      ? 'Administrator view: You can review and approve/reject the agreement draft above. Only required business signatories can record commercial confirmation.'
+                      : 'Your role is not configured as a required signatory for this agreement version. You can monitor confirmation progress above.'}
+                  </span>
+                  {isAdminViewer && sigStatus !== 'completed' && sigStatus !== 'cancelled' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCancelError('');
+                        setCancelReason('');
+                        setCancelModalOpen(true);
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-700 text-xs font-semibold hover:bg-rose-50"
+                    >
+                      Cancel Agreement Workflow
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {declineModalOpen && (
+                <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+                  <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+                    <h3 className="text-base font-bold text-[#14243A]">Decline Agreement Draft</h3>
+                    <p className="text-xs text-[#64748B]">
+                      Provide a clear reason for declining. Active verification codes will be invalidated and counterparties will be notified.
+                    </p>
+                    <textarea
+                      rows={3}
+                      value={declineReason}
+                      onChange={(e) => setDeclineReason(e.target.value)}
+                      placeholder="Reason for declining (min 5 characters)..."
+                      className="w-full px-3 py-2 border border-[#CBD5E1] rounded-xl text-xs text-[#14243A]"
+                    />
+                    {declineError && <p className="text-xs text-rose-600">{declineError}</p>}
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setDeclineModalOpen(false)}
+                        className="px-4 py-2 rounded-lg border border-[#CBD5E1] text-xs font-semibold text-[#14243A]"
+                      >
+                        Back
+                      </button>
+                      <button
+                        type="button"
+                        disabled={declining}
+                        onClick={handleDeclineAgreement}
+                        className="px-4 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        {declining ? 'Declining...' : 'Confirm Decline'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {cancelModalOpen && (
+                <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+                  <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+                    <h3 className="text-base font-bold text-[#14243A]">Cancel Agreement Workflow</h3>
+                    <p className="text-xs text-[#64748B]">
+                      Administrator cancellation voids pending confirmations and invalidates all active verification codes.
+                    </p>
+                    <textarea
+                      rows={3}
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      placeholder="Administrative cancellation reason (min 5 characters)..."
+                      className="w-full px-3 py-2 border border-[#CBD5E1] rounded-xl text-xs text-[#14243A]"
+                    />
+                    {cancelError && <p className="text-xs text-rose-600">{cancelError}</p>}
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCancelModalOpen(false)}
+                        className="px-4 py-2 rounded-lg border border-[#CBD5E1] text-xs font-semibold text-[#14243A]"
+                      >
+                        Back
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cancelling}
+                        onClick={handleCancelAgreement}
+                        className="px-4 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        {cancelling ? 'Cancelling...' : 'Confirm Cancellation'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {room.finalExecution?.enabled && (sigReq?.status === 'commercially_confirmed' || sigReq?.status === 'completed' || room.finalExecution.status !== 'not_started') && (
+                <div className="p-4 bg-[#F8FAFC] border border-[#E7ECF2] rounded-xl space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-[#14243A] flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-[#315EFB]" />
+                      Final Executed Agreement &amp; Deal Closure
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase">
+                      {room.finalExecution.status || 'not_started'}
+                    </span>
+                  </div>
+                  {room.finalExecution.status === 'approved' ? (
+                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900 space-y-1">
+                      <div className="font-bold">Deal Finalized &amp; Closed Won</div>
+                      <p>
+                        Executed document: <strong>{room.finalExecution.documentTitle || 'Executed Agreement'}</strong>
+                        {room.finalExecution.reviewedAt ? ` • Approved ${formatIstTimestamp(room.finalExecution.reviewedAt)}` : ''}
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {['business_owner', 'brand_owner', 'broker', 'admin', 'super_admin'].includes(user?.role || '') && (
+                        <div className="space-y-2">
+                          <label className="block font-semibold text-[#14243A]">
+                            Submit Countersigned Executed Agreement (Upload as EXECUTED_AGREEMENT in Document Vault)
+                          </label>
+                          <div className="flex flex-wrap gap-2">
+                            <select
+                              value={finalExecDocId}
+                              onChange={(e) => setFinalExecDocId(e.target.value)}
+                              className="flex-1 min-w-[220px] px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white text-[#14243A]"
+                            >
+                              <option value="">Select EXECUTED_AGREEMENT PDF...</option>
+                              {documents
+                                .filter((d) => d.category === 'EXECUTED_AGREEMENT')
+                                .map((d) => (
+                                  <option key={d._id} value={d._id}>
+                                    {d.title} (v{d.currentVersion || 1})
+                                  </option>
+                                ))}
+                            </select>
+                            <input
+                              type="text"
+                              value={finalExecNotes}
+                              onChange={(e) => setFinalExecNotes(e.target.value)}
+                              placeholder="Execution notes (optional)"
+                              className="flex-1 min-w-[180px] px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white text-[#14243A]"
+                            />
+                            <button
+                              type="button"
+                              disabled={finalExecBusy}
+                              onClick={handleSubmitFinalExecution}
+                              className="px-4 py-2 rounded-lg bg-[#315EFB] text-white font-semibold disabled:opacity-50"
+                            >
+                              {finalExecBusy ? 'Submitting...' : 'Submit Executed Agreement'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {isAdminViewer && (room.finalExecution.status === 'pending_review' || room.finalExecution.status === 'submitted') && (
+                        <div className="pt-2 border-t border-[#E7ECF2] space-y-2">
+                          <input
+                            type="text"
+                            value={finalExecReviewNotes}
+                            onChange={(e) => setFinalExecReviewNotes(e.target.value)}
+                            placeholder="Admin review notes (required for rejection)"
+                            className="w-full px-3 py-2 border border-[#CBD5E1] rounded-lg bg-white text-[#14243A]"
+                          />
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={finalExecBusy}
+                              onClick={() => handleReviewFinalExecution('approved')}
+                              className="px-4 py-2 rounded-lg bg-emerald-600 text-white font-semibold disabled:opacity-50"
+                            >
+                              Approve &amp; Finalize Deal
+                            </button>
+                            <button
+                              type="button"
+                              disabled={finalExecBusy}
+                              onClick={() => handleReviewFinalExecution('rejected')}
+                              className="px-4 py-2 rounded-lg bg-rose-600 text-white font-semibold disabled:opacity-50"
+                            >
+                              Reject Executed Agreement
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {finalExecError && <p className="text-rose-600 font-medium">{finalExecError}</p>}
                 </div>
               )}
             </div>
