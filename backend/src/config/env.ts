@@ -32,6 +32,11 @@ const envSchema = z
 
     // Resend Email Provider config
     RESEND_API_KEY: z.string().optional(),
+    AGREEMENT_OTP_SECRET: z.string().optional(),
+    ADMIN_ALERT_EMAIL: z.string().optional(),
+    FINAL_EXECUTION_ENABLED: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
 
     // Razorpay Payment Gateway config (INR Indian payments - TEST MODE default)
     RAZORPAY_MODE: z.enum(['test', 'live']).default('test'),
@@ -67,6 +72,9 @@ const envSchema = z
       .default(false),
     REMINDER_POLL_INTERVAL_MS: z.coerce.number().min(10000).default(60000),
     INTERNAL_CRON_SECRET: z.string().optional(),
+    EXPO_PUSH_ENABLED: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
   })
   .superRefine((data, ctx) => {
     if (data.STORAGE_DRIVER === 's3' && !data.AWS_S3_BUCKET) {

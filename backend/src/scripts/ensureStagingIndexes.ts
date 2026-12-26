@@ -14,6 +14,9 @@ import mongoose from 'mongoose';
 import '../models/index';
 import '../models/IntroductionRequest';
 import '../models/WebhookEvent';
+import '../models/AgreementOtpChallenge';
+import '../models/RateLimitBucket';
+import '../models/Counter';
 
 export interface CollectionIndexReport {
   modelName: string;

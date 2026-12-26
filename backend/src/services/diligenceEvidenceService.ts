@@ -4,6 +4,7 @@ import { DealRoom } from '../models/DealRoom';
 import { DueDiligenceChecklist, IDueDiligenceCategoryItem } from '../models/DueDiligenceChecklist';
 import { AuditLog } from '../models/AuditLog';
 import { NotificationService } from './notificationService';
+import { invalidateAgreementOtpsForRoom } from './agreementOtpService';
 import { verifyDocumentStorageReadableAndHash } from './agreementService';
 
 export const PILLAR_ALLOWED_CATEGORIES: Record<string, DealDocumentCategory[]> = {
@@ -557,6 +558,10 @@ export async function invalidateDiligenceForChangedDocument(params: {
   );
 
   if (reopenedItemIds.length > 0) {
+    await invalidateAgreementOtpsForRoom(
+      params.roomId,
+      `Due diligence evidence or eligibility changed (${params.reason}).`
+    );
     try {
       await AuditLog.create({
         actor: params.actorId,

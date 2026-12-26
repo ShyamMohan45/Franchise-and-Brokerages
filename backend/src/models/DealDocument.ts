@@ -5,6 +5,7 @@ export type DealDocumentCategory =
   | 'FRANCHISE_DISCLOSURE'
   | 'FINANCIAL'
   | 'AGREEMENT_DRAFT'
+  | 'EXECUTED_AGREEMENT'
   | 'IDENTITY_BUSINESS'
   | 'PROPERTY_LOCATION'
   | 'DUE_DILIGENCE_EVIDENCE'
@@ -160,6 +161,7 @@ const dealDocumentSchema = new Schema<IDealDocument>(
         'FRANCHISE_DISCLOSURE',
         'FINANCIAL',
         'AGREEMENT_DRAFT',
+        'EXECUTED_AGREEMENT',
         'IDENTITY_BUSINESS',
         'PROPERTY_LOCATION',
         'DUE_DILIGENCE_EVIDENCE',

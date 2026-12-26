@@ -672,9 +672,11 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
 
       expect(res.statusCode).toBe(201);
       expect(res.body.data.storageKey).toBe('local-upload-kept.pdf');
-      expect(res.body.data.fileUrl).toBe('/uploads/local-upload-kept.pdf');
-      // Crucial for local storage: local file is preserved on disk
-      expect(fs.existsSync(tempUploadPath)).toBe(true);
+      expect(res.body.data.fileUrl).toBe('/api/v1/documents/local-upload-kept.pdf/download');
+      // Confidential PDF is stored in PRIVATE_STORAGE_DIR rather than public /uploads
+      const privateSavedPath = path.join(process.cwd(), 'private_storage', 'documents', 'local-upload-kept.pdf');
+      expect(fs.existsSync(privateSavedPath)).toBe(true);
+      try { fs.unlinkSync(privateSavedPath); } catch {}
     });
 
     it('downloadDocument should use res.download for local storage files', async () => {

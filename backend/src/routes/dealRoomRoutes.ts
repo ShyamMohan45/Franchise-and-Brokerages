@@ -22,6 +22,11 @@ import {
   updateDealRoomMeetingStatus,
   acceptDealRoomNda,
   getDealRoomNdaTermsHandler,
+  requestAgreementConfirmationOtp,
+  declineDealRoomAgreement,
+  cancelDealRoomAgreement,
+  submitFinalExecutedAgreement,
+  reviewFinalExecutedAgreement,
 } from '../controllers/dealRoomController';
 import { requireAuth } from '../middleware/auth';
 import { privateDocumentUpload } from '../middleware/privateUpload';
@@ -32,6 +37,10 @@ import {
   updateDocumentPillarAssignmentsSchema,
   updateDiligenceItemSchema,
   createDealMessageSchema,
+  requestAgreementOtpSchema,
+  declineAgreementSchema,
+  cancelAgreementSchema,
+  reviewFinalExecutionSchema,
 } from '../validators/dealRoomValidators';
 
 const router = Router();
@@ -98,7 +107,39 @@ router.post('/:id/meetings/:meetingId/reschedule', requireAuth, rescheduleDealRo
 router.post('/:id/meetings/:meetingId/cancel', requireAuth, cancelDealRoomMeeting);
 router.patch('/:id/meetings/:meetingId/status', requireAuth, updateDealRoomMeetingStatus);
 
-// E-Sign Agreement Execution
+// E-Sign Agreement Execution & OTP Verification
+router.post(
+  '/:id/agreement/otp/request',
+  requireAuth,
+  validate(requestAgreementOtpSchema),
+  requestAgreementConfirmationOtp
+);
+router.post(
+  '/:id/agreement/decline',
+  requireAuth,
+  validate(declineAgreementSchema),
+  declineDealRoomAgreement
+);
+router.post(
+  '/:id/agreement/cancel',
+  requireAuth,
+  validate(cancelAgreementSchema),
+  cancelDealRoomAgreement
+);
 router.post('/:id/sign', requireAuth, signDealRoomDocument);
+
+// Final Legal Execution (disabled by default via FINAL_EXECUTION_ENABLED)
+router.post(
+  '/:id/final-execution/submit',
+  requireAuth,
+  privateDocumentUpload.single('file'),
+  submitFinalExecutedAgreement
+);
+router.patch(
+  '/:id/final-execution/review',
+  requireAuth,
+  validate(reviewFinalExecutionSchema),
+  reviewFinalExecutedAgreement
+);
 
 export default router;

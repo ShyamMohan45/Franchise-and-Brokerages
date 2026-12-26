@@ -25,6 +25,12 @@ export interface IUser extends Document {
   businessProfile?: Types.ObjectId;
   investorProfile?: Types.ObjectId;
   lastLoginAt?: Date;
+  expoPushTokens?: Array<{
+    token: string;
+    platform?: string;
+    deviceId?: string;
+    updatedAt: Date;
+  }>;
   refreshTokenHash?: string;
   passwordResetToken?: string;
   passwordResetExpires?: Date;
@@ -103,6 +109,18 @@ const userSchema = new Schema<IUser>(
     },
     lastLoginAt: {
       type: Date,
+    },
+    expoPushTokens: {
+      type: [
+        {
+          token: { type: String, required: true },
+          platform: { type: String },
+          deviceId: { type: String },
+          updatedAt: { type: Date, default: Date.now },
+        },
+      ],
+      select: false,
+      default: [],
     },
     refreshTokenHash: {
       type: String,

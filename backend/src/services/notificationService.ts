@@ -1,4 +1,5 @@
 import { Notification, INotification, NotificationType } from '../models/Notification';
+import { PushNotificationService } from './pushNotificationService';
 import { Types } from 'mongoose';
 
 export class NotificationService {
@@ -18,7 +19,7 @@ export class NotificationService {
         dedupKey: params.dedupKey,
       });
     }
-    return await Notification.create({
+    const doc = await Notification.create({
       recipient: params.recipient,
       title: params.title,
       message: params.message,
@@ -28,6 +29,14 @@ export class NotificationService {
       metadata: params.metadata,
       isRead: false,
     });
+    void PushNotificationService.dispatchForNotification({
+      recipientId: params.recipient,
+      title: params.title,
+      message: params.message,
+      type: params.type,
+      actionUrl: params.actionUrl,
+    });
+    return doc;
   }
 
   public static async createDeduplicatedNotification(params: {
@@ -58,6 +67,16 @@ export class NotificationService {
         },
         { upsert: true, new: true }
       );
+      if (doc) {
+        void PushNotificationService.dispatchForNotification({
+          recipientId: params.recipient,
+          title: params.title,
+          message: params.message,
+          type: params.type,
+          actionUrl: params.actionUrl,
+          dedupKey: params.dedupKey,
+        });
+      }
       return doc!;
     } catch (err: any) {
       if (err?.code === 11000) {

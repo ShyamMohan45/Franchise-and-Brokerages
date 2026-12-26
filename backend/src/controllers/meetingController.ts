@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { Meeting } from '../models/Meeting';
+import { BrokerageDeal } from '../models/BrokerageDeal';
+import { DealRoom } from '../models/DealRoom';
 import { dispatchMeetingInvitations } from '../services/meetingNotificationService';
 import {
   MeetingLifecycleError,
@@ -27,6 +29,42 @@ export async function scheduleMeeting(req: Request, res: Response): Promise<any>
       requireFutureStart: true,
       requireTitleAndAgenda: true,
     });
+
+    const isAdmin = req.user!.role === 'admin' || req.user!.role === 'super_admin';
+    if (!isAdmin && data.relatedDeal) {
+      const dealDoc = await BrokerageDeal.findById(data.relatedDeal)
+        .select('investor investorUser businessOwner assignedBroker')
+        .lean();
+      const uid = userId.toString();
+      const isDealParty =
+        dealDoc &&
+        [
+          dealDoc.investor?.toString(),
+          dealDoc.businessOwner?.toString(),
+          dealDoc.assignedBroker?.toString(),
+        ].includes(uid);
+      if (!isDealParty) {
+        return sendError(res, 'Unauthorized to schedule a meeting for this deal.', 403);
+      }
+    }
+    if (!isAdmin && data.relatedDealRoom) {
+      const roomDoc = await DealRoom.findById(data.relatedDealRoom)
+        .select('investor franchisor businessOwner broker assignedBroker')
+        .lean();
+      const uid = userId.toString();
+      const isRoomParty =
+        roomDoc &&
+        [
+          roomDoc.investor?.toString(),
+          roomDoc.franchisor?.toString(),
+          roomDoc.businessOwner?.toString(),
+          roomDoc.assignedBroker?.toString(),
+          roomDoc.broker?.toString(),
+        ].includes(uid);
+      if (!isRoomParty) {
+        return sendError(res, 'Unauthorized to schedule a meeting for this Deal Room.', 403);
+      }
+    }
 
     const participants = Array.from(new Set([...(participantIds || []), userId.toString()]));
 

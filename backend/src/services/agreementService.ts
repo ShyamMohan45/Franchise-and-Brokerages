@@ -8,7 +8,9 @@ import { DealRoom, IDealRoom } from '../models/DealRoom';
 import { AuditLog } from '../models/AuditLog';
 import { NotificationService } from './notificationService';
 import { getStorageService } from './storageService';
+import { env } from '../config/env';
 import { hasVerifiedNdaAcceptance } from '../utils/privacyAndAuth';
+import { getActiveOtpMetadataForViewer } from './agreementOtpService';
 
 export const MAX_AGREEMENT_PDF_BYTES = 20 * 1024 * 1024; // 20 MB
 export const MAX_AGREEMENT_PDF_PAGES = 500;
@@ -409,6 +411,9 @@ export async function serializeDealRoomForViewer(
         signedAt: p.signedAt,
         signedVersion: p.signedVersion,
         confirmationMethod: p.confirmationMethod,
+        otpVerifiedAt: p.otpVerifiedAt,
+        declinedAt: p.declinedAt,
+        declinedReason: p.declinedReason,
       }))
     : [];
 
@@ -434,6 +439,11 @@ export async function serializeDealRoomForViewer(
     missingPrerequisites.push('Preview or download the current agreement document before confirming');
   }
 
+  const activeOtpChallenge =
+    currentUserParticipant && !currentUserHasConfirmed
+      ? await getActiveOtpMetadataForViewer(obj._id, viewerId)
+      : null;
+
   obj.signatureRequest = {
     status: sig.status || 'draft',
     documentTitle: boundDoc?.title || sig.documentTitle || 'Franchise Master Development Agreement',
@@ -454,15 +464,50 @@ export async function serializeDealRoomForViewer(
     reviewerNotes: isStaff ? boundDoc?.reviewerNotes : undefined,
     requireBrokerApproval: Boolean(sig.requireBrokerApproval),
     acknowledgmentType: sig.acknowledgmentType || 'INTERNAL_PLATFORM_ACKNOWLEDGMENT',
+    otpRequired: true,
     participants: safeParticipants,
     invalidationHistory: isStaff ? sig.invalidationHistory || [] : undefined,
     commerciallyConfirmedAt: sig.commerciallyConfirmedAt,
     completedAt: sig.completedAt,
+    cancelledAt: sig.cancelledAt,
+    cancellationReason: sig.cancellationReason,
+    activeOtpChallenge,
     currentUserHasReviewed: currentUserReviewed,
     currentUserHasConfirmed,
     currentUserIsRequiredSignatory: Boolean(currentUserParticipant),
     adminHasReviewedCurrentVersion,
     missingPrerequisites,
+  };
+
+  const fe = obj.finalExecution;
+  obj.finalExecution = {
+    enabled: Boolean(env.FINAL_EXECUTION_ENABLED),
+    status: fe?.status || 'not_submitted',
+    documentId: fe?.documentId?.toString() || undefined,
+    documentVersion: fe?.documentVersion,
+    documentHash: fe?.documentHash,
+    executionMethod: fe?.executionMethod,
+    executionDate: fe?.executionDate,
+    submittedBy: fe?.submittedBy?.toString() || undefined,
+    submittedAt: fe?.submittedAt,
+    submissionNotes: fe?.submissionNotes,
+    reviewedBy: fe?.reviewedBy?.toString() || undefined,
+    reviewedAt: fe?.reviewedAt,
+    rejectionReason: fe?.rejectionReason,
+    reviewerNotes: isStaff ? fe?.reviewerNotes : undefined,
+    history: Array.isArray(fe?.history)
+      ? fe.history.map((h: any) => ({
+          action: h.action,
+          actor: h.actor?.toString(),
+          actorRole: h.actorRole,
+          at: h.at,
+          documentId: h.documentId?.toString(),
+          documentVersion: h.documentVersion,
+          documentHash: h.documentHash,
+          executionMethod: h.executionMethod,
+          notes: isStaff ? h.notes : undefined,
+        }))
+      : [],
   };
 
   return obj;

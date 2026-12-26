@@ -10,6 +10,7 @@ import {
   getCommissionPayables,
   getCurrentSubscription,
   cancelSubscription,
+  activateFreeSubscription,
   applyFeaturedSlot,
   getUserPaymentHistory,
   getUserInvoices,
@@ -53,6 +54,7 @@ router.get('/commissions/payments/:paymentId/receipt/pdf', downloadCommissionPay
 
 router.get(['/subscription/current', '/current'], getCurrentSubscription);
 router.post(['/subscription/cancel', '/cancel'], cancelSubscription);
+router.post(['/subscription/activate-free', '/activate-free'], activateFreeSubscription);
 
 router.post('/featured/:id/apply-slot', applyFeaturedSlot);
 

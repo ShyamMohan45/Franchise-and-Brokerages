@@ -34,10 +34,13 @@ const fileFilter = (
     'image/webp',
   ];
 
-  if (allowedMimeTypes.includes(file.mimetype) || file.originalname.toLowerCase().endsWith('.pdf')) {
+  const allowedExtensions = ['.pdf', '.doc', '.docx', '.png', '.jpg', '.jpeg', '.webp'];
+  const ext = path.extname(file.originalname || '').toLowerCase();
+
+  if (allowedMimeTypes.includes(file.mimetype) && allowedExtensions.includes(ext)) {
     cb(null, true);
   } else {
-    cb(new Error('Only PDF documents, Word documents, and images are allowed.'));
+    cb(new Error('Only PDF documents, Word documents, and images with matching extensions are allowed.'));
   }
 };
 

@@ -317,6 +317,8 @@ export class EmailService {
     fullName: string,
     setupUrl: string
   ): Promise<boolean> {
+    const safeName = escapeHtml(fullName);
+    const safeSetupUrl = sanitizeAppLinkUrl(setupUrl) || '';
     return this.sendEmail({
       to,
       subject: 'FranchiseBridge - Broker Account Invitation & Password Setup',
@@ -328,15 +330,15 @@ export class EmailService {
             <div style="font-size: 11px; color: #94A3B8; text-transform: uppercase; margin-top: 4px;">Brokerage Operations Desk</div>
           </div>
           <div style="padding: 28px; background-color: #FFFFFF;">
-            <h2 style="margin: 0 0 12px 0; color: #0F172A; font-size: 18px;">Welcome to FranchiseBridge, ${fullName}</h2>
+            <h2 style="margin: 0 0 12px 0; color: #0F172A; font-size: 18px;">Welcome to FranchiseBridge, ${safeName}</h2>
             <p style="color: #475569; font-size: 14px; line-height: 22px;">
               A Super Administrator has provisioned your <strong>Broker</strong> account. Click below to set your password and activate access:
             </p>
-            <div style="margin: 24px 0; text-align: center;">
-              <a href="${setupUrl}" style="background-color: #3563FF; color: #FFFFFF; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">
+            ${safeSetupUrl ? `<div style="margin: 24px 0; text-align: center;">
+              <a href="${escapeHtml(safeSetupUrl)}" style="background-color: #3563FF; color: #FFFFFF; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">
                 Set Up Broker Password
               </a>
-            </div>
+            </div>` : ''}
             <p style="color: #64748B; font-size: 12px;">This single-use setup link expires in 24 hours.</p>
           </div>
         </div>
@@ -358,11 +360,11 @@ export class EmailService {
       html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: auto; padding: 32px 24px; border: 1px solid #E2E8F0; border-radius: 12px; background-color: #FFFFFF;">
           <h2 style="color: #0F172A; font-size: 20px; margin-bottom: 12px;">New Franchise Inquiry</h2>
-          <p style="color: #475569; font-size: 15px; line-height: 24px;">A new prospective franchisee inquiry has been submitted for <strong>${brandName}</strong>.</p>
+          <p style="color: #475569; font-size: 15px; line-height: 24px;">A new prospective franchisee inquiry has been submitted for <strong>${escapeHtml(brandName)}</strong>.</p>
           <div style="background-color: #F8FAFC; border-radius: 8px; padding: 16px; margin: 20px 0;">
-            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Candidate:</strong> ${investorName}</p>
-            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Target City:</strong> ${city}</p>
-            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Investment Budget:</strong> ${budget}</p>
+            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Candidate:</strong> ${escapeHtml(investorName)}</p>
+            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Target City:</strong> ${escapeHtml(city)}</p>
+            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Investment Budget:</strong> ${escapeHtml(budget)}</p>
           </div>
           <p style="color: #64748B; font-size: 13px;">Manage this candidate via your assigned FranchiseBridge CRM deal pipeline.</p>
         </div>
@@ -378,7 +380,7 @@ export class EmailService {
       html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: auto; padding: 32px 24px; border: 1px solid #E2E8F0; border-radius: 12px; background-color: #FFFFFF;">
           <h2 style="color: #059669; font-size: 20px; margin-bottom: 12px;">Franchise Opportunity Approved</h2>
-          <p style="color: #475569; font-size: 15px; line-height: 24px;">Your listing for <strong>${brandName}</strong> has been approved by the brokerage compliance team and is now actively published on the marketplace.</p>
+          <p style="color: #475569; font-size: 15px; line-height: 24px;">Your listing for <strong>${escapeHtml(brandName)}</strong> has been approved by the brokerage compliance team and is now actively published on the marketplace.</p>
         </div>
       `,
     });
@@ -400,10 +402,10 @@ export class EmailService {
           <h2 style="color: #0F172A; font-size: 20px; margin-bottom: 12px;">Commission Milestone Notice</h2>
           <p style="color: #475569; font-size: 15px; line-height: 24px;">This is a scheduled reminder for an upcoming or pending commission payment milestone.</p>
           <div style="background-color: #F8FAFC; border-radius: 8px; padding: 16px; margin: 20px 0;">
-            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Agreement:</strong> ${agreementNumber}</p>
-            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Milestone:</strong> ${milestoneName}</p>
-            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Amount Due:</strong> ${amountFormatted}</p>
-            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Due Date:</strong> ${dueDateFormatted}</p>
+            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Agreement:</strong> ${escapeHtml(agreementNumber)}</p>
+            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Milestone:</strong> ${escapeHtml(milestoneName)}</p>
+            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Amount Due:</strong> ${escapeHtml(amountFormatted)}</p>
+            <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Due Date:</strong> ${escapeHtml(dueDateFormatted)}</p>
           </div>
         </div>
       `,
@@ -745,12 +747,13 @@ export class EmailService {
     const rows = (params.details || [])
       .map(
         (d) =>
-          `<p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>${d.label}:</strong> ${d.value}</p>`
+          `<p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>${escapeHtml(d.label)}:</strong> ${escapeHtml(d.value)}</p>`
       )
       .join('');
+    const safeCtaUrl = sanitizeAppLinkUrl(params.ctaUrl) || '';
     const ctaHtml =
-      params.ctaUrl && params.ctaLabel
-        ? `<div style="margin: 24px 0;"><a href="${params.ctaUrl}" style="background-color: #3563FF; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">${params.ctaLabel}</a></div>`
+      safeCtaUrl && params.ctaLabel
+        ? `<div style="margin: 24px 0;"><a href="${escapeHtml(safeCtaUrl)}" style="background-color: #3563FF; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">${escapeHtml(params.ctaLabel)}</a></div>`
         : '';
     return this.sendEmail({
       to: params.to,
@@ -761,8 +764,8 @@ export class EmailService {
           <div style="border-bottom: 1px solid #E2E8F0; padding-bottom: 12px; margin-bottom: 16px;">
             <span style="font-size: 18px; font-weight: 700; color: #14243A;">Franchise<span style="color: #3563FF;">Bridge</span></span>
           </div>
-          <h2 style="color: #0F172A; font-size: 20px; margin: 0 0 12px 0;">${params.headline}</h2>
-          <p style="color: #475569; font-size: 14px; line-height: 22px; margin: 0 0 16px 0;">${params.summary}</p>
+          <h2 style="color: #0F172A; font-size: 20px; margin: 0 0 12px 0;">${escapeHtml(params.headline)}</h2>
+          <p style="color: #475569; font-size: 14px; line-height: 22px; margin: 0 0 16px 0;">${escapeHtml(params.summary)}</p>
           ${rows ? `<div style="background-color: #F8FAFC; border-radius: 8px; padding: 16px; margin: 16px 0;">${rows}</div>` : ''}
           ${ctaHtml}
         </div>
@@ -903,6 +906,97 @@ export class EmailService {
     idempotencyKey?: string;
   }): Promise<boolean> {
     const res = await this.sendMeetingReminderEmailDetailed(params);
+    return res.accepted;
+  }
+
+  public static async sendAgreementConfirmationOtpEmailDetailed(params: {
+    to: string;
+    recipientName: string;
+    roomName: string;
+    agreementTitle: string;
+    agreementVersion: number;
+    documentVersion: number;
+    otpCode: string;
+    expiresInMinutes?: number;
+    dealRoomUrl?: string;
+    idempotencyKey?: string;
+  }): Promise<{
+    accepted: boolean;
+    failureClass?: 'transient' | 'permanent' | 'timeout';
+    errorMessage?: string;
+  }> {
+    const expiresMins = params.expiresInMinutes ?? 10;
+    const safeRecipient = escapeHtml(params.recipientName || 'Participant');
+    const safeRoom = escapeHtml(params.roomName || 'Deal Room');
+    const safeTitle = escapeHtml(params.agreementTitle || 'Franchise Agreement Draft');
+    const safeOtp = escapeHtml(params.otpCode);
+    const safeUrl = sanitizeAppLinkUrl(params.dealRoomUrl) || sanitizeAppLinkUrl(env.CLIENT_URL) || 'https://franchisebridge.com';
+
+    const text = [
+      `Hello ${params.recipientName || 'Participant'},`,
+      '',
+      `Use the 6-digit verification code below to confirm your commercial acknowledgment for "${params.agreementTitle}" (Agreement v${params.agreementVersion}, Draft v${params.documentVersion}) in ${params.roomName}:`,
+      '',
+      `Verification Code: ${params.otpCode}`,
+      `Expires in: ${expiresMins} minutes`,
+      '',
+      'IMPORTANT: This verification code is strictly for internal FranchiseBridge commercial acknowledgment verification and does NOT constitute a certified statutory electronic signature.',
+      '',
+      `Open Deal Room: ${safeUrl}`,
+      '',
+      'If you did not request this code, ignore this email and contact your FranchiseBridge advisor immediately.',
+    ].join('\n');
+
+    return this.sendEmailDetailed({
+      to: params.to,
+      subject: `FranchiseBridge Verification Code: Commercial Acknowledgment (v${params.agreementVersion})`,
+      text,
+      idempotencyKey: params.idempotencyKey,
+      html: `
+        <!DOCTYPE html>
+        <html>
+        <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+        <body style="margin: 0; padding: 0; background-color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;">
+          <div style="max-width: 600px; margin: 32px auto; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden;">
+            <div style="background-color: #14243A; padding: 20px 28px;">
+              <span style="font-size: 20px; font-weight: 700; color: #FFFFFF;">Franchise<span style="color: #3563FF;">Bridge</span></span>
+              <span style="display: block; font-size: 11px; color: #94A3B8; text-transform: uppercase; letter-spacing: 0.8px; margin-top: 4px;">Commercial Acknowledgment OTP</span>
+            </div>
+            <div style="padding: 28px;">
+              <p style="color: #334155; font-size: 14px; margin: 0 0 12px 0;">Hello <strong>${safeRecipient}</strong>,</p>
+              <p style="color: #475569; font-size: 14px; line-height: 22px; margin: 0 0 18px 0;">
+                Enter the 6-digit verification code below to record your commercial acknowledgment for <strong>${safeTitle}</strong> (Agreement v${params.agreementVersion}, Draft v${params.documentVersion}) in <strong>${safeRoom}</strong>.
+              </p>
+              <div style="background-color: #EFF4FF; border: 1px solid #BFD3FE; border-radius: 10px; padding: 18px; text-align: center; margin-bottom: 20px;">
+                <div style="font-size: 11px; color: #475569; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 6px;">One-Time Verification Code</div>
+                <div style="font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #14243A; font-family: monospace;">${safeOtp}</div>
+                <div style="font-size: 12px; color: #64748B; margin-top: 8px;">Valid for <strong>${expiresMins} minutes</strong> • Single use only</div>
+              </div>
+              <div style="background-color: #FFFBEB; border: 1px solid #FDE68A; border-radius: 8px; padding: 12px 14px; font-size: 12px; color: #92400E; line-height: 18px; margin-bottom: 20px;">
+                <strong>Internal Commercial Acknowledgment Notice:</strong> This email OTP verifies your platform commercial acknowledgment only and does not constitute a certified statutory electronic signature.
+              </div>
+              <a href="${escapeHtml(safeUrl)}" style="background-color: #14243A; color: #FFFFFF; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block;">Open Deal Room</a>
+            </div>
+          </div>
+        </body>
+        </html>
+      `,
+    });
+  }
+
+  public static async sendAgreementConfirmationOtpEmail(params: {
+    to: string;
+    recipientName: string;
+    roomName: string;
+    agreementTitle: string;
+    agreementVersion: number;
+    documentVersion: number;
+    otpCode: string;
+    expiresInMinutes?: number;
+    dealRoomUrl?: string;
+    idempotencyKey?: string;
+  }): Promise<boolean> {
+    const res = await this.sendAgreementConfirmationOtpEmailDetailed(params);
     return res.accepted;
   }
 }

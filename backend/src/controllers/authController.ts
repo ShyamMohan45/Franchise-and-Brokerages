@@ -4,7 +4,7 @@ import { User } from '../models/User';
 import { BusinessProfile } from '../models/BusinessProfile';
 import { InvestorProfile } from '../models/InvestorProfile';
 import { hashPassword, comparePassword } from '../utils/password';
-import { generateToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt';
+import { generateToken, generateRefreshToken, verifyRefreshToken, verifyToken } from '../utils/jwt';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuditLog } from '../models/AuditLog';
 import { env } from '../config/env';
@@ -68,6 +68,8 @@ export async function register(req: Request, res: Response, next: NextFunction):
     role: user.role,
     tokenVersion: user.tokenVersion ?? 0,
   });
+  user.refreshTokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
+  await user.save();
 
   // Set secure cookie
   res.cookie('fb_token', token, {
@@ -147,6 +149,8 @@ export async function login(req: Request, res: Response, next: NextFunction): Pr
     role: user.role,
     tokenVersion: user.tokenVersion ?? 0,
   });
+  user.refreshTokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
+  await user.save();
 
   res.cookie('fb_token', token, {
     httpOnly: true,
@@ -188,6 +192,44 @@ export async function login(req: Request, res: Response, next: NextFunction): Pr
 }
 
 export async function logout(req: Request, res: Response): Promise<any> {
+  try {
+    let targetUserId: string | null = req.user?._id?.toString() || null;
+    if (!targetUserId) {
+      const bearer = req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : null;
+      const cookieToken = req.cookies?.fb_token || bearer;
+      if (cookieToken) {
+        try {
+          const decoded = verifyToken(cookieToken);
+          targetUserId = decoded?.userId || null;
+        } catch {
+          // Ignore expired/invalid access token on logout
+        }
+      }
+    }
+    if (!targetUserId && typeof req.body?.refreshToken === 'string' && req.body.refreshToken.trim()) {
+      try {
+        const decodedRefresh = verifyRefreshToken(req.body.refreshToken.trim());
+        targetUserId = decodedRefresh?.userId || null;
+      } catch {
+        // Ignore invalid refresh token
+      }
+    }
+    if (targetUserId) {
+      const updateOps: any = {
+        $unset: { refreshTokenHash: 1 },
+        $inc: { tokenVersion: 1 },
+      };
+      if (typeof req.body?.pushToken === 'string' && req.body.pushToken.trim()) {
+        updateOps.$pull = { expoPushTokens: { token: req.body.pushToken.trim() } };
+      }
+      await User.findByIdAndUpdate(targetUserId, updateOps);
+    }
+  } catch {
+    // Always clear cookie even if DB revocation lookup fails
+  }
+
   res.clearCookie('fb_token', {
     httpOnly: true,
     secure: env.NODE_ENV === 'production',
@@ -246,7 +288,7 @@ export async function refreshSession(req: Request, res: Response): Promise<any> 
 
   try {
     const payload = verifyRefreshToken(refreshToken);
-    const user = await User.findById(payload.userId);
+    const user = await User.findById(payload.userId).select('+refreshTokenHash');
     if (
       !user ||
       user.status === 'suspended' ||
@@ -255,12 +297,29 @@ export async function refreshSession(req: Request, res: Response): Promise<any> 
       return sendError(res, 'Invalid refresh token', 401);
     }
 
+    const incomingHash = crypto.createHash('sha256').update(String(refreshToken)).digest('hex');
+    if (
+      !user.refreshTokenHash ||
+      user.refreshTokenHash.length !== incomingHash.length ||
+      !crypto.timingSafeEqual(Buffer.from(user.refreshTokenHash, 'hex'), Buffer.from(incomingHash, 'hex'))
+    ) {
+      return sendError(res, 'Refresh token has been revoked or rotated', 401);
+    }
+
     const token = generateToken({
       userId: user._id.toString(),
       email: user.email,
       role: user.role,
       tokenVersion: user.tokenVersion ?? 0,
     });
+    const nextRefreshToken = generateRefreshToken({
+      userId: user._id.toString(),
+      email: user.email,
+      role: user.role,
+      tokenVersion: user.tokenVersion ?? 0,
+    });
+    user.refreshTokenHash = crypto.createHash('sha256').update(nextRefreshToken).digest('hex');
+    await user.save();
 
     res.cookie('fb_token', token, {
       httpOnly: true,
@@ -269,7 +328,7 @@ export async function refreshSession(req: Request, res: Response): Promise<any> 
       maxAge: 24 * 60 * 60 * 1000,
     });
 
-    return sendSuccess(res, { token }, 'Token refreshed successfully');
+    return sendSuccess(res, { token, refreshToken: nextRefreshToken }, 'Token refreshed successfully');
   } catch (err) {
     return sendError(res, 'Expired or invalid refresh token', 401);
   }
@@ -426,7 +485,15 @@ export async function changePassword(req: Request, res: Response, next: NextFunc
   }
 
   user.passwordHash = await hashPassword(newPassword);
+  user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+  user.refreshTokenHash = undefined;
   await user.save();
+
+  res.clearCookie('fb_token', {
+    httpOnly: true,
+    secure: env.NODE_ENV === 'production',
+    sameSite: env.NODE_ENV === 'production' ? 'none' : 'lax',
+  });
 
   await AuditLog.create({
     actor: user._id,

@@ -17,6 +17,7 @@ import {
   loginSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
+  changePasswordSchema,
 } from '../validators/authValidators';
 
 const router = Router();
@@ -30,6 +31,6 @@ router.post('/forgot-password', validate(forgotPasswordSchema), forgotPassword);
 router.post('/reset-password', validate(resetPasswordSchema), resetPassword);
 router.get('/verify-email', verifyEmail);
 router.get('/verify-email/:token', verifyEmail);
-router.post('/change-password', requireAuth, changePassword);
+router.post('/change-password', requireAuth, validate(changePasswordSchema), changePassword);
 
 export default router;

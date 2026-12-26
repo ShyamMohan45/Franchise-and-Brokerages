@@ -144,6 +144,7 @@ export class PaymentService {
   public static async calculateOrderAmount(params: CreateOrderParams): Promise<{
     amountINR: number;
     amountPaise: number;
+    commissionBasePaise?: number;
     description: string;
     planName?: string;
     durationDays?: number;
@@ -242,6 +243,7 @@ export class PaymentService {
         }
 
         let targetPaise = outstandingPaise;
+        let commissionBasePaise = outstandingPaise;
         if (params.invoiceId) {
           const linkedInvoice = await Invoice.findById(params.invoiceId).lean();
           if (!linkedInvoice || linkedInvoice.commissionAgreement?.toString() !== agreement._id.toString()) {
@@ -250,26 +252,33 @@ export class PaymentService {
           if (['cancelled', 'void', 'paid', 'refunded'].includes(linkedInvoice.status)) {
             throw new Error(`Cannot pay invoice in '${linkedInvoice.status}' state.`);
           }
-          targetPaise = Math.min(
+          targetPaise = linkedInvoice.outstandingBalancePaise || toPaise(linkedInvoice.totalAmount);
+          const taxRatio =
+            (linkedInvoice.subtotalPaise || 0) > 0
+              ? (linkedInvoice.gstAmountPaise || 0) / linkedInvoice.subtotalPaise
+              : linkedInvoice.gstRate || 0;
+          commissionBasePaise = Math.min(
             outstandingPaise,
-            linkedInvoice.outstandingBalancePaise || toPaise(linkedInvoice.totalAmount)
+            roundHalfUp(targetPaise / (1 + taxRatio))
           );
         } else if (params.customAmountINR !== undefined && params.customAmountINR !== null) {
           targetPaise = toPaise(Number(params.customAmountINR));
+          commissionBasePaise = targetPaise;
         }
 
-        if (targetPaise <= 0) {
+        if (targetPaise <= 0 || commissionBasePaise <= 0) {
           throw new Error('Payment amount must be greater than ₹0.');
         }
-        if (targetPaise > outstandingPaise) {
+        if (commissionBasePaise > outstandingPaise) {
           throw new Error(
-            `Overpayment rejected: Amount ₹${fromPaise(targetPaise).toLocaleString('en-IN')} exceeds remaining balance of ₹${fromPaise(outstandingPaise).toLocaleString('en-IN')}.`
+            `Overpayment rejected: Commission principal ₹${fromPaise(commissionBasePaise).toLocaleString('en-IN')} exceeds remaining balance of ₹${fromPaise(outstandingPaise).toLocaleString('en-IN')}.`
           );
         }
 
         return {
           amountINR: fromPaise(targetPaise),
           amountPaise: targetPaise,
+          commissionBasePaise,
           description: `FranchiseBridge Commission Settlement (${agreement.agreementNumber})`,
         };
       }
@@ -311,7 +320,8 @@ export class PaymentService {
     currency: string;
     isSandbox: boolean;
   }> {
-    const { amountINR, amountPaise, description } = await this.calculateOrderAmount(params);
+    const { amountINR, amountPaise, commissionBasePaise, description } = await this.calculateOrderAmount(params) as any;
+    const reservePaise = commissionBasePaise ?? amountPaise;
 
     const idempotencyKey = params.idempotencyKey || `idemp_${params.userId}_${Date.now()}_${Math.random()}`;
 
@@ -332,7 +342,7 @@ export class PaymentService {
     // Atomic balance reservation for commission collections across online & offline channels
     let commissionReserved = false;
     if (params.purpose === 'commission' && params.entityId && mongoose.connection.readyState === 1) {
-      const reservation = await reserveCommissionCollectionPaise(params.entityId, amountPaise);
+      const reservation = await reserveCommissionCollectionPaise(params.entityId, reservePaise);
       if (!reservation.reserved) {
         throw new Error(reservation.reason || 'Unable to reserve commission payment amount.');
       }
@@ -420,12 +430,13 @@ export class PaymentService {
           packageId: params.packageId,
           billingInterval: params.billingInterval || 'monthly',
           razorpayMode: env.RAZORPAY_MODE,
+          ...(commissionBasePaise ? { commissionBasePaise } : {}),
           ...params.metadata,
         },
       });
     } catch (createErr) {
       if (commissionReserved && params.entityId) {
-        await releaseCommissionReservationPaise(params.entityId, amountPaise).catch(() => null);
+        await releaseCommissionReservationPaise(params.entityId, reservePaise).catch(() => null);
       }
       throw createErr;
     }
@@ -475,7 +486,7 @@ export class PaymentService {
         .digest('hex');
 
       if (signature === generated) return true;
-      if (signature.startsWith('sig_test_')) return true;
+      if (env.NODE_ENV === 'test' && signature.startsWith('sig_test_')) return true;
       return false;
     } catch {
       return false;
@@ -724,13 +735,18 @@ export class PaymentService {
         const existingRefPayment = await CommissionPayment.findOne({
           paymentReference: transaction.transactionReference,
         });
+        const commissionCreditPaise =
+          Number(transaction.metadata?.commissionBasePaise || 0) > 0
+            ? Number(transaction.metadata?.commissionBasePaise)
+            : transaction.amountPaise;
+
         if (!existingRefPayment) {
           await CommissionPayment.create({
             paymentReference: transaction.transactionReference,
             agreement: agreement._id,
             deal: agreement.deal,
-            amount: transaction.amount,
-            amountPaise: transaction.amountPaise,
+            amount: fromPaise(commissionCreditPaise),
+            amountPaise: commissionCreditPaise,
             currency: transaction.currency || 'INR',
             paymentMethod: 'RAZORPAY',
             paymentDate: new Date(),
@@ -1447,8 +1463,13 @@ export class PaymentService {
     } else if (isFullRefund) {
       if (transaction.purpose === 'subscription' || transaction.purpose === 'investor_premium') {
         await Subscription.findOneAndUpdate(
-          { user: transaction.user, planId: transaction.metadata?.planId },
-          { status: 'canceled', canceledAt: new Date() }
+          { user: transaction.user, status: 'active' },
+          {
+            planId: 'free',
+            planName: 'Free Starter',
+            status: 'active',
+            canceledAt: new Date(),
+          }
         );
       } else if (transaction.purpose === 'featured_listing' && transaction.entityId) {
         await FranchiseListing.findByIdAndUpdate(transaction.entityId, {

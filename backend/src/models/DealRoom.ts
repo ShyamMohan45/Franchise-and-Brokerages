@@ -51,6 +51,10 @@ export interface ISignatureParticipant {
   confirmationMethod?: string;
   consentAccepted?: boolean;
   agreementDocumentHash?: string;
+  otpChallengeId?: Types.ObjectId;
+  otpVerifiedAt?: Date;
+  declinedAt?: Date;
+  declinedReason?: string;
   ipAddress?: string;
 }
 
@@ -142,6 +146,40 @@ export interface IDealRoom extends Document {
     }>;
     commerciallyConfirmedAt?: Date;
     completedAt?: Date;
+    cancelledAt?: Date;
+    cancelledBy?: Types.ObjectId;
+    cancellationReason?: string;
+  };
+  finalExecution?: {
+    status: 'not_submitted' | 'pending_review' | 'approved' | 'rejected';
+    documentId?: Types.ObjectId;
+    documentVersion?: number;
+    documentHash?: string;
+    executionMethod?:
+      | 'wet_ink_scanned'
+      | 'aadhaar_esign'
+      | 'docusign'
+      | 'notarized_counterpart'
+      | 'other_certified';
+    executionDate?: Date;
+    submittedBy?: Types.ObjectId;
+    submittedAt?: Date;
+    submissionNotes?: string;
+    reviewedBy?: Types.ObjectId;
+    reviewedAt?: Date;
+    rejectionReason?: string;
+    reviewerNotes?: string;
+    history?: Array<{
+      action: string;
+      actor: Types.ObjectId;
+      actorRole: string;
+      at: Date;
+      documentId?: Types.ObjectId;
+      documentVersion?: number;
+      documentHash?: string;
+      executionMethod?: string;
+      notes?: string;
+    }>;
   };
   dealMilestones: Array<{
     title: string;
@@ -196,6 +234,10 @@ const participantSchema = new Schema<ISignatureParticipant>(
     confirmationMethod: { type: String, default: 'internal_acknowledgment' },
     consentAccepted: { type: Boolean, default: false },
     agreementDocumentHash: { type: String },
+    otpChallengeId: { type: Schema.Types.ObjectId, ref: 'AgreementOtpChallenge' },
+    otpVerifiedAt: { type: Date },
+    declinedAt: { type: Date },
+    declinedReason: { type: String },
     ipAddress: { type: String },
   },
   { _id: false }
@@ -394,6 +436,50 @@ const dealRoomSchema = new Schema<IDealRoom>(
       ],
       commerciallyConfirmedAt: { type: Date },
       completedAt: { type: Date },
+      cancelledAt: { type: Date },
+      cancelledBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      cancellationReason: { type: String },
+    },
+    finalExecution: {
+      status: {
+        type: String,
+        enum: ['not_submitted', 'pending_review', 'approved', 'rejected'],
+        default: 'not_submitted',
+      },
+      documentId: { type: Schema.Types.ObjectId, ref: 'DealDocument' },
+      documentVersion: { type: Number },
+      documentHash: { type: String },
+      executionMethod: {
+        type: String,
+        enum: [
+          'wet_ink_scanned',
+          'aadhaar_esign',
+          'docusign',
+          'notarized_counterpart',
+          'other_certified',
+        ],
+      },
+      executionDate: { type: Date },
+      submittedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      submittedAt: { type: Date },
+      submissionNotes: { type: String },
+      reviewedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      reviewedAt: { type: Date },
+      rejectionReason: { type: String },
+      reviewerNotes: { type: String },
+      history: [
+        {
+          action: { type: String, required: true },
+          actor: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+          actorRole: { type: String, required: true },
+          at: { type: Date, default: Date.now },
+          documentId: { type: Schema.Types.ObjectId, ref: 'DealDocument' },
+          documentVersion: { type: Number },
+          documentHash: { type: String },
+          executionMethod: { type: String },
+          notes: { type: String },
+        },
+      ],
     },
     dealMilestones: [
       {

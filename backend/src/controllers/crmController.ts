@@ -71,11 +71,14 @@ export async function getLeads(req: Request, res: Response): Promise<any> {
     filter.leadType = type;
   }
 
+  const andConditions: any[] = [];
   if (industry && industry !== 'ALL' && industry !== 'all') {
-    filter.$or = [
-      { targetIndustry: { $regex: industry, $options: 'i' } },
-      { preferredIndustry: { $regex: industry, $options: 'i' } },
-    ];
+    andConditions.push({
+      $or: [
+        { targetIndustry: { $regex: industry, $options: 'i' } },
+        { preferredIndustry: { $regex: industry, $options: 'i' } },
+      ],
+    });
   }
 
   if (city && city !== 'ALL' && city !== 'all') {
@@ -96,12 +99,18 @@ export async function getLeads(req: Request, res: Response): Promise<any> {
 
   if (search) {
     const s = String(search).trim();
-    filter.$or = [
-      { fullName: { $regex: s, $options: 'i' } },
-      { email: { $regex: s, $options: 'i' } },
-      { phone: { $regex: s, $options: 'i' } },
-      { company: { $regex: s, $options: 'i' } },
-    ];
+    andConditions.push({
+      $or: [
+        { fullName: { $regex: s, $options: 'i' } },
+        { email: { $regex: s, $options: 'i' } },
+        { phone: { $regex: s, $options: 'i' } },
+        { company: { $regex: s, $options: 'i' } },
+      ],
+    });
+  }
+
+  if (andConditions.length > 0) {
+    filter.$and = andConditions;
   }
 
   const total = await Lead.countDocuments(filter);
@@ -211,7 +220,16 @@ export async function updateLead(req: Request, res: Response): Promise<any> {
     return sendError(res, 'Unauthorized to modify this lead', 403);
   }
 
-  const { status, internalNotes, followUpDate, ...data } = req.body;
+  const {
+    status,
+    internalNotes,
+    followUpDate,
+    assignedBroker: _ignoredBroker,
+    assignedBy: _ignoredAssignedBy,
+    convertedToDeal: _ignoredDeal,
+    convertedToUser: _ignoredUser,
+    ...data
+  } = req.body;
 
   if (status && status !== lead.status) {
     lead.activities.push({
@@ -640,14 +658,16 @@ export async function convertLeadToDeal(req: Request, res: Response): Promise<an
     if (existingUser) {
       investorUserId = existingUser._id;
     } else {
-      // Create user record for candidate
+      // Create pending user record for unregistered lead conversion using CSPRNG hash
+      const randomSecret = require('crypto').randomBytes(32).toString('hex');
       const newUser = await User.create({
         email: lead.email,
-        passwordHash: '$2a$10$DummyHashForUnregisteredLeadConversion1234567890',
+        passwordHash: require('crypto').createHash('sha256').update(randomSecret).digest('hex'),
         fullName: lead.fullName,
         phone: lead.phone,
         role: 'investor',
-        status: 'active',
+        status: 'pending_verification',
+        emailVerified: false,
       });
       investorUserId = newUser._id;
       lead.convertedToUser = newUser._id;
@@ -1043,6 +1063,25 @@ export async function scheduleCrmMeeting(req: Request, res: Response): Promise<a
       requireTitleAndAgenda: true,
     });
 
+    if (relatedDeal) {
+      const dealDoc = await BrokerageDeal.findById(relatedDeal).select('assignedBroker').lean();
+      if (!dealDoc) {
+        return sendError(res, 'Referenced brokerage deal not found', 404);
+      }
+      if (user.role === 'broker' && dealDoc.assignedBroker?.toString() !== user._id.toString()) {
+        return sendError(res, 'Unauthorized to schedule meetings for an unassigned deal', 403);
+      }
+    }
+    if (relatedLead) {
+      const leadDoc = await Lead.findById(relatedLead).select('assignedBroker').lean();
+      if (!leadDoc) {
+        return sendError(res, 'Referenced lead not found', 404);
+      }
+      if (user.role === 'broker' && leadDoc.assignedBroker?.toString() !== user._id.toString()) {
+        return sendError(res, 'Unauthorized to schedule meetings for an unassigned lead', 403);
+      }
+    }
+
     const participants = Array.from(new Set([...(participantIds || []), user._id.toString()]));
 
     const meeting = await Meeting.create({
@@ -1239,7 +1278,11 @@ export async function getCrmMetrics(req: Request, res: Response): Promise<any> {
     Lead.countDocuments({ ...filter, qualificationStatus: 'QUALIFIED' }),
     FranchiseApplication.countDocuments(appCountFilter),
     BrokerageDeal.find(filter),
-    Meeting.countDocuments(user.role === 'broker' ? { participants: user._id, status: 'scheduled' } : { status: 'scheduled' }),
+    Meeting.countDocuments(
+      user.role === 'broker'
+        ? { participants: user._id, status: { $in: ['scheduled', 'rescheduled'] } }
+        : { status: { $in: ['scheduled', 'rescheduled'] } }
+    ),
     Task.countDocuments({
       ...(user.role === 'broker' ? { assignedTo: user._id } : {}),
       dueDate: { $lt: startOfDay },

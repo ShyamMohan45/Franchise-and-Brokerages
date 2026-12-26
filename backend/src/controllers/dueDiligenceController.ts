@@ -164,6 +164,15 @@ export const updateDueDiligenceItem = async (req: AuthRequest, res: Response): P
       return;
     }
 
+    if (checklist.dealRoom) {
+      res.status(403).json({
+        success: false,
+        code: 'DEAL_ROOM_DILIGENCE_REQUIRED',
+        message: 'Deal Room checklists must be updated through /api/v1/deal-rooms/:id/due-diligence/:itemId with verified Vault evidence.',
+      });
+      return;
+    }
+
     const isAdmin = role === 'admin' || role === 'super_admin';
     const isAssignedBroker =
       role === 'broker' && checklist.assignedBroker?.toString() === userId;

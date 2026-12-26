@@ -23,6 +23,7 @@ import {
 } from '../services/agreementService';
 import { hashPassword } from '../utils/password';
 import { PRIVATE_STORAGE_DIR } from '../middleware/privateUpload';
+import { requestAgreementOtpForTest } from './helpers/agreementOtpTestHelper';
 import { PDFDocument } from 'pdf-lib';
 
 let SAMPLE_PDF = Buffer.alloc(0);
@@ -458,6 +459,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
         agreementDocumentVersion: 1,
         agreementDocumentHash: sha256(SAMPLE_PDF),
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect(noNdaRes.status).toBe(422);
     expect(noNdaRes.body?.code).toBe('NDA_REQUIRED');
@@ -479,6 +481,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
         agreementDocumentVersion: 1,
         agreementDocumentHash: sha256(SAMPLE_PDF),
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect(incompleteDiligence.status).toBe(422);
     expect(incompleteDiligence.body?.code).toBe('DILIGENCE_INCOMPLETE');
@@ -500,6 +503,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
         agreementDocumentVersion: 1,
         agreementDocumentHash: sha256(SAMPLE_PDF),
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect(unapprovedDocRes.status).toBe(422);
     expect(unapprovedDocRes.body?.code).toBe('AGREEMENT_NOT_APPROVED');
@@ -541,6 +545,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
         agreementDocumentVersion: 1,
         agreementDocumentHash: sha256(SAMPLE_PDF),
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect(noReviewRes.status).toBe(422);
     expect(noReviewRes.body?.code).toBe('AGREEMENT_REVIEW_REQUIRED');
@@ -584,6 +589,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
         agreementDocumentVersion: 1,
         agreementDocumentHash: '0'.repeat(64),
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect(badHashRes.status).toBe(409);
 
@@ -597,6 +603,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
         agreementDocumentVersion: 1,
         agreementDocumentHash: sha256(SAMPLE_PDF),
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect(outsiderRes.status).toBe(403);
 
@@ -609,6 +616,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
         agreementDocumentVersion: 1,
         agreementDocumentHash: sha256(SAMPLE_PDF),
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect(reassignedRes.status).toBe(403);
 
@@ -626,6 +634,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
           agreementDocumentVersion: 1,
           agreementDocumentHash: sha256(SAMPLE_PDF),
           consentAccepted: true,
+          otpCode: '123456',
         });
       expect([409, 422]).toContain(tamperRes.status);
       // Restore valid bytes
@@ -649,24 +658,30 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
       .spyOn(NotificationService, 'createDeduplicatedNotification')
       .mockRejectedValueOnce(new Error('Simulated notification outage'));
 
-    const payload = {
+    const basePayload = {
       agreementVersion: 1,
       agreementDocumentId: draftDocId,
       agreementDocumentVersion: 1,
       agreementDocumentHash: sha256(SAMPLE_PDF),
       consentAccepted: true,
     };
+    const invOtpRes = await requestAgreementOtpForTest(app, roomId, investorToken, basePayload);
+    const ownOtpRes = await requestAgreementOtpForTest(app, roomId, ownerToken, basePayload);
+    expect(invOtpRes.status).toBe(200);
+    expect(ownOtpRes.status).toBe(200);
+    const invPayload = { ...basePayload, otpCode: invOtpRes.otpCode };
+    const ownPayload = { ...basePayload, otpCode: ownOtpRes.otpCode };
 
     // Concurrent Investor + Franchisor POST /sign
     const [invSign, ownSign] = await Promise.all([
       request(app)
         .post(`/api/v1/deal-rooms/${roomId}/sign`)
         .set('Authorization', `Bearer ${investorToken}`)
-        .send(payload),
+        .send(invPayload),
       request(app)
         .post(`/api/v1/deal-rooms/${roomId}/sign`)
         .set('Authorization', `Bearer ${ownerToken}`)
-        .send(payload),
+        .send(ownPayload),
     ]);
 
     notifSpy.mockRestore();
@@ -680,14 +695,14 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
       const retryInv = await request(app)
         .post(`/api/v1/deal-rooms/${roomId}/sign`)
         .set('Authorization', `Bearer ${investorToken}`)
-        .send(payload);
+        .send(invPayload);
       expect(retryInv.status).toBe(200);
     }
     if (ownSign.status === 409) {
       const retryOwn = await request(app)
         .post(`/api/v1/deal-rooms/${roomId}/sign`)
         .set('Authorization', `Bearer ${ownerToken}`)
-        .send(payload);
+        .send(ownPayload);
       expect(retryOwn.status).toBe(200);
     }
 
@@ -695,7 +710,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
     const dupInv = await request(app)
       .post(`/api/v1/deal-rooms/${roomId}/sign`)
       .set('Authorization', `Bearer ${investorToken}`)
-      .send(payload);
+      .send(invPayload);
     expect(dupInv.status).toBe(409);
 
     // Room must be commercially_confirmed — NOT deal_finalized or CLOSED_WON
@@ -832,6 +847,14 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
       .set('Authorization', `Bearer ${investorToken}`);
     expect(approvedPreview.status).toBe(200);
 
+    const v2OtpRes = await requestAgreementOtpForTest(app, roomId, investorToken, {
+      agreementVersion: 2,
+      agreementDocumentId: draftDocId,
+      agreementDocumentVersion: 2,
+      agreementDocumentHash: sha256(SAMPLE_PDF_V2),
+    });
+    expect(v2OtpRes.status).toBe(200);
+
     // Failure injection on BOTH AuditLog.create and NotificationService.createDeduplicatedNotification
     const auditSpy = vi.spyOn(AuditLog, 'create').mockRejectedValueOnce(new Error('Simulated audit outage'));
     const notifSpy = vi
@@ -847,6 +870,7 @@ describe('Phase C.4B.6B — Agreement Integrity, Auth, Concurrency & Privacy Sui
         agreementDocumentVersion: 2,
         agreementDocumentHash: sha256(SAMPLE_PDF_V2),
         consentAccepted: true,
+        otpCode: v2OtpRes.otpCode,
       });
     expect(signV2.status).toBe(200);
 

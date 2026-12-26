@@ -380,6 +380,30 @@ export async function cancelSubscription(req: Request, res: Response): Promise<a
   return sendSuccess(res, sub, 'Subscription will be canceled at the end of the billing period.', 200);
 }
 
+/**
+ * Activate or switch to the Free Starter plan directly without creating a ₹0 Razorpay order
+ */
+export async function activateFreeSubscription(req: Request, res: Response): Promise<any> {
+  const userId = req.user!._id;
+  const sub = await EntitlementService.getOrCreateFranchisorSubscription(userId);
+  sub.planId = 'free';
+  sub.planName = 'Free Starter';
+  sub.status = 'active';
+  sub.cancelAtPeriodEnd = false;
+  await sub.save();
+
+  await AuditLog.create({
+    actor: userId,
+    actorRole: req.user!.role,
+    actorEmail: req.user!.email,
+    action: 'SUBSCRIPTION_FREE_ACTIVATED',
+    entityType: 'Subscription',
+    entityId: sub._id.toString(),
+  });
+
+  return sendSuccess(res, sub, 'Free Starter plan activated.', 200);
+}
+
 // ----------------------------------------------------------------------------
 // 3. FEATURED LISTINGS
 // ----------------------------------------------------------------------------

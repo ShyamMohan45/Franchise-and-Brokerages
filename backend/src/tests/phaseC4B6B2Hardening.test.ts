@@ -24,6 +24,7 @@ import {
 } from '../services/agreementService';
 import { hashPassword } from '../utils/password';
 import { PRIVATE_STORAGE_DIR } from '../middleware/privateUpload';
+import { requestAgreementOtpForTest } from './helpers/agreementOtpTestHelper';
 
 function sha256(buf: Buffer): string {
   return crypto.createHash('sha256').update(buf).digest('hex');
@@ -348,6 +349,14 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
     if (!dbReady) return;
     const ctx = await createReadyRoom();
 
+    const otp11 = await requestAgreementOtpForTest(app, ctx.roomId, investorToken, {
+      agreementVersion: ctx.agreementVersion,
+      agreementDocumentId: ctx.docId,
+      agreementDocumentVersion: 1,
+      agreementDocumentHash: ctx.docHash,
+    });
+    expect(otp11.status).toBe(200);
+
     const origExists = DealDocument.exists.bind(DealDocument);
     let intercepted = false;
     const existsSpy = vi.spyOn(DealDocument, 'exists').mockImplementation(async (filter: any) => {
@@ -378,6 +387,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
         agreementDocumentVersion: 1,
         agreementDocumentHash: ctx.docHash,
         consentAccepted: true,
+        otpCode: otp11.otpCode,
       });
 
     existsSpy.mockRestore();
@@ -391,6 +401,14 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
   it('1.2 Deterministic Barrier: Agreement version replacement between DealDocument.exists and DealRoom.findOneAndUpdate is rejected (409)', async () => {
     if (!dbReady) return;
     const ctx = await createReadyRoom();
+
+    const otp11 = await requestAgreementOtpForTest(app, ctx.roomId, investorToken, {
+      agreementVersion: ctx.agreementVersion,
+      agreementDocumentId: ctx.docId,
+      agreementDocumentVersion: 1,
+      agreementDocumentHash: ctx.docHash,
+    });
+    expect(otp11.status).toBe(200);
 
     const origExists = DealDocument.exists.bind(DealDocument);
     let intercepted = false;
@@ -416,6 +434,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
         agreementDocumentVersion: 1,
         agreementDocumentHash: ctx.docHash,
         consentAccepted: true,
+        otpCode: otp11.otpCode,
       });
 
     existsSpy.mockRestore();
@@ -430,12 +449,21 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
     if (!dbReady) return;
     const ctx = await createReadyRoom();
 
+    const otp13 = await requestAgreementOtpForTest(app, ctx.roomId, investorToken, {
+      agreementVersion: ctx.agreementVersion,
+      agreementDocumentId: ctx.docId,
+      agreementDocumentVersion: 1,
+      agreementDocumentHash: ctx.docHash,
+    });
+    expect(otp13.status).toBe(200);
+
     const payload = {
       agreementVersion: ctx.agreementVersion,
       agreementDocumentId: ctx.docId,
       agreementDocumentVersion: 1,
       agreementDocumentHash: ctx.docHash,
       consentAccepted: true,
+      otpCode: otp13.otpCode,
     };
 
     const [r1, r2] = await Promise.all([
@@ -443,8 +471,9 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
       request(app).post(`/api/v1/deal-rooms/${ctx.roomId}/sign`).set('Authorization', `Bearer ${investorToken}`).send(payload),
     ]);
 
-    const statuses = [r1.status, r2.status].sort();
-    expect(statuses).toEqual([200, 409]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    expect(statuses[0]).toBe(200);
+    expect([409, 422]).toContain(statuses[1]);
   });
 
   it('2A. Covers missing doc, cross-room doc, missing hash, missing storage object, missing/malformed version, stale version', async () => {
@@ -456,27 +485,27 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
     const missingVer = await request(app)
       .post(`/api/v1/deal-rooms/${ctx.roomId}/sign`)
       .set('Authorization', `Bearer ${investorToken}`)
-      .send({ agreementDocumentId: ctx.docId, agreementDocumentVersion: 1, agreementDocumentHash: ctx.docHash, consentAccepted: true });
+      .send({ agreementDocumentId: ctx.docId, agreementDocumentVersion: 1, agreementDocumentHash: ctx.docHash, consentAccepted: true, otpCode: '123456' });
     expect(missingVer.status).toBe(400);
 
     const malformedVer = await request(app)
       .post(`/api/v1/deal-rooms/${ctx.roomId}/sign`)
       .set('Authorization', `Bearer ${investorToken}`)
-      .send({ agreementVersion: 'abc', agreementDocumentId: ctx.docId, agreementDocumentVersion: 1, agreementDocumentHash: ctx.docHash, consentAccepted: true });
+      .send({ agreementVersion: 'abc', agreementDocumentId: ctx.docId, agreementDocumentVersion: 1, agreementDocumentHash: ctx.docHash, consentAccepted: true, otpCode: '123456' });
     expect(malformedVer.status).toBe(400);
 
     // Stale agreementDocumentVersion
     const staleDocVer = await request(app)
       .post(`/api/v1/deal-rooms/${ctx.roomId}/sign`)
       .set('Authorization', `Bearer ${investorToken}`)
-      .send({ agreementVersion: ctx.agreementVersion, agreementDocumentId: ctx.docId, agreementDocumentVersion: 99, agreementDocumentHash: ctx.docHash, consentAccepted: true });
+      .send({ agreementVersion: ctx.agreementVersion, agreementDocumentId: ctx.docId, agreementDocumentVersion: 99, agreementDocumentHash: ctx.docHash, consentAccepted: true, otpCode: '123456' });
     expect(staleDocVer.status).toBe(409);
 
     // Cross-room document ID
     const crossRoom = await request(app)
       .post(`/api/v1/deal-rooms/${ctx.roomId}/sign`)
       .set('Authorization', `Bearer ${investorToken}`)
-      .send({ agreementVersion: ctx.agreementVersion, agreementDocumentId: otherCtx.docId, agreementDocumentVersion: 1, agreementDocumentHash: otherCtx.docHash, consentAccepted: true });
+      .send({ agreementVersion: ctx.agreementVersion, agreementDocumentId: otherCtx.docId, agreementDocumentVersion: 1, agreementDocumentHash: otherCtx.docHash, consentAccepted: true, otpCode: '123456' });
     expect([409, 422]).toContain(crossRoom.status);
 
     // Missing storage object -> review fails & sign returns 422 MISSING_STORAGE_OBJECT
@@ -494,7 +523,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
     const signMissingStorage = await request(app)
       .post(`/api/v1/deal-rooms/${ctx.roomId}/sign`)
       .set('Authorization', `Bearer ${investorToken}`)
-      .send({ agreementVersion: ctx.agreementVersion, agreementDocumentId: ctx.docId, agreementDocumentVersion: 1, agreementDocumentHash: ctx.docHash, consentAccepted: true });
+      .send({ agreementVersion: ctx.agreementVersion, agreementDocumentId: ctx.docId, agreementDocumentVersion: 1, agreementDocumentHash: ctx.docHash, consentAccepted: true, otpCode: '123456' });
     expect(signMissingStorage.status).toBe(422);
     expect(signMissingStorage.body?.code).toBe('MISSING_STORAGE_OBJECT');
 
@@ -505,7 +534,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
     const missingHashSign = await request(app)
       .post(`/api/v1/deal-rooms/${ctx.roomId}/sign`)
       .set('Authorization', `Bearer ${investorToken}`)
-      .send({ agreementVersion: ctx.agreementVersion, agreementDocumentId: ctx.docId, agreementDocumentVersion: 1, agreementDocumentHash: ctx.docHash, consentAccepted: true });
+      .send({ agreementVersion: ctx.agreementVersion, agreementDocumentId: ctx.docId, agreementDocumentVersion: 1, agreementDocumentHash: ctx.docHash, consentAccepted: true, otpCode: '123456' });
     expect(missingHashSign.status).toBe(422);
     expect(missingHashSign.body?.code).toBe('MISSING_DOCUMENT_HASH');
 
@@ -514,7 +543,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
     const missingDocSign = await request(app)
       .post(`/api/v1/deal-rooms/${ctx.roomId}/sign`)
       .set('Authorization', `Bearer ${investorToken}`)
-      .send({ agreementVersion: ctx.agreementVersion, agreementDocumentId: ctx.docId, agreementDocumentVersion: 1, agreementDocumentHash: ctx.docHash, consentAccepted: true });
+      .send({ agreementVersion: ctx.agreementVersion, agreementDocumentId: ctx.docId, agreementDocumentVersion: 1, agreementDocumentHash: ctx.docHash, consentAccepted: true, otpCode: '123456' });
     expect(missingDocSign.status).toBe(422);
     expect(missingDocSign.body?.code).toBe('AGREEMENT_DOCUMENT_REQUIRED');
   });
@@ -528,21 +557,27 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
       .get(`/api/v1/deal-rooms/${ctxBroker.roomId}/documents/${ctxBroker.docId}/download?preview=true`)
       .set('Authorization', `Bearer ${broker1Token}`);
 
-    const payloadBroker = {
+    const baseBrokerPayload = {
       agreementVersion: ctxBroker.agreementVersion,
       agreementDocumentId: ctxBroker.docId,
       agreementDocumentVersion: 1,
       agreementDocumentHash: ctxBroker.docHash,
       consentAccepted: true,
     };
+    const invB = await requestAgreementOtpForTest(app, ctxBroker.roomId, investorToken, baseBrokerPayload);
+    const ownB = await requestAgreementOtpForTest(app, ctxBroker.roomId, ownerToken, baseBrokerPayload);
+    const broB = await requestAgreementOtpForTest(app, ctxBroker.roomId, broker1Token, baseBrokerPayload);
+    expect(invB.status).toBe(200);
+    expect(ownB.status).toBe(200);
+    expect(broB.status).toBe(200);
 
-    const invConfirm = await request(app).post(`/api/v1/deal-rooms/${ctxBroker.roomId}/sign`).set('Authorization', `Bearer ${investorToken}`).send(payloadBroker);
+    const invConfirm = await request(app).post(`/api/v1/deal-rooms/${ctxBroker.roomId}/sign`).set('Authorization', `Bearer ${investorToken}`).send({ ...baseBrokerPayload, otpCode: invB.otpCode });
     expect(invConfirm.status).toBe(200);
-    const ownConfirm = await request(app).post(`/api/v1/deal-rooms/${ctxBroker.roomId}/sign`).set('Authorization', `Bearer ${ownerToken}`).send(payloadBroker);
+    const ownConfirm = await request(app).post(`/api/v1/deal-rooms/${ctxBroker.roomId}/sign`).set('Authorization', `Bearer ${ownerToken}`).send({ ...baseBrokerPayload, otpCode: ownB.otpCode });
     expect(ownConfirm.status).toBe(200);
     expect(ownConfirm.body?.data?.signatureRequest?.status).toBe('out_for_signature'); // Broker still pending!
 
-    const broConfirm = await request(app).post(`/api/v1/deal-rooms/${ctxBroker.roomId}/sign`).set('Authorization', `Bearer ${broker1Token}`).send(payloadBroker);
+    const broConfirm = await request(app).post(`/api/v1/deal-rooms/${ctxBroker.roomId}/sign`).set('Authorization', `Bearer ${broker1Token}`).send({ ...baseBrokerPayload, otpCode: broB.otpCode });
     expect(broConfirm.status).toBe(200);
     expect(broConfirm.body?.data?.signatureRequest?.status).toBe('commercially_confirmed');
 
@@ -558,6 +593,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
         agreementDocumentVersion: 1,
         agreementDocumentHash: ctxMissingBroker.docHash,
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect(missingBrokerRes.status).toBe(422);
     expect(missingBrokerRes.body?.code).toBe('BROKER_REQUIRED_FOR_AGREEMENT');
@@ -575,6 +611,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
         agreementDocumentVersion: 1,
         agreementDocumentHash: ctxRevoked.docHash,
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect(revokedRes.status).toBe(403);
 
@@ -589,6 +626,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
         agreementDocumentVersion: 1,
         agreementDocumentHash: ctxRevoked.docHash,
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect(cancelledRes.status).toBe(409);
 
@@ -622,6 +660,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
         agreementDocumentVersion: 1,
         agreementDocumentHash: ctxNoEvidence.docHash,
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect(noEvRes.status).toBe(422);
     expect(noEvRes.body?.code).toBe('DILIGENCE_INCOMPLETE');
@@ -637,6 +676,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
         agreementDocumentVersion: 1,
         agreementDocumentHash: ctxNoEvidence.docHash,
         consentAccepted: true,
+        otpCode: '123456',
       });
     expect([401, 403]).toContain(inactiveRes.status);
     await User.updateOne({ _id: investorId }, { $set: { status: 'active' } });
@@ -655,6 +695,13 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
   it('3. Concurrent reconcileAgreementSideEffects enforces DB uniqueness & reconcilePendingAgreementSideEffects recovers abandoned rooms', async () => {
     if (!dbReady) return;
     const ctx = await createReadyRoom();
+    const otp3a = await requestAgreementOtpForTest(app, ctx.roomId, investorToken, {
+      agreementVersion: ctx.agreementVersion,
+      agreementDocumentId: ctx.docId,
+      agreementDocumentVersion: 1,
+      agreementDocumentHash: ctx.docHash,
+    });
+    expect(otp3a.status).toBe(200);
 
     const auditSpy = vi.spyOn(AuditLog, 'create').mockRejectedValueOnce(new Error('Audit DB blip'));
     const notifSpy = vi.spyOn(NotificationService, 'createDeduplicatedNotification').mockRejectedValueOnce(new Error('Notif blip'));
@@ -668,6 +715,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
         agreementDocumentVersion: 1,
         agreementDocumentHash: ctx.docHash,
         consentAccepted: true,
+        otpCode: otp3a.otpCode,
       });
     expect(signRes.status).toBe(200);
     auditSpy.mockRestore();
@@ -689,6 +737,13 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
 
     // Simulate process restart with abandoned uncompleted side effect where room is NEVER reopened
     const abandonedCtx = await createReadyRoom();
+    const otp3b = await requestAgreementOtpForTest(app, abandonedCtx.roomId, investorToken, {
+      agreementVersion: abandonedCtx.agreementVersion,
+      agreementDocumentId: abandonedCtx.docId,
+      agreementDocumentVersion: 1,
+      agreementDocumentHash: abandonedCtx.docHash,
+    });
+    expect(otp3b.status).toBe(200);
     const auditSpy2 = vi.spyOn(AuditLog, 'create').mockRejectedValueOnce(new Error('Audit outage before restart'));
     await request(app)
       .post(`/api/v1/deal-rooms/${abandonedCtx.roomId}/sign`)
@@ -699,6 +754,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
         agreementDocumentVersion: 1,
         agreementDocumentHash: abandonedCtx.docHash,
         consentAccepted: true,
+        otpCode: otp3b.otpCode,
       });
     auditSpy2.mockRestore();
 

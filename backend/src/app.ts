@@ -23,7 +23,28 @@ const uploadsDir = path.join(process.cwd(), 'uploads');
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
-app.use('/uploads', express.static(uploadsDir));
+const PUBLIC_UPLOAD_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+app.use('/uploads', (req, res, next) => {
+  const ext = path.extname(req.path || '').toLowerCase();
+  if (!PUBLIC_UPLOAD_IMAGE_EXTS.has(ext)) {
+    res.status(403).json({
+      success: false,
+      code: 'PRIVATE_DOCUMENT_ACCESS_DENIED',
+      message: 'Confidential documents must be accessed via authenticated API download routes.',
+    });
+    return;
+  }
+  next();
+});
+app.use(
+  '/uploads',
+  express.static(uploadsDir, {
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', 'sandbox');
+    },
+  })
+);
 
 // Request correlation ID middleware
 app.use((req, res, next) => {

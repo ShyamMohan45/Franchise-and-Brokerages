@@ -192,7 +192,16 @@ export async function createFranchiseListing(req: Request, res: Response): Promi
   }
 
   const slug = generateSlug(req.body.opportunityTitle || req.body.brandName);
-  const status = req.body.status || 'DRAFT';
+  const isAdmin = req.user?.role === 'admin' || req.user?.role === 'super_admin';
+  const requestedStatus = String(req.body.status || 'DRAFT').toUpperCase();
+  if (!isAdmin && ['APPROVED', 'PUBLISHED'].includes(requestedStatus)) {
+    return sendError(
+      res,
+      'Franchise listings cannot be directly approved or published upon creation. Submit for administrative compliance review.',
+      403
+    );
+  }
+  const status = isAdmin ? (req.body.status || 'DRAFT') : (requestedStatus === 'SUBMITTED' ? 'SUBMITTED' : 'DRAFT');
 
   const listing = await FranchiseListing.create({
     ...req.body,

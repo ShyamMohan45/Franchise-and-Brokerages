@@ -20,6 +20,7 @@ import { DEFAULT_11_DILIGENCE_ITEMS } from '../controllers/dealRoomController';
 import { CommissionAgreement } from '../models/CommissionAgreement';
 import { hashPassword } from '../utils/password';
 import { PRIVATE_STORAGE_DIR } from '../middleware/privateUpload';
+import { requestAgreementOtpForTest } from './helpers/agreementOtpTestHelper';
 
 function sha256(buf: Buffer): string {
   return crypto.createHash('sha256').update(buf).digest('hex');
@@ -641,6 +642,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         agreementDocumentId: agrDoc._id,
         agreementDocumentVersion: agrDoc.currentVersion,
         agreementDocumentHash: agrDoc.contentHash,
+        otpCode: '123456',
       });
     expect(signBlocked.status).toBe(422);
     expect(String(signBlocked.body.message || '')).toMatch(/diligence|incomplete/i);
@@ -934,6 +936,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         agreementDocumentId: agr._id,
         agreementDocumentVersion: agr.currentVersion,
         agreementDocumentHash: agr.contentHash,
+        otpCode: '123456',
       });
     expect(blockedSign.status).toBe(422);
     expect(blockedSign.body.code).toBe('DILIGENCE_INCOMPLETE');
@@ -1047,6 +1050,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         agreementDocumentId: agrDoc._id,
         agreementDocumentVersion: agrDoc.currentVersion,
         agreementDocumentHash: agrDoc.contentHash,
+        otpCode: '123456',
       });
     expect(signBeforeRemediation.status).toBe(422);
     expect(signBeforeRemediation.body.code).toBe('DILIGENCE_INCOMPLETE');
@@ -1115,6 +1119,14 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
       .send({ status: 'APPROVED' });
     expect(reApproveItem.status).toBe(200);
 
+    const remOtp = await requestAgreementOtpForTest(app, stRoomId, investorToken, {
+      agreementVersion: 1,
+      agreementDocumentId: agrDoc._id,
+      agreementDocumentVersion: agrDoc.currentVersion,
+      agreementDocumentHash: agrDoc.contentHash,
+    });
+    expect(remOtp.status).toBe(200);
+
     const signAfterRemediation = await request(app)
       .post(`/api/v1/deal-rooms/${stRoomId}/sign`)
       .set('Authorization', `Bearer ${investorToken}`)
@@ -1124,6 +1136,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         agreementDocumentId: agrDoc._id,
         agreementDocumentVersion: agrDoc.currentVersion,
         agreementDocumentHash: agrDoc.contentHash,
+        otpCode: remOtp.otpCode,
       });
     expect(signAfterRemediation.status).toBe(200);
   });
@@ -1293,6 +1306,14 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
       throw new Error('Simulated partial notification failure');
     });
 
+    const raceOtp = await requestAgreementOtpForTest(app, raceRoomId, investorToken, {
+      agreementVersion: 1,
+      agreementDocumentId: agr._id,
+      agreementDocumentVersion: agr.currentVersion,
+      agreementDocumentHash: agr.contentHash,
+    });
+    expect(raceOtp.status).toBe(200);
+
     // Deterministic barrier: intercept the FIRST DealRoom.findOneAndUpdate in POST /sign to invalidate evidence concurrently
     const origFindOneAndUpdate = DealRoom.findOneAndUpdate.bind(DealRoom);
     let barrierFired = false;
@@ -1328,6 +1349,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         agreementDocumentId: agr._id,
         agreementDocumentVersion: agr.currentVersion,
         agreementDocumentHash: agr.contentHash,
+        otpCode: raceOtp.otpCode,
       });
 
     roomSpy.mockRestore();
@@ -1510,7 +1532,14 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
       await previewDoc(tok, agr._id, fullRoomId);
     }
 
-    // Both parties confirm agreement
+    // Both parties confirm agreement via email OTP
+    const fullInvOtp = await requestAgreementOtpForTest(app, fullRoomId, investorToken, {
+      agreementVersion: 1,
+      agreementDocumentId: agr._id,
+      agreementDocumentVersion: agr.currentVersion,
+      agreementDocumentHash: agr.contentHash,
+    });
+    expect(fullInvOtp.status).toBe(200);
     const invSign = await request(app)
       .post(`/api/v1/deal-rooms/${fullRoomId}/sign`)
       .set('Authorization', `Bearer ${investorToken}`)
@@ -1520,9 +1549,17 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         agreementDocumentId: agr._id,
         agreementDocumentVersion: agr.currentVersion,
         agreementDocumentHash: agr.contentHash,
+        otpCode: fullInvOtp.otpCode,
       });
     expect(invSign.status).toBe(200);
 
+    const fullOwnOtp = await requestAgreementOtpForTest(app, fullRoomId, ownerToken, {
+      agreementVersion: 1,
+      agreementDocumentId: agr._id,
+      agreementDocumentVersion: agr.currentVersion,
+      agreementDocumentHash: agr.contentHash,
+    });
+    expect(fullOwnOtp.status).toBe(200);
     const ownSign = await request(app)
       .post(`/api/v1/deal-rooms/${fullRoomId}/sign`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -1532,6 +1569,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         agreementDocumentId: agr._id,
         agreementDocumentVersion: agr.currentVersion,
         agreementDocumentHash: agr.contentHash,
+        otpCode: fullOwnOtp.otpCode,
       });
     expect(ownSign.status).toBe(200);
 
@@ -2108,6 +2146,14 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
       .send({ accepted: true, ndaVersion: 1 });
     await previewDoc(investorToken, agr._id, sRoomId);
 
+    const signRaceOtp = await requestAgreementOtpForTest(app, sRoomId, investorToken, {
+      agreementVersion: 1,
+      agreementDocumentId: agr._id,
+      agreementDocumentVersion: agr.currentVersion,
+      agreementDocumentHash: agr.contentHash,
+    });
+    expect(signRaceOtp.status).toBe(200);
+
     const origFindOneAndUpdate = DealRoom.findOneAndUpdate.bind(DealRoom);
     let raceBarrierFired = false;
     const roomSpy = vi.spyOn(DealRoom, 'findOneAndUpdate').mockImplementation(((filter: any, update: any, options: any) => {
@@ -2137,6 +2183,7 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
         agreementDocumentId: agr._id,
         agreementDocumentVersion: agr.currentVersion,
         agreementDocumentHash: agr.contentHash,
+        otpCode: signRaceOtp.otpCode,
       });
 
     roomSpy.mockRestore();

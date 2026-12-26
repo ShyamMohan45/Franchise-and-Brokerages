@@ -11,6 +11,7 @@ import { AuditLog } from '../models/AuditLog';
 import { NotificationService } from './notificationService';
 import { EmailService } from './emailService';
 import { getStorageService } from './storageService';
+import { getNextSequence } from '../models/Counter';
 import {
   fromPaise,
   recalculateAgreementLedger,
@@ -59,11 +60,17 @@ export async function getConfiguredBillingDetails() {
   };
 }
 
-function makeDocNumber(prefix: string): string {
-  const ym = new Date().toISOString().slice(0, 7).replace('-', '');
-  const rand = Math.floor(1000 + Math.random() * 9000);
-  const suffix = Date.now().toString().slice(-4);
-  return `${prefix}-${ym}-${rand}${suffix}`;
+async function makeSequentialDocNumber(prefix: string): Promise<string> {
+  const now = new Date();
+  const fyStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const fyCode = `FY${String(fyStart).slice(-2)}${String(fyStart + 1).slice(-2)}`;
+  try {
+    const seq = await getNextSequence(`doc_${prefix}_${fyCode}`);
+    return `${prefix}-${fyCode}-${String(seq).padStart(4, '0')}`;
+  } catch {
+    const rand = Math.floor(1000 + Math.random() * 9000);
+    return `${prefix}-${fyCode}-${rand}`;
+  }
 }
 
 /**
@@ -492,7 +499,7 @@ export class InvoiceService {
       const receiptNumber =
         tx.receiptNumber ||
         linkedInvoice?.receiptNumber ||
-        makeDocNumber(sellerCfg.receiptPrefix);
+        await makeSequentialDocNumber(sellerCfg.receiptPrefix);
 
       const safeKey = `fb_receipt_${receiptNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
       const gstRate = linkedInvoice?.gstRate ?? (sellerCfg.taxEnabled ? sellerCfg.defaultGstRate : 0);
@@ -569,7 +576,7 @@ export class InvoiceService {
       if (!ag) throw new Error('Linked commission agreement not found.');
 
       const payerUser: any = ag.payer === 'investor' ? ag.investor : ag.brand;
-      const receiptNumber = makeDocNumber(sellerCfg.receiptPrefix);
+      const receiptNumber = await makeSequentialDocNumber(sellerCfg.receiptPrefix);
       const safeKey = `fb_receipt_${pay.paymentReference.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
       const buffer = await renderFinancialPdfBuffer({
         title: 'Commission Payment Receipt',
@@ -684,7 +691,7 @@ export class InvoiceService {
       totalAmountPaise = subtotalPaise + gstAmountPaise;
     }
 
-    const invoiceNumber = makeDocNumber(sellerCfg.invoicePrefix);
+    const invoiceNumber = await makeSequentialDocNumber(sellerCfg.invoicePrefix);
     const dueDate = params.dueDate || agreement.dueDate || new Date(Date.now() + 14 * 86400000);
     const status: InvoiceStatus = params.status || 'issued';
 
@@ -801,13 +808,28 @@ export class InvoiceService {
     if (!orig) return null;
 
     const sellerCfg = await getConfiguredBillingDetails();
-    const creditTotalPaise = toPaise(params.refundAmountINR);
+    const priorCreditNotes = await Invoice.find({
+      parentInvoiceId: orig._id,
+      invoiceType: 'credit_note',
+    })
+      .select('totalAmountPaise totalAmount')
+      .lean();
+    const priorCreditedPaise = priorCreditNotes.reduce(
+      (sum, c) => sum + (c.totalAmountPaise || toPaise(c.totalAmount)),
+      0
+    );
+    const origTotalPaise = orig.totalAmountPaise || toPaise(orig.totalAmount);
+    const maxRemainingCreditPaise = Math.max(0, origTotalPaise - priorCreditedPaise);
+    const creditTotalPaise = Math.min(maxRemainingCreditPaise, toPaise(params.refundAmountINR));
+    if (creditTotalPaise <= 0) {
+      return null;
+    }
     const gstRate = orig.gstRate || 0;
     const subtotalPaise = roundHalfUp(creditTotalPaise / (1 + gstRate));
     const gstPaise = Math.max(0, creditTotalPaise - subtotalPaise);
 
     const cn = await Invoice.create({
-      invoiceNumber: makeDocNumber('CN'),
+      invoiceNumber: await makeSequentialDocNumber('CN'),
       invoiceType: 'credit_note',
       user: orig.user,
       transaction: orig.transaction,

@@ -591,7 +591,7 @@ export async function enrichApplicationsWithWorkflow(
       null;
     const linkedRoom =
       (linkedIntro?._id && roomByIntroId.get(linkedIntro._id.toString())) ||
-      roomByPair.get(pairKey) ||
+      (obj.status !== 'rejected' && obj.status !== 'withdrawn' ? roomByPair.get(pairKey) : null) ||
       null;
 
     const assignedBrokerObj =

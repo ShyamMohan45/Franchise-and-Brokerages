@@ -7,6 +7,7 @@ export const createDealDocumentSchema = z.object({
     'FRANCHISE_DISCLOSURE',
     'FINANCIAL',
     'AGREEMENT_DRAFT',
+    'EXECUTED_AGREEMENT',
     'IDENTITY_BUSINESS',
     'PROPERTY_LOCATION',
     'DUE_DILIGENCE_EVIDENCE',
@@ -63,4 +64,28 @@ export const createDealMessageSchema = z.object({
   isInternal: z.boolean().optional(),
   relatedDocument: z.string().optional(),
   relatedDiligenceItem: z.string().optional(),
+});
+
+export const requestAgreementOtpSchema = z.object({
+  agreementVersion: z.coerce.number().int().positive(),
+  agreementDocumentId: z.string().regex(/^[0-9a-fA-F]{24}$/),
+  agreementDocumentVersion: z.coerce.number().int().positive(),
+  agreementDocumentHash: z.string().regex(/^[a-f0-9]{64}$/i),
+});
+
+export const declineAgreementSchema = z.object({
+  reason: z.string().trim().min(5, 'Decline reason must be at least 5 characters').max(1000),
+});
+
+export const cancelAgreementSchema = z.object({
+  reason: z.string().trim().min(5, 'Cancellation reason must be at least 5 characters').max(1000),
+});
+
+export const reviewFinalExecutionSchema = z.object({
+  status: z.enum(['APPROVED', 'REJECTED']),
+  expectedDocumentVersion: z.coerce.number().int().positive(),
+  expectedDocumentHash: z.string().regex(/^[a-f0-9]{64}$/i),
+  adminReviewedConfirmed: z.boolean().optional(),
+  rejectionReason: z.string().optional(),
+  reviewerNotes: z.string().optional(),
 });

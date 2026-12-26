@@ -10,6 +10,7 @@ import { DealRoom } from '../models/DealRoom';
 import { AuditLog } from '../models/AuditLog';
 import { sendSuccess, sendError } from '../utils/response';
 import { getStorageService } from '../services/storageService';
+import { PRIVATE_STORAGE_DIR } from '../middleware/privateUpload';
 import { env } from '../config/env';
 import {
   authorizeBusinessDocumentAccess,
@@ -265,7 +266,8 @@ export async function uploadDocumentFile(req: Request, res: Response): Promise<a
   }
 
   const storage = getStorageService();
-  const shouldCleanupFile = storage.name === 's3';
+  const isPublicImage = req.file.mimetype.startsWith('image/');
+  const shouldCleanupFile = storage.name === 's3' || !isPublicImage;
   let uploadSuccess = false;
   let storageKey = req.file.filename;
 
@@ -274,13 +276,18 @@ export async function uploadDocumentFile(req: Request, res: Response): Promise<a
       const fileBuffer = await fs.promises.readFile(req.file.path);
       const saved = await storage.saveFile(req.file.filename, fileBuffer, req.file.mimetype);
       storageKey = saved.key;
+    } else if (!isPublicImage) {
+      fs.mkdirSync(PRIVATE_STORAGE_DIR, { recursive: true });
+      const privateDest = path.join(PRIVATE_STORAGE_DIR, path.basename(req.file.filename));
+      await fs.promises.copyFile(req.file.path, privateDest);
+      storageKey = path.basename(req.file.filename);
     }
 
-    // For S3 documents, return authenticated API download endpoint to prevent exposing private S3 keys
-    // For local storage, preserve existing /uploads relative route
-    const fileUrl = storage.name === 's3'
-      ? `/api/v1/documents/${storageKey}/download`
-      : `/uploads/${storageKey}`;
+    // Confidential documents never expose public /uploads URLs; only public images use /uploads
+    const fileUrl =
+      storage.name === 's3' || !isPublicImage
+        ? `/api/v1/documents/${storageKey}/download`
+        : `/uploads/${storageKey}`;
 
     const responseData = {
       fileUrl,
@@ -441,9 +448,13 @@ export async function downloadDocument(req: Request, res: Response): Promise<any
     }
   }
 
-  const filePath = path.isAbsolute(storageKey)
+  const safeBasename = path.basename(storageKey);
+  const privatePath = path.resolve(PRIVATE_STORAGE_DIR, safeBasename);
+  const legacyPublicPath = path.isAbsolute(storageKey)
     ? storageKey
-    : path.join(process.cwd(), 'uploads', storageKey);
+    : path.resolve(process.cwd(), 'uploads', safeBasename);
+
+  const filePath = fs.existsSync(privatePath) ? privatePath : legacyPublicPath;
 
   if (!fs.existsSync(filePath)) {
     return sendError(res, 'Requested file is not present on physical storage.', 404);

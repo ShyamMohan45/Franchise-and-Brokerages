@@ -8,6 +8,7 @@ import { verifyToken } from '../utils/jwt';
 import { EmailService } from '../services/emailService';
 import { Logger } from '../utils/logger';
 import { sendSuccess, sendError } from '../utils/response';
+import { env } from '../config/env';
 
 const ALLOWED_INTERESTS = new Set([
   'expand_business',
@@ -115,7 +116,7 @@ export async function submitContactEnquiry(req: Request, res: Response): Promise
       }
 
       // Non-blocking email alert to owner/admin inbox
-      const ownerAlertEmail = 'dealbranzo@gmail.com';
+      const ownerAlertEmail = env.ADMIN_ALERT_EMAIL || env.FROM_EMAIL || 'support@franchisebridge.com';
       const escapeHtml = (value: string) =>
         value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       EmailService.sendEmail({

@@ -9,6 +9,7 @@ import { Lead } from '../models/Lead';
 import { BrokerageDeal } from '../models/BrokerageDeal';
 import { DealRoom } from '../models/DealRoom';
 import { NotificationService } from '../services/notificationService';
+import { PushNotificationService } from '../services/pushNotificationService';
 import { hasVerifiedNdaAcceptance } from '../utils/privacyAndAuth';
 import { sendSuccess, sendError } from '../utils/response';
 
@@ -324,6 +325,31 @@ export async function createInAppNotification(req: Request, res: Response): Prom
     });
 
     return sendSuccess(res, notification, 'Notification created successfully', 201);
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function registerPushToken(req: Request, res: Response): Promise<any> {
+  try {
+    const userId = req.user!._id;
+    const { token, platform, deviceId } = req.body || {};
+    if (!token || typeof token !== 'string') {
+      return sendError(res, 'Expo push token is required.', 400);
+    }
+    await PushNotificationService.registerToken({ userId, token, platform, deviceId });
+    return sendSuccess(res, { registered: true }, 'Device push token registered');
+  } catch (error: any) {
+    return sendError(res, error.message || 'Invalid push token', 400);
+  }
+}
+
+export async function unregisterPushToken(req: Request, res: Response): Promise<any> {
+  try {
+    const userId = req.user!._id;
+    const token = (req.body?.token || req.query?.token) as string | undefined;
+    await PushNotificationService.unregisterToken({ userId, token });
+    return sendSuccess(res, { unregistered: true }, 'Device push token removed');
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }
