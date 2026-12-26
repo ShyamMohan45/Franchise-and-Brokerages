@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
+import * as Notifications from 'expo-notifications';
 import { apiClient } from './apiClient';
 
 export interface PushRegistrationResult {
@@ -10,15 +11,18 @@ export interface PushRegistrationResult {
 }
 
 /**
- * Registers the device's Expo push token with the authenticated FranchiseBridge backend.
- * Uses dynamic require('expo-notifications') so test/non-EAS environments degrade gracefully.
+ * Configures Android notification channel and foreground presentation behavior,
+ * then registers the device's Expo push token with the authenticated backend.
  */
 export async function registerDevicePushToken(): Promise<PushRegistrationResult> {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const Notifications = require('expo-notifications');
-    if (!Notifications?.getPermissionsAsync || !Notifications?.getExpoPushTokenAsync) {
-      return { supported: false, granted: false, reason: 'expo-notifications unavailable' };
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('default', {
+        name: 'FranchiseBridge Alerts',
+        importance: Notifications.AndroidImportance.MAX,
+        vibrationPattern: [0, 250, 250, 250],
+        lightColor: '#14243A',
+      });
     }
 
     const { status: existingStatus } = await Notifications.getPermissionsAsync();
@@ -52,7 +56,7 @@ export async function registerDevicePushToken(): Promise<PushRegistrationResult>
     return {
       supported: false,
       granted: false,
-      reason: err?.message || 'Push registration skipped',
+      reason: err?.message || 'Push registration failed',
     };
   }
 }

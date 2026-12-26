@@ -12,6 +12,7 @@ import { sendSuccess, sendError } from '../utils/response';
 import { getStorageService } from '../services/storageService';
 import { PRIVATE_STORAGE_DIR } from '../middleware/privateUpload';
 import { env } from '../config/env';
+import { validateUploadedFileContent } from '../utils/fileContentValidator';
 import {
   authorizeBusinessDocumentAccess,
   getAssignedBrokerBusinessIds,
@@ -259,35 +260,38 @@ export async function updateLegalDocStatus(req: Request, res: Response): Promise
   return sendSuccess(res, doc, 'Legal document review status updated');
 }
 
-// Upload endpoint for SOP PDFs and Legal Documents
+// Upload endpoint for confidential SOP, Legal, and FDD Documents (including PNG/JPG/JPEG/WEBP)
 export async function uploadDocumentFile(req: Request, res: Response): Promise<any> {
   if (!req.file) {
     return sendError(res, 'No file was uploaded or file type is not supported.', 400);
   }
 
   const storage = getStorageService();
-  const isPublicImage = req.file.mimetype.startsWith('image/');
-  const shouldCleanupFile = storage.name === 's3' || !isPublicImage;
   let uploadSuccess = false;
-  let storageKey = req.file.filename;
+  let storageKey = path.basename(req.file.filename);
 
   try {
-    if (storage.name === 's3') {
-      const fileBuffer = await fs.promises.readFile(req.file.path);
-      const saved = await storage.saveFile(req.file.filename, fileBuffer, req.file.mimetype);
-      storageKey = saved.key;
-    } else if (!isPublicImage) {
-      fs.mkdirSync(PRIVATE_STORAGE_DIR, { recursive: true });
-      const privateDest = path.join(PRIVATE_STORAGE_DIR, path.basename(req.file.filename));
-      await fs.promises.copyFile(req.file.path, privateDest);
-      storageKey = path.basename(req.file.filename);
+    const fileBuffer = await fs.promises.readFile(req.file.path);
+    const contentCheck = validateUploadedFileContent(
+      fileBuffer,
+      req.file.mimetype,
+      req.file.originalname
+    );
+    if (!contentCheck.valid) {
+      return sendError(res, contentCheck.reason || 'Invalid or mismatched file content.', 400);
     }
 
-    // Confidential documents never expose public /uploads URLs; only public images use /uploads
-    const fileUrl =
-      storage.name === 's3' || !isPublicImage
-        ? `/api/v1/documents/${storageKey}/download`
-        : `/uploads/${storageKey}`;
+    if (storage.name === 's3') {
+      const saved = await storage.saveFile(req.file.filename, fileBuffer, req.file.mimetype);
+      storageKey = saved.key;
+    } else {
+      fs.mkdirSync(PRIVATE_STORAGE_DIR, { recursive: true });
+      const privateDest = path.join(PRIVATE_STORAGE_DIR, storageKey);
+      await fs.promises.copyFile(req.file.path, privateDest);
+    }
+
+    // Determine visibility by endpoint purpose (/documents/upload = confidential), never MIME type
+    const fileUrl = `/api/v1/documents/${storageKey}/download`;
 
     const responseData = {
       fileUrl,
@@ -302,7 +306,7 @@ export async function uploadDocumentFile(req: Request, res: Response): Promise<a
   } catch (error: any) {
     return sendError(res, `Failed to upload document: ${error.message}`, 500);
   } finally {
-    if ((!uploadSuccess || shouldCleanupFile) && req.file?.path) {
+    if (req.file?.path) {
       try {
         if (fs.existsSync(req.file.path)) {
           await fs.promises.unlink(req.file.path);
@@ -311,6 +315,7 @@ export async function uploadDocumentFile(req: Request, res: Response): Promise<a
         // Safe to ignore filesystem cleanup error
       }
     }
+    void uploadSuccess;
   }
 }
 

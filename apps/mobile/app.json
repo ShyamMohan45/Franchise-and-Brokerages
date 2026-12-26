@@ -23,7 +23,8 @@
         "backgroundColor": "#14243A"
       },
       "permissions": [
-        "INTERNET"
+        "INTERNET",
+        "POST_NOTIFICATIONS"
       ]
     },
     "web": {
@@ -33,6 +34,7 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
+      "expo-notifications",
       "./plugins/withCleartextTraffic"
     ],
     "experiments": {

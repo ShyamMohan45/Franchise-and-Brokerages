@@ -6,12 +6,16 @@ import morgan from 'morgan';
 import rateLimit from 'express-rate-limit';
 import path from 'path';
 import fs from 'fs';
+import mongoose from 'mongoose';
 import { randomUUID } from 'crypto';
 import { env } from './config/env';
 import { getDatabaseStatus } from './config/db';
 import routes from './routes';
 import { errorHandler } from './middleware/errorHandler';
 import { Logger } from './utils/logger';
+import { DealDocument } from './models/DealDocument';
+import { LegalDocument } from './models/LegalDocument';
+import { SOPDocument } from './models/SOPDocument';
 
 export const app = express();
 
@@ -24,7 +28,7 @@ if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
 const PUBLIC_UPLOAD_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
-app.use('/uploads', (req, res, next) => {
+app.use('/uploads', async (req, res, next) => {
   const ext = path.extname(req.path || '').toLowerCase();
   if (!PUBLIC_UPLOAD_IMAGE_EXTS.has(ext)) {
     res.status(403).json({
@@ -34,6 +38,38 @@ app.use('/uploads', (req, res, next) => {
     });
     return;
   }
+
+  // Block historical confidential images (DealDocument, LegalDocument, SOPDocument) from public /uploads
+  if (mongoose.connection.readyState === 1) {
+    try {
+      const baseName = path.basename(req.path || '');
+      if (baseName) {
+        const legacyUrl = `/uploads/${baseName}`;
+        const [isDealDoc, isLegalDoc, isSopDoc] = await Promise.all([
+          DealDocument.exists({ $or: [{ storageKey: baseName }, { storageKey: legacyUrl }] }),
+          LegalDocument.exists({ $or: [{ storageKey: baseName }, { fileUrl: legacyUrl }, { fileUrl: `/api/v1/documents/${baseName}/download` }] }),
+          SOPDocument.exists({ $or: [{ storageKey: baseName }, { fileUrl: legacyUrl }, { fileUrl: `/api/v1/documents/${baseName}/download` }] }),
+        ]);
+        if (isDealDoc || isLegalDoc || isSopDoc) {
+          res.status(403).json({
+            success: false,
+            code: 'PRIVATE_DOCUMENT_ACCESS_DENIED',
+            message: 'Confidential documents must be accessed via authenticated API download routes.',
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fail closed if DB lookup errors while connected
+      res.status(403).json({
+        success: false,
+        code: 'PRIVATE_DOCUMENT_ACCESS_DENIED',
+        message: 'Confidential documents must be accessed via authenticated API download routes.',
+      });
+      return;
+    }
+  }
+
   next();
 });
 app.use(

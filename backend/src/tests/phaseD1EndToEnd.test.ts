@@ -706,6 +706,110 @@ describe('Phase D.1 — End-to-End Lifecycle, Security, Financial & Final Execut
     expect(docUpRes.body.data.fileUrl).toMatch(/^\/api\/v1\/documents\/.+\/download$/);
     expect(docUpRes.body.data.fileUrl).not.toContain('/uploads/');
 
+    // 1b. Confidential PNG/JPG/WEBP via /api/v1/documents/upload must also use private storage & authenticated download
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    const validJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+    const validWebp = Buffer.from([
+      0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00,
+      0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+    ]);
+
+    for (const imgCase of [
+      { buf: validPng, name: 'confidential-trademark.png', mime: 'image/png' },
+      { buf: validJpg, name: 'confidential-id.jpg', mime: 'image/jpeg' },
+      { buf: validWebp, name: 'confidential-floorplan.webp', mime: 'image/webp' },
+    ]) {
+      const imgUpRes = await request(app)
+        .post('/api/v1/documents/upload')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .attach('file', imgCase.buf, { filename: imgCase.name, contentType: imgCase.mime });
+      expect(imgUpRes.status).toBe(201);
+      expect(imgUpRes.body.data.fileUrl).toMatch(/^\/api\/v1\/documents\/.+\/download$/);
+      expect(imgUpRes.body.data.fileUrl).not.toContain('/uploads/');
+    }
+
+    // 1c. Invalid / mismatched file content (HTML disguised as PNG) must be rejected (400)
+    const badPngRes = await request(app)
+      .post('/api/v1/documents/upload')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .attach('file', Buffer.from('<html><script>alert(1)</script></html>'), {
+        filename: 'evil.png',
+        contentType: 'image/png',
+      });
+    expect(badPngRes.status).toBe(400);
+
+    // 1d. Register LegalDocument with a confidential PNG and verify:
+    // - Public /uploads access is blocked (403) even for .png
+    // - Unauthorized investor without NDA/intro is blocked (403)
+    // - Authorized owner can download (200)
+    // - Intentionally public listing image remains served (200) with nosniff + sandbox CSP
+    const pngUp = await request(app)
+      .post('/api/v1/documents/upload')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .attach('file', validPng, { filename: 'legal-seal.png', contentType: 'image/png' });
+    expect(pngUp.status).toBe(201);
+    const pngKey = pngUp.body.data.storageKey;
+    const { LegalDocument } = await import('../models/LegalDocument');
+    const { BusinessProfile } = await import('../models/BusinessProfile');
+    const ownerBiz = await BusinessProfile.findOne({ user: ownerId }).select('_id').lean();
+    const legalPngDoc = await LegalDocument.create({
+      business: ownerBiz!._id,
+      title: 'Confidential Legal Seal PNG',
+      documentType: 'ip_trademark_license',
+      jurisdiction: 'IN',
+      storageKey: pngKey,
+      originalFileName: 'legal-seal.png',
+      fileSizeBytes: validPng.length,
+      mimeType: 'image/png',
+      uploadedBy: ownerId,
+      status: 'approved',
+    });
+
+    const pubConfidentialImg = await request(app).get(`/uploads/${pngKey}`);
+    expect(pubConfidentialImg.status).toBe(403);
+    expect(pubConfidentialImg.body.code).toBe('PRIVATE_DOCUMENT_ACCESS_DENIED');
+
+    const fsMod = await import('fs');
+    const pathMod = await import('path');
+    const { User: UserModel } = await import('../models/User');
+    const outsiderUser = await UserModel.create({
+      fullName: 'Outsider Investor',
+      email: `outsider-${Date.now()}@test.local`,
+      passwordHash: 'HashedPassword!123456',
+      role: 'investor',
+      status: 'active',
+      emailVerified: true,
+    });
+    const outsiderToken = generateToken({
+      userId: outsiderUser._id.toString(),
+      role: 'investor',
+      tokenVersion: 0,
+    });
+    const unauthDownload = await request(app)
+      .get(`/api/v1/documents/${legalPngDoc._id.toString()}/download`)
+      .set('Authorization', `Bearer ${outsiderToken}`);
+    expect(unauthDownload.status).toBe(403);
+
+    const authOwnerDownload = await request(app)
+      .get(`/api/v1/documents/${legalPngDoc._id.toString()}/download`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(authOwnerDownload.status).toBe(200);
+
+    const publicListingImgName = `public-listing-banner-${Date.now()}.png`;
+    const publicListingImgPath = pathMod.default.join(process.cwd(), 'uploads', publicListingImgName);
+    fsMod.default.writeFileSync(publicListingImgPath, validPng);
+    try {
+      const pubListingRes = await request(app).get(`/uploads/${publicListingImgName}`);
+      expect(pubListingRes.status).toBe(200);
+      expect(pubListingRes.headers['x-content-type-options']).toBe('nosniff');
+      expect(pubListingRes.headers['content-security-policy']).toBe('sandbox');
+    } finally {
+      try { fsMod.default.unlinkSync(publicListingImgPath); } catch {}
+    }
+
     // 2. Expo Push Notification lifecycle (mocked transport, no real push sent)
     const {
       PushNotificationService,

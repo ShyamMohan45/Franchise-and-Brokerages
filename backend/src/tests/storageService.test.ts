@@ -307,7 +307,7 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
   describe('SOP / Legal S3 Upload & Temp-File Cleanup', () => {
     it('uploadDocumentFile should upload to S3, return storageKey, and clean up temp file in finally block', async () => {
       const tempUploadPath = path.join(testDir, 'temp-sop-upload.pdf');
-      fs.writeFileSync(tempUploadPath, 'SOP Temporary File Content');
+      fs.writeFileSync(tempUploadPath, '%PDF-1.4\nSOP Temporary File Content');
       expect(fs.existsSync(tempUploadPath)).toBe(true);
 
       const mockStorage = {
@@ -344,7 +344,7 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
 
     it('uploadDocumentFile should clean up temp file in finally block even when S3 upload fails', async () => {
       const tempUploadPath = path.join(testDir, 'temp-fail-upload.pdf');
-      fs.writeFileSync(tempUploadPath, 'Will Fail S3 Upload');
+      fs.writeFileSync(tempUploadPath, '%PDF-1.4\nWill Fail S3 Upload');
       expect(fs.existsSync(tempUploadPath)).toBe(true);
 
       const mockStorage = {
@@ -649,7 +649,7 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
   describe('Local Storage Regression Suite', () => {
     it('uploadDocumentFile should preserve local file on disk when storage driver is local', async () => {
       const tempUploadPath = path.join(testDir, 'local-upload-kept.pdf');
-      fs.writeFileSync(tempUploadPath, 'Local File Kept On Disk');
+      fs.writeFileSync(tempUploadPath, '%PDF-1.4\nLocal File Kept On Disk');
       expect(fs.existsSync(tempUploadPath)).toBe(true);
 
       const mockStorage = {
