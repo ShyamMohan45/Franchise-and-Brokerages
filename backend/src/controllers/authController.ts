@@ -7,11 +7,40 @@ import { hashPassword, comparePassword } from '../utils/password';
 import { generateToken, generateRefreshToken, verifyRefreshToken, verifyToken } from '../utils/jwt';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuditLog } from '../models/AuditLog';
+import { RateLimitBucket } from '../models/RateLimitBucket';
 import { env } from '../config/env';
 import { EmailService } from '../services/emailService';
 import { Logger } from '../utils/logger';
 
 const ALLOWED_PUBLIC_REGISTRATION_ROLES = new Set(['business_owner', 'investor']);
+const VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const VERIFICATION_RESEND_COOLDOWN_SEC = 60;
+const VERIFICATION_RESEND_HOURLY_MAX = 5;
+
+function hashVerificationToken(rawToken: string): string {
+  return `sha256:${crypto.createHash('sha256').update(rawToken).digest('hex')}`;
+}
+
+function sanitizeReturnToPath(raw?: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    /[\r\n]/.test(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed.slice(0, 300);
+}
+
+function normalizePhoneDigits(phone?: string): string | undefined {
+  if (typeof phone !== 'string') return undefined;
+  const digits = phone.replace(/[^\d]/g, '');
+  if (!digits) return undefined;
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
 
 export async function register(req: Request, res: Response, next: NextFunction): Promise<any> {
   try {
@@ -42,7 +71,8 @@ export async function register(req: Request, res: Response, next: NextFunction):
 
   const passwordHash = await hashPassword(password);
   const emailVerificationToken = crypto.randomBytes(32).toString('hex');
-  const verificationTokenExpires = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
+  const emailVerificationTokenHash = hashVerificationToken(emailVerificationToken);
+  const verificationTokenExpires = new Date(Date.now() + VERIFICATION_TOKEN_TTL_MS); // 24 hours
 
   const user = await User.create({
     email,
@@ -52,7 +82,7 @@ export async function register(req: Request, res: Response, next: NextFunction):
     role: requestedRole as 'business_owner' | 'investor',
     status: 'active',
     emailVerified: false,
-    emailVerificationToken,
+    emailVerificationToken: emailVerificationTokenHash,
     verificationTokenExpires,
   });
 
@@ -428,36 +458,297 @@ export async function resetPassword(req: Request, res: Response, next: NextFunct
 
 export async function verifyEmail(req: Request, res: Response, next: NextFunction): Promise<any> {
   try {
-    const token = req.params.token || (req.query.token as string);
-  if (!token) {
-    return sendError(res, 'Verification token is required', 400);
+    const rawToken = String(req.params.token || req.query.token || req.body?.token || '').trim();
+    if (!rawToken) {
+      return res.status(400).json({
+        success: false,
+        code: 'VERIFICATION_TOKEN_MISSING',
+        message: 'Verification token is required',
+      });
+    }
+
+    // Reject attempts to submit a stored sha256:-prefixed hash directly as a raw token
+    if (rawToken.startsWith('sha256:')) {
+      return res.status(400).json({
+        success: false,
+        code: 'VERIFICATION_TOKEN_INVALID',
+        message: 'Verification link is invalid or has already been used.',
+      });
+    }
+
+    const hashedToken = hashVerificationToken(rawToken);
+    const now = new Date();
+    const candidate = await User.findOne({
+      $or: [
+        { emailVerificationToken: hashedToken },
+        {
+          emailVerificationToken: rawToken,
+        },
+      ],
+    }).select('+emailVerificationToken +verificationTokenExpires');
+
+    if (!candidate) {
+      return res.status(400).json({
+        success: false,
+        code: 'VERIFICATION_TOKEN_INVALID',
+        message: 'Verification link is invalid or has already been used.',
+      });
+    }
+
+    if (candidate.verificationTokenExpires && candidate.verificationTokenExpires <= now) {
+      return res.status(400).json({
+        success: false,
+        code: 'VERIFICATION_TOKEN_EXPIRED',
+        message: 'Verification link has expired. Please request a new verification email.',
+      });
+    }
+
+    // Atomic single-use consumption (also enforces expiry atomically)
+    const verifiedUser = await User.findOneAndUpdate(
+      {
+        _id: candidate._id,
+        emailVerificationToken: { $in: [hashedToken, rawToken] },
+        $or: [
+          { verificationTokenExpires: { $gt: now } },
+          { verificationTokenExpires: { $exists: false } },
+          { verificationTokenExpires: null },
+        ],
+      },
+      {
+        $set: { emailVerified: true },
+        $unset: { emailVerificationToken: 1, verificationTokenExpires: 1 },
+      },
+      { new: true }
+    );
+
+    if (!verifiedUser) {
+      return res.status(400).json({
+        success: false,
+        code: 'VERIFICATION_TOKEN_INVALID',
+        message: 'Verification link is invalid or has already been used.',
+      });
+    }
+
+    await AuditLog.create({
+      actor: verifiedUser._id,
+      actorRole: verifiedUser.role,
+      actorEmail: verifiedUser.email,
+      action: 'EMAIL_VERIFIED',
+      entityType: 'User',
+      entityId: verifiedUser._id.toString(),
+      ipAddress: req.ip,
+    });
+
+    return sendSuccess(
+      res,
+      { emailVerified: true, email: verifiedUser.email },
+      'Email verified successfully.'
+    );
+  } catch (err) {
+    return next(err);
   }
+}
 
-  const user = await User.findOne({
-    emailVerificationToken: token,
-    verificationTokenExpires: { $gt: new Date() },
-  });
+export async function resendVerificationEmail(req: Request, res: Response, next: NextFunction): Promise<any> {
+  try {
+    if (!req.user) {
+      return sendError(res, 'Authentication required', 401);
+    }
 
-  if (!user) {
-    return sendError(res, 'Verification token is invalid or has expired', 400);
+    const user = await User.findById(req.user._id).select('+emailVerificationToken');
+    if (!user) {
+      return sendError(res, 'User not found', 404);
+    }
+
+    if (user.emailVerified) {
+      return sendSuccess(
+        res,
+        { alreadyVerified: true, emailVerified: true },
+        'Your email address is already verified.'
+      );
+    }
+
+    const now = new Date();
+    const cooldownKey = `verify_resend_cd:${user._id.toString()}`;
+    const hourlyKey = `verify_resend_1h:${user._id.toString()}`;
+
+    const activeCooldown = await RateLimitBucket.findOne({
+      key: cooldownKey,
+      expiresAt: { $gt: now },
+    }).lean();
+
+    if (activeCooldown) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((new Date(activeCooldown.expiresAt).getTime() - now.getTime()) / 1000)
+      );
+      return res.status(429).json({
+        success: false,
+        code: 'VERIFICATION_RESEND_COOLDOWN',
+        message: `Please wait ${retryAfterSeconds} seconds before requesting another verification email.`,
+        data: { retryAfterSeconds },
+      });
+    }
+
+    const hourlyBucket = await RateLimitBucket.findOne({
+      key: hourlyKey,
+      expiresAt: { $gt: now },
+    }).lean();
+
+    if (hourlyBucket && hourlyBucket.count >= VERIFICATION_RESEND_HOURLY_MAX) {
+      return res.status(429).json({
+        success: false,
+        code: 'VERIFICATION_RESEND_LIMIT',
+        message: 'Too many verification email requests. Please try again later.',
+      });
+    }
+
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    user.emailVerificationToken = hashVerificationToken(rawToken);
+    user.verificationTokenExpires = new Date(Date.now() + VERIFICATION_TOKEN_TTL_MS);
+    await user.save();
+
+    const safeReturnTo = sanitizeReturnToPath(req.body?.returnTo);
+    const verifyUrl = safeReturnTo
+      ? `${env.CLIENT_URL}/verify-email?token=${rawToken}&returnTo=${encodeURIComponent(safeReturnTo)}`
+      : `${env.CLIENT_URL}/verify-email?token=${rawToken}`;
+
+    const sent = await EmailService.sendVerificationEmail(user.email, verifyUrl);
+    if (!sent) {
+      return res.status(503).json({
+        success: false,
+        code: 'EMAIL_DELIVERY_UNAVAILABLE',
+        message: 'Unable to send verification email right now. Please try again shortly.',
+      });
+    }
+
+    await RateLimitBucket.findOneAndUpdate(
+      { key: cooldownKey },
+      {
+        $set: {
+          count: 1,
+          windowStart: now,
+          expiresAt: new Date(now.getTime() + VERIFICATION_RESEND_COOLDOWN_SEC * 1000),
+        },
+      },
+      { upsert: true, new: true }
+    );
+
+    if (hourlyBucket) {
+      await RateLimitBucket.updateOne({ key: hourlyKey }, { $inc: { count: 1 } });
+    } else {
+      await RateLimitBucket.findOneAndUpdate(
+        { key: hourlyKey },
+        {
+          $set: {
+            count: 1,
+            windowStart: now,
+            expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+          },
+        },
+        { upsert: true }
+      );
+    }
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'EMAIL_VERIFICATION_SENT',
+      entityType: 'User',
+      entityId: user._id.toString(),
+      ipAddress: req.ip,
+    });
+
+    return sendSuccess(
+      res,
+      {
+        emailVerified: false,
+        cooldownSeconds: VERIFICATION_RESEND_COOLDOWN_SEC,
+      },
+      'Verification email sent to your registered email address.'
+    );
+  } catch (err) {
+    return next(err);
   }
+}
 
-  user.emailVerified = true;
-  user.emailVerificationToken = undefined;
-  user.verificationTokenExpires = undefined;
-  await user.save();
+export async function updateProfile(req: Request, res: Response, next: NextFunction): Promise<any> {
+  try {
+    if (!req.user) {
+      return sendError(res, 'Authentication required', 401);
+    }
 
-  await AuditLog.create({
-    actor: user._id,
-    actorRole: user.role,
-    actorEmail: user.email,
-    action: 'EMAIL_VERIFIED',
-    entityType: 'User',
-    entityId: user._id.toString(),
-    ipAddress: req.ip,
-  });
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      return sendError(res, 'User not found', 404);
+    }
 
-    return sendSuccess(res, null, 'Email verified successfully.');
+    const { fullName, phone } = req.body as { fullName?: string; phone?: string };
+    const updatedFields: string[] = [];
+
+    if (typeof fullName === 'string' && fullName.trim() && fullName.trim() !== user.fullName) {
+      user.fullName = fullName.trim();
+      updatedFields.push('fullName');
+    }
+
+    if (typeof phone === 'string') {
+      const cleanedPhone = phone.trim();
+      if (cleanedPhone) {
+        const normalized = normalizePhoneDigits(cleanedPhone);
+        if (!normalized || normalized.length < 7) {
+          return sendError(res, 'Please enter a valid phone number.', 400);
+        }
+        const duplicate = await User.findOne({
+          _id: { $ne: user._id },
+          normalizedPhone: normalized,
+        })
+          .select('_id')
+          .lean();
+        if (duplicate) {
+          return sendError(res, 'This phone number is already registered to another account.', 409);
+        }
+        if (cleanedPhone !== user.phone) {
+          user.phone = cleanedPhone;
+          updatedFields.push('phone');
+        }
+      } else if (user.phone) {
+        user.phone = undefined;
+        updatedFields.push('phone');
+      }
+    }
+
+    if (updatedFields.length > 0) {
+      await user.save();
+      await AuditLog.create({
+        actor: user._id,
+        actorRole: user.role,
+        actorEmail: user.email,
+        action: 'PROFILE_UPDATED',
+        entityType: 'User',
+        entityId: user._id.toString(),
+        details: { updatedFields },
+        ipAddress: req.ip,
+      });
+    }
+
+    return sendSuccess(
+      res,
+      {
+        user: {
+          id: user._id,
+          email: user.email,
+          fullName: user.fullName,
+          phone: user.phone,
+          role: user.role,
+          status: user.status,
+          emailVerified: user.emailVerified,
+          avatarUrl: user.avatarUrl,
+          createdAt: user.createdAt,
+        },
+      },
+      'Profile updated successfully.'
+    );
   } catch (err) {
     return next(err);
   }

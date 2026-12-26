@@ -41,6 +41,7 @@ import {
   Check,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
+import { EmailVerificationBanner } from "@/components/auth/EmailVerificationBanner";
 import { api, API_V1_URL } from "@/lib/api";
 import { executeRazorpayCheckout, downloadAuthorizedPdf } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -813,6 +814,7 @@ export default function BrokerageDashboardPage() {
   return (
     <div className="bg-[#F8FAFC] min-h-screen py-10">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+        <EmailVerificationBanner />
         {/* Feedback Alert */}
         {feedback && (
           <div

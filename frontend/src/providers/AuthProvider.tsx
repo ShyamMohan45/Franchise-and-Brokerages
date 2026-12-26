@@ -14,6 +14,9 @@ export interface User {
   phone?: string;
   role: "guest" | "business_owner" | "brand_owner" | "investor" | "broker" | "admin" | "super_admin";
   status: string;
+  emailVerified?: boolean;
+  avatarUrl?: string;
+  createdAt?: string;
 }
 
 interface AuthContextType {
@@ -59,10 +62,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const login = async (email: string, password: string) => {
-    const res = await api.post<{ user: User; token: string }>("/auth/login", { email, password });
+    const res = await api.post<{ user: User; token: string; refreshToken?: string }>("/auth/login", { email, password });
     if (res.success && res.data) {
       queryClient.clear();
-      api.saveAuth(res.data.token);
+      api.saveAuth(res.data.token, res.data.refreshToken);
       setUser(res.data.user);
       await fetchCurrentUser();
       // Redirect based on role
@@ -79,10 +82,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const register = async (payload: { email: string; password: string; fullName: string; phone?: string; role: string }) => {
-    const res = await api.post<{ user: User; token: string }>("/auth/register", payload);
+    const res = await api.post<{ user: User; token: string; refreshToken?: string }>("/auth/register", payload);
     if (res.success && res.data) {
       queryClient.clear();
-      api.saveAuth(res.data.token);
+      api.saveAuth(res.data.token, res.data.refreshToken);
       setUser(res.data.user);
       await fetchCurrentUser();
       const registeredRole = res.data.user.role;

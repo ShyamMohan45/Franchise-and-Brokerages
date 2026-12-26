@@ -37,3 +37,14 @@ export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required'),
   newPassword: z.string().min(8, 'New password must be at least 8 characters long'),
 });
+
+export const updateProfileSchema = z
+  .object({
+    fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').max(100).optional(),
+    phone: z.string().trim().max(25, 'Phone number is too long').optional(),
+  })
+  .strict();
+
+export const resendVerificationSchema = z.object({
+  returnTo: z.string().trim().max(300).optional(),
+});

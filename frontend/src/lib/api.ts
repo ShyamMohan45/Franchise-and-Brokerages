@@ -186,6 +186,7 @@ export interface ApiResponse<T = any> {
 
 class ApiClient {
   private baseUrl: string;
+  private refreshPromise: Promise<string | null> | null = null;
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl;
@@ -202,19 +203,80 @@ class ApiClient {
     return null;
   }
 
+  private getRefreshToken(): string | null {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("fb_refresh_token");
+    }
+    return null;
+  }
+
   private setToken(token: string) {
     if (typeof window !== "undefined") {
       localStorage.setItem("fb_auth_token", token);
     }
   }
 
-  private removeToken() {
+  private setRefreshToken(refreshToken?: string | null) {
     if (typeof window !== "undefined") {
-      localStorage.removeItem("fb_auth_token");
+      if (refreshToken) {
+        localStorage.setItem("fb_refresh_token", refreshToken);
+      } else {
+        localStorage.removeItem("fb_refresh_token");
+      }
     }
   }
 
-  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<ApiResponse<T>> {
+  private removeToken() {
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("fb_auth_token");
+      localStorage.removeItem("fb_refresh_token");
+    }
+  }
+
+  private async tryRefreshSession(): Promise<string | null> {
+    if (typeof window === "undefined") return null;
+    const rt = this.getRefreshToken();
+    if (!rt) return null;
+
+    if (!this.refreshPromise) {
+      this.refreshPromise = (async () => {
+        try {
+          const res = await fetch(`${this.baseUrl}/auth/refresh`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ refreshToken: rt }),
+          });
+          if (!res.ok) {
+            this.removeToken();
+            return null;
+          }
+          const body = await parseSafeJsonResponse<{ token: string; refreshToken?: string }>(res);
+          if (body.success && body.data?.token) {
+            this.setToken(body.data.token);
+            if (body.data.refreshToken) {
+              this.setRefreshToken(body.data.refreshToken);
+            }
+            return body.data.token;
+          }
+          this.removeToken();
+          return null;
+        } catch {
+          return null;
+        } finally {
+          this.refreshPromise = null;
+        }
+      })();
+    }
+
+    return await this.refreshPromise;
+  }
+
+  private async request<T>(
+    endpoint: string,
+    options: RequestInit = {},
+    hasRetriedAuth = false
+  ): Promise<ApiResponse<T>> {
     if (STAGING_API_CONFIG_ERROR) {
       throw new Error(STAGING_API_CONFIG_ERROR);
     }
@@ -292,8 +354,18 @@ class ApiClient {
       const data = await parseSafeJsonResponse<T>(response);
 
       if (!response.ok) {
-        if (response.status === 401 && typeof window !== "undefined") {
-          // Token expired or invalid
+        const isAuthEndpoint =
+          endpoint.startsWith("/auth/login") ||
+          endpoint.startsWith("/auth/register") ||
+          endpoint.startsWith("/auth/refresh") ||
+          endpoint.startsWith("/auth/logout");
+        if (response.status === 401 && !hasRetriedAuth && !isAuthEndpoint && typeof window !== "undefined") {
+          const refreshedToken = await this.tryRefreshSession();
+          if (refreshedToken) {
+            return await this.request<T>(endpoint, options, true);
+          }
+          this.removeToken();
+        } else if (response.status === 401 && typeof window !== "undefined") {
           this.removeToken();
         }
         throw new ApiRequestError(
@@ -429,8 +501,11 @@ class ApiClient {
     return await response.blob();
   }
 
-  saveAuth(token: string) {
+  saveAuth(token: string, refreshToken?: string | null) {
     this.setToken(token);
+    if (refreshToken !== undefined) {
+      this.setRefreshToken(refreshToken);
+    }
   }
 
   clearAuth() {

@@ -34,6 +34,7 @@ import {
   CreditCard,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
+import { EmailVerificationBanner } from "@/components/auth/EmailVerificationBanner";
 import { api, resolveAssetUrl } from "@/lib/api";
 import { executeRazorpayCheckout } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -330,6 +331,7 @@ export default function InvestorDashboardPage() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
+      <EmailVerificationBanner />
       {/* Top Banner */}
       <div className="bg-gradient-to-r from-[#0B1220] via-slate-900 to-amber-950 text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="space-y-2">

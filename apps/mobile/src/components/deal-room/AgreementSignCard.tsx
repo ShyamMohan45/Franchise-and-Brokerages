@@ -5,6 +5,8 @@ import { colors, typography, spacing, borderRadius } from '../../theme';
 import { Card } from '../Card';
 import { Badge } from '../Badge';
 import { Button } from '../Button';
+import { AuthService } from '../../services/authService';
+import { useAuth } from '../../hooks/useAuth';
 import { SignatureRequest, SignatureParticipant } from '../../types/dealRoom';
 
 interface AgreementSignCardProps {
@@ -74,6 +76,9 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
   isReviewing = false,
   isUpdatingStatus = false,
 }) => {
+  const { user, refreshProfile } = useAuth();
+  const [verifyingEmail, setVerifyingEmail] = React.useState(false);
+  const [verifyMsg, setVerifyMsg] = React.useState<string | null>(null);
   const status = signatureRequest.status || 'out_for_signature';
   const docStatus = String(signatureRequest.documentStatus || 'MISSING').toUpperCase();
   const isCommerciallyConfirmed = status === 'commercially_confirmed';
@@ -372,7 +377,38 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
                   } attempts left`
                 : 'Request a single-use 6-digit code sent to your registered email.'}
             </Text>
-            {otpError ? <Text style={styles.otpErrorText}>{otpError}</Text> : null}
+            {otpError ? (
+              <View style={{ gap: spacing.xs }}>
+                <Text style={styles.otpErrorText}>{otpError}</Text>
+                {/verify your registered email/i.test(otpError) || user?.emailVerified === false ? (
+                  <View style={{ flexDirection: 'row', gap: spacing.xs, flexWrap: 'wrap' }}>
+                    <Button
+                      title={verifyingEmail ? 'Sending...' : 'Verify Email'}
+                      size="sm"
+                      disabled={verifyingEmail}
+                      onPress={async () => {
+                        try {
+                          setVerifyingEmail(true);
+                          const res = await AuthService.resendVerificationEmail();
+                          setVerifyMsg(res.message);
+                        } catch (e: any) {
+                          setVerifyMsg(e?.message || 'Unable to send verification email.');
+                        } finally {
+                          setVerifyingEmail(false);
+                        }
+                      }}
+                    />
+                    <Button
+                      title="Refresh Status"
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => void refreshProfile()}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+            {verifyMsg ? <Text style={styles.otpSuccessText}>{verifyMsg}</Text> : null}
             {otpSuccess ? <Text style={styles.otpSuccessText}>{otpSuccess}</Text> : null}
             <TextInput
               style={styles.otpInput}

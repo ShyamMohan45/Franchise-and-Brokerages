@@ -4,6 +4,7 @@ import React, { useState, useEffect, use } from 'react';
 import Link from 'next/link';
 import { api, ApiRequestError } from '@/lib/api';
 import { useAuth } from '@/providers/AuthProvider';
+import { EmailVerificationBanner } from '@/components/auth/EmailVerificationBanner';
 import DealRoomMeetingsSection from '@/components/meetings/DealRoomMeetingsSection';
 import {
   DealMeeting,
@@ -218,7 +219,7 @@ interface DealRoomDetail {
 export default function DealRoomDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
   const roomId = resolvedParams.id;
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
 
   const [room, setRoom] = useState<DealRoomDetail | null>(null);
   const [documents, setDocuments] = useState<DealDoc[]>([]);
@@ -556,7 +557,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
       if (data.success) {
         setEditingItem(null);
         setDiligenceSaveError('');
-        fetchRoomData();
+        await fetchRoomData();
       } else {
         setDiligenceSaveError(data.message || 'Failed to update diligence item');
       }
@@ -1806,9 +1807,48 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                         </div>
 
                         {otpError && (
-                          <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700">
-                            {otpError}
+                          <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 space-y-2">
+                            <div>{otpError}</div>
+                            {/verify your registered email/i.test(otpError) && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await api.post('/auth/resend-verification', {
+                                      returnTo: `/deal-room/${roomId}?tab=esign`,
+                                    }).then((res) => {
+                                      if (res.success) {
+                                        setOtpError('');
+                                        setOtpSuccess('Verification email sent. Verify via the link in your inbox, then click Refresh Status.');
+                                      }
+                                    }).catch((e: any) => setOtpError(e?.message || otpError));
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-[#14243A] text-white text-[11px] font-semibold hover:bg-[#1E3352]"
+                                >
+                                  Verify Email Now
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await refreshUser();
+                                    setOtpError('');
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg border border-rose-300 bg-white text-[#14243A] text-[11px] font-semibold"
+                                >
+                                  Refresh Status
+                                </button>
+                                <Link
+                                  href="/account?tab=settings"
+                                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-[#14243A] text-[11px] font-semibold"
+                                >
+                                  Account Settings
+                                </Link>
+                              </div>
+                            )}
                           </div>
+                        )}
+                        {user?.emailVerified === false && !otpError && (
+                          <EmailVerificationBanner returnTo={`/deal-room/${roomId}?tab=esign`} />
                         )}
                         {otpSuccess && (
                           <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-700">

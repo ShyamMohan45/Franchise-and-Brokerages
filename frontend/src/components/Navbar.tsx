@@ -14,6 +14,11 @@ import {
   ArrowRight,
   LogOut,
   CreditCard,
+  User as UserIcon,
+  Settings,
+  Lock,
+  CheckCircle2,
+  AlertTriangle,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
 import { ThemeToggle } from "./ThemeToggle";
@@ -23,8 +28,17 @@ export function Navbar() {
   const [scrolled, setScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [solutionsOpen, setSolutionsOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const pathname = usePathname();
   const { user, logout } = useAuth();
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setProfileMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -215,17 +229,101 @@ export function Navbar() {
                 >
                   Dashboard
                 </Link>
-                <div className="flex items-center gap-2 pl-2 border-l border-[#E7ECF2] dark:border-[#222222]">
-                  <span className="text-xs text-[#64748B] dark:text-[#A3A3A3] font-medium hidden xl:inline whitespace-nowrap">
-                    {user.name || user.email}
-                  </span>
+                <div className="relative pl-2 border-l border-[#E7ECF2] dark:border-[#222222]">
                   <button
-                    onClick={logout}
-                    title="Log out"
-                    className="p-2 text-[#64748B] dark:text-[#A3A3A3] hover:text-[#14243A] dark:hover:text-[#FFFFFF] hover:bg-[#F8FAFC] dark:hover:bg-[#171717] rounded-lg transition-colors"
+                    type="button"
+                    onClick={() => setProfileMenuOpen((v) => !v)}
+                    aria-expanded={profileMenuOpen}
+                    aria-label="Account menu"
+                    className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-[#F8FAFC] dark:hover:bg-[#171717] transition-colors"
                   >
-                    <LogOut className="w-4 h-4" />
+                    <div className="w-7 h-7 rounded-full bg-[#EFF4FF] dark:bg-[#171717] text-[#3563FF] flex items-center justify-center text-xs font-bold">
+                      {(user.fullName || user.name || user.email || "U").charAt(0).toUpperCase()}
+                    </div>
+                    <span className="text-xs text-[#14243A] dark:text-white font-semibold hidden xl:inline whitespace-nowrap max-w-[130px] truncate">
+                      {user.fullName || user.name || user.email}
+                    </span>
+                    {user.emailVerified === false && (
+                      <span
+                        title="Email unverified"
+                        className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
+                      />
+                    )}
+                    <ChevronDown className="w-3.5 h-3.5 text-[#64748B]" />
                   </button>
+
+                  {profileMenuOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-40"
+                        onClick={() => setProfileMenuOpen(false)}
+                      />
+                      <div className="absolute right-0 top-full mt-2 w-64 bg-white dark:bg-[#101010] border border-[#E7ECF2] dark:border-[#262626] rounded-xl shadow-dropdown p-2 z-50 space-y-1">
+                        <div className="px-3 py-2 border-b border-[#E7ECF2] dark:border-[#262626]">
+                          <div className="text-xs font-bold text-[#14243A] dark:text-white truncate">
+                            {user.fullName || user.name || user.email}
+                          </div>
+                          <div className="text-[11px] text-[#64748B] truncate">{user.email}</div>
+                          <div className="mt-1.5">
+                            {user.emailVerified === false ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                <AlertTriangle className="w-3 h-3" />
+                                Email Unverified
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                Email Verified
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <Link
+                          href="/account"
+                          onClick={() => setProfileMenuOpen(false)}
+                          className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-[#14243A] dark:text-white hover:bg-[#F8FAFC] dark:hover:bg-[#171717]"
+                        >
+                          <UserIcon className="w-3.5 h-3.5 text-[#3563FF]" />
+                          My Profile
+                        </Link>
+                        <Link
+                          href="/account?tab=settings"
+                          onClick={() => setProfileMenuOpen(false)}
+                          className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-[#14243A] dark:text-white hover:bg-[#F8FAFC] dark:hover:bg-[#171717]"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Settings className="w-3.5 h-3.5 text-[#3563FF]" />
+                            Account Settings
+                          </span>
+                          {user.emailVerified === false && (
+                            <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+                              Verify
+                            </span>
+                          )}
+                        </Link>
+                        <Link
+                          href="/account?tab=password"
+                          onClick={() => setProfileMenuOpen(false)}
+                          className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-[#14243A] dark:text-white hover:bg-[#F8FAFC] dark:hover:bg-[#171717]"
+                        >
+                          <Lock className="w-3.5 h-3.5 text-[#3563FF]" />
+                          Change Password
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            void logout();
+                          }}
+                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          Logout
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             ) : (
@@ -330,6 +428,13 @@ export function Navbar() {
                   className="btn-primary w-full text-center py-2.5"
                 >
                   Go to Dashboard
+                </Link>
+                <Link
+                  href="/account"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="btn-secondary w-full text-center py-2 text-xs"
+                >
+                  Profile &amp; Account Settings {user.emailVerified === false ? "(Verify Email)" : ""}
                 </Link>
                 <button
                   onClick={() => {

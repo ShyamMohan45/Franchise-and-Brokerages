@@ -29,6 +29,7 @@ import {
   Eye,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
+import { EmailVerificationBanner } from "@/components/auth/EmailVerificationBanner";
 import { api, API_V1_URL } from "@/lib/api";
 import { downloadAuthorizedPdf } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -609,6 +610,7 @@ export default function AdminDashboardPage() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
+      <EmailVerificationBanner />
       {/* Top Banner */}
       <div className="bg-[#0B1220] text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="space-y-2">

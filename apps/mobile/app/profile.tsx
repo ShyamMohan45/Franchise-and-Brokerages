@@ -46,6 +46,63 @@ export default function ProfileScreen() {
   const [bizCityInput, setBizCityInput] = useState('');
   const [bizStateInput, setBizStateInput] = useState('');
   const [bizDescInput, setBizDescInput] = useState('');
+  const [accountFullName, setAccountFullName] = useState(user?.fullName || '');
+  const [accountPhone, setAccountPhone] = useState(user?.phone || '');
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [resendingVerify, setResendingVerify] = useState(false);
+  const [refreshingVerify, setRefreshingVerify] = useState(false);
+
+  const handleResendVerification = async () => {
+    try {
+      setResendingVerify(true);
+      const res = await AuthService.resendVerificationEmail();
+      if (res.alreadyVerified) {
+        await refreshProfile();
+      }
+      Alert.alert('Email Verification', res.message);
+    } catch (err: any) {
+      Alert.alert('Verification Error', err?.message || 'Unable to send verification email.');
+    } finally {
+      setResendingVerify(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    try {
+      setRefreshingVerify(true);
+      await refreshProfile();
+    } finally {
+      setRefreshingVerify(false);
+    }
+  };
+
+  const openAccountModal = () => {
+    setAccountFullName(user?.fullName || '');
+    setAccountPhone(user?.phone || '');
+    setAccountModalOpen(true);
+  };
+
+  const handleSaveAccountDetails = async () => {
+    if (!accountFullName.trim() || accountFullName.trim().length < 2) {
+      Alert.alert('Validation', 'Full name must be at least 2 characters.');
+      return;
+    }
+    try {
+      setSavingAccount(true);
+      await AuthService.updateAccountProfile({
+        fullName: accountFullName.trim(),
+        phone: accountPhone.trim(),
+      });
+      await refreshProfile();
+      setAccountModalOpen(false);
+      Alert.alert('Saved', 'Personal details updated.');
+    } catch (err: any) {
+      Alert.alert('Update Failed', err?.message || 'Unable to update personal details.');
+    } finally {
+      setSavingAccount(false);
+    }
+  };
 
   const openEditProfile = () => {
     setInvIndustries((investorProfile?.preferredIndustries || []).join(', '));
@@ -272,17 +329,48 @@ export default function ProfileScreen() {
             )}
           </Card>
 
-          {/* Role Profile Details (if present) */}
-          {(user?.role === 'investor' || user?.role === 'business_owner' || user?.role === 'brand_owner') && (
-            <View style={{ marginBottom: spacing.sm }}>
+          {/* Email Verification Recovery Banner (All Roles) */}
+          {user && !user.emailVerified && (
+            <Card style={styles.sectionCard} padding="lg">
+              <Text style={[styles.sectionTitle, dyn.title]}>Verify Registered Email</Text>
+              <Text style={[styles.fieldValue, dyn.fieldValue, { marginBottom: spacing.sm }]}>
+                Your email ({user.email}) is unverified. Verify it to unlock Agreement OTP confirmation.
+              </Text>
+              <View style={{ flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap' }}>
+                <Button
+                  title={resendingVerify ? 'Sending...' : 'Resend Verification Email'}
+                  size="sm"
+                  onPress={handleResendVerification}
+                  disabled={resendingVerify}
+                />
+                <Button
+                  title={refreshingVerify ? 'Refreshing...' : 'Refresh Status'}
+                  variant="secondary"
+                  size="sm"
+                  onPress={handleRefreshVerification}
+                  disabled={refreshingVerify}
+                />
+              </View>
+            </Card>
+          )}
+
+          {/* Account Settings Actions (All 5 Roles) */}
+          <View style={{ flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap', marginBottom: spacing.sm }}>
+            <Button
+              title="Edit Personal Details"
+              variant="secondary"
+              size="sm"
+              onPress={openAccountModal}
+            />
+            {(user?.role === 'investor' || user?.role === 'business_owner' || user?.role === 'brand_owner') && (
               <Button
                 title="Edit Role Profile"
                 variant="secondary"
                 size="sm"
                 onPress={openEditProfile}
               />
-            </View>
-          )}
+            )}
+          </View>
           {businessProfile && (
             <Card style={styles.sectionCard} padding="lg">
               <Text style={[styles.sectionTitle, dyn.title]}>Brand Enterprise Profile</Text>
@@ -493,6 +581,22 @@ export default function ProfileScreen() {
             <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
               <Button title="Cancel" variant="secondary" size="sm" onPress={() => setEditProfileOpen(false)} disabled={savingProfile} />
               <Button title={savingProfile ? 'Saving...' : 'Save Profile'} size="sm" loading={savingProfile} disabled={savingProfile} onPress={handleSaveRoleProfile} />
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={accountModalOpen} animationType="slide" transparent onRequestClose={() => setAccountModalOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: colors.surface, padding: spacing.lg, borderTopLeftRadius: borderRadius.xl, borderTopRightRadius: borderRadius.xl, gap: spacing.sm }}>
+            <Text style={[styles.sectionTitle, { color: colors.text.primary }]}>
+              Edit Personal Details
+            </Text>
+            <Input label="Full Name" value={accountFullName} onChangeText={setAccountFullName} placeholder="Your Full Name" />
+            <Input label="Phone Number" value={accountPhone} onChangeText={setAccountPhone} placeholder="+91 9876543210" keyboardType="phone-pad" />
+            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
+              <Button title="Cancel" variant="secondary" size="sm" onPress={() => setAccountModalOpen(false)} disabled={savingAccount} />
+              <Button title={savingAccount ? 'Saving...' : 'Save Details'} size="sm" loading={savingAccount} disabled={savingAccount} onPress={handleSaveAccountDetails} />
             </View>
           </View>
         </View>
