@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -26,12 +26,14 @@ interface UploadDocumentModalProps {
   onUpload: (params: UploadDocumentParams) => Promise<any>;
   isInternalPrivileged?: boolean;
   userRole?: string;
+  initialCategory?: DealDocumentCategory;
 }
 
 const CATEGORIES: { label: string; value: DealDocumentCategory }[] = [
   { label: 'Franchise Disclosure (FDD)', value: 'FRANCHISE_DISCLOSURE' },
   { label: 'Financial Audit & P&L', value: 'FINANCIAL' },
-  { label: 'Agreement Draft', value: 'AGREEMENT_DRAFT' },
+  { label: 'Agreement Draft (PDF only)', value: 'AGREEMENT_DRAFT' },
+  { label: 'Final Executed Agreement (PDF only)', value: 'EXECUTED_AGREEMENT' },
   { label: 'Brand Profile', value: 'BRAND_PROFILE' },
   { label: 'Identity & Business Proof', value: 'IDENTITY_BUSINESS' },
   { label: 'Property & Location', value: 'PROPERTY_LOCATION' },
@@ -45,10 +47,11 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
   onUpload,
   isInternalPrivileged = false,
   userRole,
+  initialCategory,
 }) => {
   const insets = useSafeAreaInsets();
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState<DealDocumentCategory>('FRANCHISE_DISCLOSURE');
+  const [category, setCategory] = useState<DealDocumentCategory>(initialCategory || 'FRANCHISE_DISCLOSURE');
   const [notes, setNotes] = useState('');
   const [isInternalOnly, setIsInternalOnly] = useState(false);
   const [selectedFile, setSelectedFile] = useState<{
@@ -59,15 +62,26 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
   } | null>(null);
   const [isUploading, setIsUploading] = useState(false);
 
+  useEffect(() => {
+    if (visible && initialCategory) {
+      setCategory(initialCategory);
+      if (initialCategory === 'AGREEMENT_DRAFT' || initialCategory === 'EXECUTED_AGREEMENT') {
+        setIsInternalOnly(false);
+      }
+    }
+  }, [visible, initialCategory]);
+
   const visibleCategories = CATEGORIES.filter(
-    (cat) => cat.value !== 'AGREEMENT_DRAFT' || userRole !== 'investor'
+    (cat) =>
+      (cat.value !== 'AGREEMENT_DRAFT' || userRole !== 'investor') &&
+      (cat.value !== 'EXECUTED_AGREEMENT' || userRole !== 'investor')
   );
 
   const handlePickDocument = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
         type:
-          category === 'AGREEMENT_DRAFT'
+          category === 'AGREEMENT_DRAFT' || category === 'EXECUTED_AGREEMENT'
             ? ['application/pdf']
             : [
                 'application/pdf',
@@ -180,8 +194,8 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
                 <Ionicons name="cloud-upload-outline" size={32} color={colors.primary.DEFAULT} />
                 <Text style={styles.pickFileText}>Tap to select document from device</Text>
                 <Text style={styles.pickFileSubtext}>
-                  {category === 'AGREEMENT_DRAFT'
-                    ? 'PDF only (max 20MB for Franchise Agreement drafts)'
+                  {category === 'AGREEMENT_DRAFT' || category === 'EXECUTED_AGREEMENT'
+                    ? 'PDF only (max 20MB for Agreement PDFs)'
                     : 'PDF, Word, Excel, CSV, or Image (max 25MB)'}
                 </Text>
               </Pressable>
@@ -206,7 +220,7 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
                     style={[styles.categoryChip, isSelected && styles.categoryChipActive]}
                     onPress={() => {
                       setCategory(cat.value);
-                      if (cat.value === 'AGREEMENT_DRAFT') {
+                      if (cat.value === 'AGREEMENT_DRAFT' || cat.value === 'EXECUTED_AGREEMENT') {
                         setIsInternalOnly(false);
                       }
                     }}
@@ -224,8 +238,10 @@ export const UploadDocumentModal: React.FC<UploadDocumentModalProps> = ({
               })}
             </View>
 
-            {/* Internal Only Toggle (brokers & admins, disabled for AGREEMENT_DRAFT) */}
-            {isInternalPrivileged && category !== 'AGREEMENT_DRAFT' && (
+            {/* Internal Only Toggle (disabled for AGREEMENT_DRAFT and EXECUTED_AGREEMENT) */}
+            {isInternalPrivileged &&
+              category !== 'AGREEMENT_DRAFT' &&
+              category !== 'EXECUTED_AGREEMENT' && (
               <View style={styles.switchRow}>
                 <View style={styles.switchTextContainer}>
                   <Text style={styles.switchLabel}>Internal Broker Document</Text>

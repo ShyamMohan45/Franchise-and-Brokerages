@@ -400,22 +400,29 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
     formData.append('file', uploadFile);
     formData.append('title', docTitle || uploadFile.name);
     formData.append('category', docCategory);
-    if (docRelatedDiligenceItem) {
+    const isAgreementUpload =
+      docCategory === 'AGREEMENT_DRAFT' || docCategory === 'EXECUTED_AGREEMENT';
+    if (docRelatedDiligenceItem && !isAgreementUpload) {
       formData.append('relatedDiligenceItem', docRelatedDiligenceItem);
     }
-    if (docInternal && docCategory !== 'AGREEMENT_DRAFT') {
+    if (docInternal && !isAgreementUpload) {
       formData.append('isInternalOnly', 'true');
     }
 
     try {
-      const data = await api.upload(`/deal-rooms/${roomId}/documents`, formData);
+      const data = await api.upload<any>(`/deal-rooms/${roomId}/documents`, formData);
       if (data.success) {
+        const uploadedId = data.data?._id;
         setShowUploadModal(false);
         setUploadFile(null);
         setDocTitle('');
         setDocRelatedDiligenceItem('');
         setDocInternal(false);
-        fetchRoomData();
+        await fetchRoomData();
+        if (docCategory === 'EXECUTED_AGREEMENT' && uploadedId) {
+          setFinalExecDocId(uploadedId);
+          setFinalExecError('');
+        }
       } else {
         setUploadError(data.message || 'Upload failed');
       }
@@ -1248,6 +1255,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                   'FRANCHISE_DISCLOSURE',
                   'FINANCIAL',
                   'AGREEMENT_DRAFT',
+                  'EXECUTED_AGREEMENT',
                   'IDENTITY_BUSINESS',
                   'PROPERTY_LOCATION',
                   'DUE_DILIGENCE_EVIDENCE',
@@ -2026,20 +2034,69 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                     </span>
                   </div>
                   {room.finalExecution.status === 'approved' ? (
-                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900 space-y-1">
+                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-900 space-y-2">
                       <div className="font-bold">Deal Finalized &amp; Closed Won</div>
                       <p>
                         Executed document: <strong>{room.finalExecution.documentTitle || 'Executed Agreement'}</strong>
                         {room.finalExecution.reviewedAt ? ` • Approved ${formatIstTimestamp(room.finalExecution.reviewedAt)}` : ''}
                       </p>
+                      {room.finalExecution.documentId && (() => {
+                        const boundExecDoc = documents.find((d) => d._id === room.finalExecution?.documentId);
+                        return boundExecDoc ? (
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => handleReviewDocumentById(boundExecDoc._id, 'preview', boundExecDoc.fileName)}
+                              className="px-3 py-1 rounded-lg border border-emerald-300 bg-white text-emerald-900 text-[11px] font-semibold"
+                            >
+                              Preview Executed PDF
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownload(boundExecDoc._id, boundExecDoc.fileName)}
+                              className="px-3 py-1 rounded-lg border border-emerald-300 bg-white text-emerald-900 text-[11px] font-semibold"
+                            >
+                              Download
+                            </button>
+                          </div>
+                        ) : null;
+                      })()}
                     </div>
                   ) : (
                     <>
+                      {room.finalExecution.status === 'rejected' && (
+                        <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-900 space-y-1">
+                          <div className="font-bold">Final Execution Rejected</div>
+                          <p>
+                            {room.finalExecution.reviewNotes || 'Please upload a corrected EXECUTED_AGREEMENT PDF and resubmit.'}
+                          </p>
+                        </div>
+                      )}
                       {['business_owner', 'brand_owner', 'broker', 'admin', 'super_admin'].includes(user?.role || '') && (
-                        <div className="space-y-2">
-                          <label className="block font-semibold text-[#14243A]">
-                            Submit Countersigned Executed Agreement (Upload as EXECUTED_AGREEMENT in Document Vault)
-                          </label>
+                        <div className="space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="block font-semibold text-[#14243A]">
+                              Submit Countersigned Executed Agreement (EXECUTED_AGREEMENT PDF)
+                            </label>
+                            {room.finalExecution.status !== 'pending_review' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDocCategory('EXECUTED_AGREEMENT');
+                                  setDocRelatedDiligenceItem('');
+                                  setDocInternal(false);
+                                  setUploadError('');
+                                  setShowUploadModal(true);
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-[#14243A] text-white text-[11px] font-semibold hover:bg-[#1E3352]"
+                              >
+                                Upload Executed Agreement (PDF)
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[#64748B]">
+                            Draft approval &amp; OTP confirmations are preserved. Upload the countersigned final PDF as EXECUTED_AGREEMENT, preview to verify, then submit for administrative closure review.
+                          </p>
                           <div className="flex flex-wrap gap-2">
                             <select
                               value={finalExecDocId}
@@ -2055,6 +2112,31 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                                   </option>
                                 ))}
                             </select>
+                            {(() => {
+                              const selectedExecDoc = documents.find(
+                                (d) =>
+                                  d._id === (finalExecDocId || room.finalExecution?.documentId) &&
+                                  d.category === 'EXECUTED_AGREEMENT'
+                              );
+                              return selectedExecDoc ? (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReviewDocumentById(selectedExecDoc._id, 'preview', selectedExecDoc.fileName)}
+                                    className="px-3 py-2 rounded-lg border border-[#CBD5E1] bg-white text-[#14243A] text-xs font-semibold"
+                                  >
+                                    Preview
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownload(selectedExecDoc._id, selectedExecDoc.fileName)}
+                                    className="px-3 py-2 rounded-lg border border-[#CBD5E1] bg-white text-[#14243A] text-xs font-semibold"
+                                  >
+                                    Download
+                                  </button>
+                                </div>
+                              ) : null;
+                            })()}
                             <input
                               type="text"
                               value={finalExecNotes}
@@ -2064,7 +2146,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                             />
                             <button
                               type="button"
-                              disabled={finalExecBusy}
+                              disabled={finalExecBusy || room.finalExecution.status === 'pending_review'}
                               onClick={handleSubmitFinalExecution}
                               className="px-4 py-2 rounded-lg bg-[#315EFB] text-white font-semibold disabled:opacity-50"
                             >
@@ -2151,8 +2233,9 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                     onChange={(e) => {
                       const val = e.target.value;
                       setDocCategory(val);
-                      if (val === 'AGREEMENT_DRAFT') {
+                      if (val === 'AGREEMENT_DRAFT' || val === 'EXECUTED_AGREEMENT') {
                         setDocInternal(false);
+                        setDocRelatedDiligenceItem('');
                       }
                     }}
                     className="w-full px-3 py-2 rounded-xl border border-[#E7ECF2] text-[#14243A]"
@@ -2161,7 +2244,10 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                     <option value="FRANCHISE_DISCLOSURE">Franchise disclosure & business information</option>
                     <option value="FINANCIAL">Financial documents</option>
                     {canUploadAgreementDraftCategory(user?.role) && (
-                      <option value="AGREEMENT_DRAFT">Franchise agreement drafts (PDF only)</option>
+                      <>
+                        <option value="AGREEMENT_DRAFT">Franchise agreement drafts (PDF only)</option>
+                        <option value="EXECUTED_AGREEMENT">Final Executed Agreement (PDF only)</option>
+                      </>
                     )}
                     <option value="IDENTITY_BUSINESS">Identity & business documents</option>
                     <option value="PROPERTY_LOCATION">Property & location documents</option>
@@ -2170,41 +2256,45 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                   </select>
                 </div>
 
-                <div>
-                  <label className="block text-[#64748B] font-semibold mb-1">Link to Due Diligence Pillar (Optional)</label>
-                  <select
-                    value={docRelatedDiligenceItem}
-                    onChange={(e) => setDocRelatedDiligenceItem(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-[#E7ECF2] text-[#14243A]"
-                  >
-                    <option value="">-- Not linked to a specific checklist item --</option>
-                    {diligenceItems.map((di) => (
-                      <option key={di.itemId} value={di.itemId}>
-                        {di.title}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="mt-1 text-[11px] text-[#64748B]">
-                    Evidence must be assigned to its relevant diligence pillar before it can be approved as checklist evidence.
-                  </p>
-                </div>
+                {docCategory !== 'AGREEMENT_DRAFT' && docCategory !== 'EXECUTED_AGREEMENT' && (
+                  <div>
+                    <label className="block text-[#64748B] font-semibold mb-1">Link to Due Diligence Pillar (Optional)</label>
+                    <select
+                      value={docRelatedDiligenceItem}
+                      onChange={(e) => setDocRelatedDiligenceItem(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-[#E7ECF2] text-[#14243A]"
+                    >
+                      <option value="">-- Not linked to a specific checklist item --</option>
+                      {diligenceItems.map((di) => (
+                        <option key={di.itemId} value={di.itemId}>
+                          {di.title}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-[#64748B]">
+                      Evidence must be assigned to its relevant diligence pillar before it can be approved as checklist evidence.
+                    </p>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-[#64748B] font-semibold mb-1">
                     {docCategory === 'AGREEMENT_DRAFT'
-                      ? `Select Agreement PDF (PDF only, Max ${AGREEMENT_MAX_PDF_MB}MB)`
+                      ? `Select Agreement Draft PDF (PDF only, Max ${AGREEMENT_MAX_PDF_MB}MB)`
+                      : docCategory === 'EXECUTED_AGREEMENT'
+                      ? `Select Final Executed Agreement PDF (PDF only, Max ${AGREEMENT_MAX_PDF_MB}MB)`
                       : 'Select File (Max 25MB)'}
                   </label>
                   <input
                     type="file"
-                    accept={docCategory === 'AGREEMENT_DRAFT' ? '.pdf,application/pdf' : undefined}
+                    accept={docCategory === 'AGREEMENT_DRAFT' || docCategory === 'EXECUTED_AGREEMENT' ? '.pdf,application/pdf' : undefined}
                     onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
                     className="w-full text-xs text-[#64748B]"
                     required
                   />
                 </div>
 
-                {room.isInternalPrivileged && docCategory !== 'AGREEMENT_DRAFT' && (
+                {room.isInternalPrivileged && docCategory !== 'AGREEMENT_DRAFT' && docCategory !== 'EXECUTED_AGREEMENT' && (
                   <div className="flex items-center gap-2 pt-2">
                     <input
                       type="checkbox"

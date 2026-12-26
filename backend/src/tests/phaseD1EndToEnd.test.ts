@@ -451,6 +451,40 @@ describe('Phase D.1 — End-to-End Lifecycle, Security, Financial & Final Execut
 
     // 9. Final Execution disabled by default
     env.FINAL_EXECUTION_ENABLED = false;
+    const disabledUploadExecRes = await request(app)
+      .post(`/api/v1/deal-rooms/${dealRoomId}/documents`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .field('title', 'Countersigned Final Agreement Disabled')
+      .field('category', 'EXECUTED_AGREEMENT')
+      .attach('file', executedPdf, 'd1-executed-disabled.pdf');
+    expect(disabledUploadExecRes.status).toBe(403);
+    expect(disabledUploadExecRes.body.code).toBe('FINAL_EXECUTION_DISABLED');
+
+    // Enable FINAL_EXECUTION_ENABLED for upload + submission + review verification
+    env.FINAL_EXECUTION_ENABLED = true;
+
+    // Investor cannot upload EXECUTED_AGREEMENT
+    const invUploadExecRes = await request(app)
+      .post(`/api/v1/deal-rooms/${dealRoomId}/documents`)
+      .set('Authorization', `Bearer ${investorToken}`)
+      .field('title', 'Investor Executed Attempt')
+      .field('category', 'EXECUTED_AGREEMENT')
+      .attach('file', executedPdf, 'inv-exec.pdf');
+    expect(invUploadExecRes.status).toBe(403);
+
+    // Non-PDF disguised as EXECUTED_AGREEMENT is rejected (400)
+    const badExecRes = await request(app)
+      .post(`/api/v1/deal-rooms/${dealRoomId}/documents`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .field('title', 'Bad Executed Doc')
+      .field('category', 'EXECUTED_AGREEMENT')
+      .attach('file', Buffer.from('<html>not-a-pdf</html>'), {
+        filename: 'bad-exec.pdf',
+        contentType: 'application/pdf',
+      });
+    expect(badExecRes.status).toBe(400);
+
+    // Valid EXECUTED_AGREEMENT PDF upload by owner succeeds & preserves commercial confirmations
     const uploadExecRes = await request(app)
       .post(`/api/v1/deal-rooms/${dealRoomId}/documents`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -460,13 +494,19 @@ describe('Phase D.1 — End-to-End Lifecycle, Security, Financial & Final Execut
     expect(uploadExecRes.status).toBe(201);
     const execDocId = uploadExecRes.body.data._id;
 
+    const roomAfterExecUpload = await DealRoom.findById(dealRoomId).lean();
+    expect(roomAfterExecUpload?.stage).toBe('commercially_confirmed');
+    expect(roomAfterExecUpload?.signatureRequest?.status).toBe('commercially_confirmed');
+
+    // Feature-disabled submit check
+    env.FINAL_EXECUTION_ENABLED = false;
     const disabledExecRes = await request(app)
       .post(`/api/v1/deal-rooms/${dealRoomId}/final-execution/submit`)
       .set('Authorization', `Bearer ${ownerToken}`)
       .send({ documentId: execDocId });
     expect(disabledExecRes.status).toBe(403);
+    env.FINAL_EXECUTION_ENABLED = true;
 
-    // Enable FINAL_EXECUTION_ENABLED for E2E verification
     // Investor cannot submit final execution (role restricted)
     const invExecRes = await request(app)
       .post(`/api/v1/deal-rooms/${dealRoomId}/final-execution/submit`)
@@ -478,7 +518,6 @@ describe('Phase D.1 — End-to-End Lifecycle, Security, Financial & Final Execut
       });
     expect(invExecRes.status).toBe(403);
 
-    env.FINAL_EXECUTION_ENABLED = true;
     const submitExecRes = await request(app)
       .post(`/api/v1/deal-rooms/${dealRoomId}/final-execution/submit`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -502,24 +541,92 @@ describe('Phase D.1 — End-to-End Lifecycle, Security, Financial & Final Execut
       });
     expect(dupExecRes.status).toBe(409);
 
-    const execPrev = await request(app)
-      .get(`/api/v1/deal-rooms/${dealRoomId}/documents/${execDocId}/download`)
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(execPrev.status).toBe(200);
-
-    const reviewExecRes = await request(app)
+    // Non-admin cannot approve final execution
+    const nonAdminApprove = await request(app)
       .patch(`/api/v1/deal-rooms/${dealRoomId}/final-execution/review`)
-      .set('Authorization', `Bearer ${adminToken}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
       .send({
         status: 'APPROVED',
         expectedDocumentVersion: 1,
         expectedDocumentHash: sha256(executedPdf),
         adminReviewedConfirmed: true,
-        reviewerNotes: 'Verified countersigned PDF',
       });
-    expect(reviewExecRes.status).toBe(200);
-    expect(reviewExecRes.body.data.stage).toBe('deal_finalized');
-    expect(reviewExecRes.body.data.finalExecution.status).toBe('approved');
+    expect(nonAdminApprove.status).toBe(403);
+
+    const execPrev = await request(app)
+      .get(`/api/v1/deal-rooms/${dealRoomId}/documents/${execDocId}/download`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(execPrev.status).toBe(200);
+
+    // Reject with mandatory reason -> allows resubmission of corrected EXECUTED_AGREEMENT PDF
+    const rejectExecRes = await request(app)
+      .patch(`/api/v1/deal-rooms/${dealRoomId}/final-execution/review`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        status: 'REJECTED',
+        expectedDocumentVersion: 1,
+        expectedDocumentHash: sha256(executedPdf),
+        rejectionReason: 'Missing witness signature on page 1',
+      });
+    expect(rejectExecRes.status).toBe(200);
+    expect(rejectExecRes.body.data.finalExecution.status).toBe('rejected');
+    expect(rejectExecRes.body.data.signatureRequest.status).toBe('commercially_confirmed');
+
+    const correctedExecPdf = await makePdf('Corrected Executed Agreement V2');
+    const uploadCorrectedRes = await request(app)
+      .post(`/api/v1/deal-rooms/${dealRoomId}/documents`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .field('title', 'Corrected Countersigned Final Agreement')
+      .field('category', 'EXECUTED_AGREEMENT')
+      .attach('file', correctedExecPdf, 'd1-executed-v2.pdf');
+    expect(uploadCorrectedRes.status).toBe(201);
+    const correctedExecDocId = uploadCorrectedRes.body.data._id;
+
+    const resubmitExecRes = await request(app)
+      .post(`/api/v1/deal-rooms/${dealRoomId}/final-execution/submit`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        documentId: correctedExecDocId,
+        executionMethod: 'wet_ink_scanned',
+        executionDate: new Date().toISOString(),
+        notes: 'Resubmitted with witness signature',
+      });
+    expect([200, 201]).toContain(resubmitExecRes.status);
+    expect(resubmitExecRes.body.data.finalExecution.status).toBe('pending_review');
+
+    await request(app)
+      .get(`/api/v1/deal-rooms/${dealRoomId}/documents/${correctedExecDocId}/download`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+
+    // Concurrent admin approvals: exactly 1 succeeds (deal_finalized), 1 gets 409
+    const [revA, revB] = await Promise.all([
+      request(app)
+        .patch(`/api/v1/deal-rooms/${dealRoomId}/final-execution/review`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          status: 'APPROVED',
+          expectedDocumentVersion: 1,
+          expectedDocumentHash: sha256(correctedExecPdf),
+          adminReviewedConfirmed: true,
+          reviewerNotes: 'Verified countersigned PDF',
+        }),
+      request(app)
+        .patch(`/api/v1/deal-rooms/${dealRoomId}/final-execution/review`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          status: 'APPROVED',
+          expectedDocumentVersion: 1,
+          expectedDocumentHash: sha256(correctedExecPdf),
+          adminReviewedConfirmed: true,
+          reviewerNotes: 'Duplicate concurrent approval',
+        }),
+    ]);
+    const revStatuses = [revA.status, revB.status].sort((a, b) => a - b);
+    expect(revStatuses).toEqual([200, 409]);
+    const winningReview = revA.status === 200 ? revA : revB;
+    expect(winningReview.body.data.stage).toBe('deal_finalized');
+    expect(winningReview.body.data.finalExecution.status).toBe('approved');
 
     if (dealId) {
       const updatedDeal = await BrokerageDeal.findById(dealId);

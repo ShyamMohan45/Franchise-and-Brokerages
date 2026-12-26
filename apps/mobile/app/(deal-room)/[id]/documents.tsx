@@ -32,6 +32,7 @@ const CATEGORY_TABS = [
   { label: 'FDD & Disclosures', value: 'FRANCHISE_DISCLOSURE' },
   { label: 'Financial Audits', value: 'FINANCIAL' },
   { label: 'Agreement Drafts', value: 'AGREEMENT_DRAFT' },
+  { label: 'Executed Agreements', value: 'EXECUTED_AGREEMENT' },
   { label: 'Brand Profiles', value: 'BRAND_PROFILE' },
   { label: 'Identity & Legal', value: 'IDENTITY_BUSINESS' },
   { label: 'Property & Location', value: 'PROPERTY_LOCATION' },

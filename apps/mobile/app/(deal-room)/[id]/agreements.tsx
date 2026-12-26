@@ -14,7 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../../src/theme';
-import { Header, Card, Badge, Button, RoleGuard, AgreementSignCard } from '../../../src/components';
+import { Header, Card, Badge, Button, RoleGuard, AgreementSignCard, UploadDocumentModal } from '../../../src/components';
 import { DealRoomService } from '../../../src/services/dealRoomService';
 import { useAuth } from '../../../src/hooks/useAuth';
 import { DealDocument, DealRoom } from '../../../src/types/dealRoom';
@@ -42,6 +42,7 @@ export default function DealRoomAgreementsScreen() {
   const [execNotes, setExecNotes] = useState('');
   const [execReviewNotes, setExecReviewNotes] = useState('');
   const [execBusy, setExecBusy] = useState(false);
+  const [execUploadOpen, setExecUploadOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const fetchRoom = useCallback(
@@ -419,7 +420,9 @@ export default function DealRoomAgreementsScreen() {
                   ? `Final executed agreement (${room.finalExecution.documentTitle || 'Executed PDF'}) verified by administration.`
                   : room.finalExecution.status === 'pending_review'
                     ? 'Countersigned executed agreement submitted and awaiting administrative verification.'
-                    : 'Upload an EXECUTED_AGREEMENT PDF in the Document Vault, then submit it below after OTP commercial confirmation.'}
+                    : room.finalExecution.status === 'rejected'
+                      ? `Rejected: ${room.finalExecution.reviewerNotes || room.finalExecution.rejectionReason || 'Please upload a corrected EXECUTED_AGREEMENT PDF and resubmit.'}`
+                      : 'Upload an EXECUTED_AGREEMENT PDF below (after OTP commercial confirmation), preview it, then submit for administrative closure review.'}
               </Text>
 
               {room.stage === 'commercially_confirmed' &&
@@ -428,9 +431,17 @@ export default function DealRoomAgreementsScreen() {
                   String(user?.role || '').toLowerCase()
                 ) && (
                   <View style={{ marginTop: spacing.md, gap: spacing.sm }}>
-                    <Text style={{ ...typography.caption, fontWeight: '700', color: colors.text.primary }}>
-                      Select Executed Agreement PDF:
-                    </Text>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.sm }}>
+                      <Text style={{ ...typography.caption, fontWeight: '700', color: colors.text.primary }}>
+                        Select Executed Agreement PDF:
+                      </Text>
+                      <Button
+                        title="Upload Executed PDF"
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => setExecUploadOpen(true)}
+                      />
+                    </View>
                     {executedDocs.length === 0 ? (
                       <Text style={{ ...typography.caption, color: colors.text.muted }}>
                         No EXECUTED_AGREEMENT PDFs uploaded in Document Vault yet.
@@ -448,11 +459,29 @@ export default function DealRoomAgreementsScreen() {
                               borderWidth: 1,
                               borderColor: selected ? colors.primary.DEFAULT : colors.border,
                               backgroundColor: selected ? '#EFF6FF' : colors.background,
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
                             }}
                           >
-                            <Text style={{ ...typography.caption, fontWeight: '600', color: colors.text.primary }}>
+                            <Text style={{ ...typography.caption, fontWeight: '600', color: colors.text.primary, flex: 1 }}>
                               {selected ? '✓ ' : ''}{ed.title} (v{ed.currentVersion})
                             </Text>
+                            <Pressable
+                              onPress={async () => {
+                                try {
+                                  if (!id) return;
+                                  await DealRoomService.downloadDocument(id, ed._id, ed.fileName || `${ed.title}.pdf`);
+                                } catch (e: any) {
+                                  Alert.alert('Preview Error', e?.message || 'Unable to open PDF');
+                                }
+                              }}
+                              style={{ paddingHorizontal: spacing.xs }}
+                            >
+                              <Text style={{ ...typography.caption, color: colors.primary.DEFAULT, fontWeight: '700' }}>
+                                Preview / Download
+                              </Text>
+                            </Pressable>
                           </Pressable>
                         );
                       })
@@ -628,6 +657,22 @@ export default function DealRoomAgreementsScreen() {
             </Text>
           </View>
         </ScrollView>
+
+        <UploadDocumentModal
+          visible={execUploadOpen}
+          onClose={() => setExecUploadOpen(false)}
+          userRole={user?.role}
+          initialCategory="EXECUTED_AGREEMENT"
+          onUpload={async (params) => {
+            if (!id) return;
+            const uploaded = await DealRoomService.uploadDocument(id, params);
+            await fetchRoom(true);
+            if (uploaded?._id) {
+              setSelectedExecDocId(uploaded._id);
+            }
+            return uploaded;
+          }}
+        />
       </SafeAreaView>
     </RoleGuard>
   );

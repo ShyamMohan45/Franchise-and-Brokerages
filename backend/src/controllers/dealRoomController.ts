@@ -984,6 +984,66 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
       }
     }
 
+    if (category === 'EXECUTED_AGREEMENT') {
+      if (!env.FINAL_EXECUTION_ENABLED) {
+        shouldCleanupFile = true;
+        res.status(403).json({
+          success: false,
+          code: 'FINAL_EXECUTION_DISABLED',
+          message: 'Final agreement execution workflow is not enabled under current platform policy.',
+        });
+        return;
+      }
+      if (!canUploadAgreementDraft(user, room)) {
+        shouldCleanupFile = true;
+        res.status(403).json({
+          success: false,
+          code: 'FINAL_EXECUTION_ROLE_RESTRICTED',
+          message: 'Only the Franchisor, assigned Broker, or Administrator may upload a Final Executed Agreement.',
+        });
+        return;
+      }
+      if (isInternalOnly === true || isInternalOnly === 'true') {
+        shouldCleanupFile = true;
+        res.status(400).json({
+          success: false,
+          code: 'EXECUTED_AGREEMENT_INTERNAL_FORBIDDEN',
+          message: 'Final executed agreements cannot be marked internal-only.',
+        });
+        return;
+      }
+      if (room.stage === 'deal_finalized' || room.signatureRequest?.status === 'completed') {
+        shouldCleanupFile = true;
+        res.status(409).json({
+          success: false,
+          code: 'ALREADY_FINALIZED',
+          message: 'Cannot upload a new executed agreement in an already finalized Deal Room.',
+        });
+        return;
+      }
+      if (room.finalExecution?.status === 'pending_review') {
+        shouldCleanupFile = true;
+        res.status(409).json({
+          success: false,
+          code: 'FINAL_EXECUTION_ALREADY_PENDING',
+          message: 'An executed agreement is already pending administrative review.',
+        });
+        return;
+      }
+      if (
+        room.stage !== 'commercially_confirmed' ||
+        room.signatureRequest?.status !== 'commercially_confirmed'
+      ) {
+        shouldCleanupFile = true;
+        res.status(409).json({
+          success: false,
+          code: 'COMMERCIAL_CONFIRMATION_REQUIRED',
+          message: 'All required parties must complete OTP commercial confirmation before uploading a Final Executed Agreement.',
+        });
+        return;
+      }
+    }
+
     if (relatedDiligenceItem) {
       const targetPillarId = String(relatedDiligenceItem).trim();
       if (!isCategoryAllowedForPillar(targetPillarId, category)) {
@@ -1016,7 +1076,7 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
     }
 
     const fileBuffer = await fs.promises.readFile(file.path);
-    if (category === 'AGREEMENT_DRAFT') {
+    if (category === 'AGREEMENT_DRAFT' || category === 'EXECUTED_AGREEMENT') {
       try {
         await validateAgreementPdfBuffer(fileBuffer, file.mimetype, file.originalname);
       } catch (pdfErr: any) {
@@ -1024,7 +1084,7 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
         res.status(pdfErr?.statusCode || 400).json({
           success: false,
           code: pdfErr?.code || 'INVALID_AGREEMENT_PDF',
-          message: pdfErr?.message || 'Agreement drafts must be valid PDF files.',
+          message: pdfErr?.message || 'Agreement documents must be valid PDF files.',
         });
         return;
       }
