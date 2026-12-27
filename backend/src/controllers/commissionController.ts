@@ -2,11 +2,13 @@ import { Request, Response } from 'express';
 import { CommissionAgreement } from '../models/CommissionAgreement';
 import { CommissionPayment } from '../models/CommissionPayment';
 import { BrokerageDeal } from '../models/BrokerageDeal';
+import { Invoice } from '../models/Invoice';
 import { AuditLog } from '../models/AuditLog';
 import { Notification } from '../models/Notification';
 import {
   calculateCommissionTerms,
   checkSplitPayerAllocationLimit,
+  computeAgreementPaymentSummary,
   fromPaise,
   getConfiguredCommissionDefaults,
   recalculateAgreementLedger,
@@ -14,6 +16,7 @@ import {
   roundHalfUp,
   toPaise,
 } from '../services/commissionService';
+import { getConfiguredBillingDetails } from '../services/invoiceService';
 import { EmailService } from '../services/emailService';
 import { env } from '../config/env';
 
@@ -138,12 +141,41 @@ export const getCommissionAgreements = async (req: Request, res: Response): Prom
       .populate('createdBy', 'fullName email role')
       .populate('approvedBy', 'fullName email role')
       .populate('franchiseListing', 'brandName slug logoUrl')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const agIds = agreements.map((a: any) => a._id);
+    const [openInvoices, billingCfg] = await Promise.all([
+      agIds.length > 0
+        ? Invoice.find({
+            commissionAgreement: { $in: agIds },
+            invoiceType: 'tax_invoice',
+            status: { $in: ['issued', 'partially_paid', 'overdue'] },
+          }).lean()
+        : Promise.resolve([]),
+      getConfiguredBillingDetails(),
+    ]);
+
+    const enrichedAgreements = agreements.map((ag: any) => {
+      const agInvs = openInvoices.filter(
+        (inv: any) => inv.commissionAgreement?.toString() === ag._id.toString()
+      );
+      return {
+        ...ag,
+        paymentSummary: computeAgreementPaymentSummary({
+          agreement: ag,
+          openInvoices: agInvs,
+          gstRateDecimal: billingCfg.defaultGstRate,
+          taxEnabled: billingCfg.taxEnabled,
+          actorRole: user.role,
+        }),
+      };
+    });
 
     res.json({
       success: true,
-      count: agreements.length,
-      data: agreements,
+      count: enrichedAgreements.length,
+      data: enrichedAgreements,
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

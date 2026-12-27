@@ -197,6 +197,125 @@ export interface AgreementLedgerSnapshot {
   dealPaymentStatus: 'pending' | 'invoiced' | 'partially_paid' | 'paid' | 'waived';
 }
 
+export interface AgreementPaymentSummary {
+  principalTotalPaise: number;
+  principalTotalINR: number;
+  applicableGstRate: number;
+  applicableGstRatePercent: number;
+  taxEnabled: boolean;
+  gstAmountPaise: number;
+  gstAmountINR: number;
+  grossTotalPaise: number;
+  grossTotalINR: number;
+  previouslyPaidPrincipalPaise: number;
+  previouslyPaidINR: number;
+  outstandingPrincipalPaise: number;
+  outstandingPrincipalINR: number;
+  outstandingGrossPaise: number;
+  outstandingGrossINR: number;
+  actualCheckoutPaise: number;
+  actualCheckoutINR: number;
+  linkedInvoiceId?: string;
+  linkedInvoiceNumber?: string;
+  linkedInvoiceStatus?: string;
+}
+
+export function computeAgreementPaymentSummary(params: {
+  agreement: any;
+  openInvoices?: any[];
+  gstRateDecimal: number;
+  taxEnabled?: boolean;
+  actorRole?: string;
+}): AgreementPaymentSummary {
+  const { agreement, openInvoices = [], gstRateDecimal, taxEnabled = true, actorRole } = params;
+  const principalTotalPaise =
+    agreement.expectedCommissionPaise && agreement.expectedCommissionPaise > 0
+      ? Number(agreement.expectedCommissionPaise)
+      : toPaise(Number(agreement.expectedCommission || 0));
+  const previouslyPaidPrincipalPaise =
+    agreement.receivedRevenuePaise !== undefined && agreement.receivedRevenuePaise !== null
+      ? Number(agreement.receivedRevenuePaise)
+      : toPaise(Number(agreement.receivedRevenue || 0));
+  const outstandingPrincipalPaise = Math.max(0, principalTotalPaise - previouslyPaidPrincipalPaise);
+
+  const openInv = openInvoices.find(
+    (inv: any) =>
+      inv &&
+      ['issued', 'partially_paid', 'overdue'].includes(inv.status) &&
+      (inv.outstandingBalancePaise || toPaise(inv.outstandingBalance || 0)) > 0
+  );
+
+  const effectiveGstRate = openInv
+    ? typeof openInv.gstRate === 'number'
+      ? openInv.gstRate
+      : 0
+    : taxEnabled
+      ? Math.max(0, gstRateDecimal)
+      : 0;
+
+  const gstAmountPaise = openInv
+    ? openInv.gstAmountPaise !== undefined
+      ? Number(openInv.gstAmountPaise)
+      : toPaise(Number(openInv.gstAmount || 0))
+    : roundHalfUp(principalTotalPaise * effectiveGstRate);
+
+  const grossTotalPaise = openInv
+    ? openInv.totalAmountPaise !== undefined
+      ? Number(openInv.totalAmountPaise)
+      : toPaise(Number(openInv.totalAmount || 0))
+    : principalTotalPaise + gstAmountPaise;
+
+  const outstandingGrossPaise = openInv
+    ? openInv.outstandingBalancePaise !== undefined
+      ? Number(openInv.outstandingBalancePaise)
+      : toPaise(Number(openInv.outstandingBalance || 0))
+    : outstandingPrincipalPaise + roundHalfUp(outstandingPrincipalPaise * effectiveGstRate);
+
+  const previouslyPaidGrossPaise = Math.max(0, grossTotalPaise - outstandingGrossPaise);
+
+  let actualCheckoutPaise = outstandingGrossPaise;
+  if (agreement.payer === 'split' && agreement.splitAllocation && actorRole) {
+    const isInvestor = actorRole === 'investor';
+    const isBrand = actorRole === 'business_owner' || actorRole === 'brand_owner';
+    if (isInvestor || isBrand) {
+      const sharePrincipalPaise = isInvestor
+        ? Number(agreement.splitAllocation.investorSharePaise || 0)
+        : Number(agreement.splitAllocation.brandSharePaise || 0);
+      const shareGrossPaise = sharePrincipalPaise + roundHalfUp(sharePrincipalPaise * effectiveGstRate);
+      actualCheckoutPaise = Math.min(outstandingGrossPaise, shareGrossPaise);
+    }
+  }
+
+  return {
+    principalTotalPaise,
+    principalTotalINR: fromPaise(principalTotalPaise),
+    applicableGstRate: effectiveGstRate,
+    applicableGstRatePercent: Number((effectiveGstRate * 100).toFixed(2)),
+    taxEnabled: effectiveGstRate > 0,
+    gstAmountPaise,
+    gstAmountINR: fromPaise(gstAmountPaise),
+    grossTotalPaise,
+    grossTotalINR: fromPaise(grossTotalPaise),
+    previouslyPaidPrincipalPaise,
+    previouslyPaidINR: openInv
+      ? fromPaise(previouslyPaidGrossPaise)
+      : fromPaise(previouslyPaidPrincipalPaise),
+    outstandingPrincipalPaise,
+    outstandingPrincipalINR: fromPaise(outstandingPrincipalPaise),
+    outstandingGrossPaise,
+    outstandingGrossINR: fromPaise(outstandingGrossPaise),
+    actualCheckoutPaise,
+    actualCheckoutINR: fromPaise(actualCheckoutPaise),
+    ...(openInv
+      ? {
+          linkedInvoiceId: openInv._id?.toString(),
+          linkedInvoiceNumber: openInv.invoiceNumber,
+          linkedInvoiceStatus: openInv.status,
+        }
+      : {}),
+  };
+}
+
 /**
  * Atomic database-level reservation preventing concurrent online Razorpay checkouts
  * AND manual UTR submissions from ever exceeding expectedCommissionPaise.

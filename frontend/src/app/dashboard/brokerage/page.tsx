@@ -1970,12 +1970,17 @@ export default function BrokerageDashboardPage() {
                             {canCollect && (isAdmin || a.brand?._id === (user?.id || user?._id) || a.investor?._id === (user?.id || user?._id)) && (
                               <button
                                 onClick={async () => {
-                                  const gstRate = Number(commissionConfig?.defaultGstRatePercent ?? 18);
-                                  const defaultTotal = Math.round(
-                                    (a.pendingCommission || 0) * (1 + gstRate / 100)
-                                  );
+                                  const ps = a.paymentSummary;
+                                  const gstRate = Number(ps?.applicableGstRatePercent ?? commissionConfig?.defaultGstRatePercent ?? 0);
+                                  const defaultTotal =
+                                    ps?.actualCheckoutINR ??
+                                    Math.round((a.pendingCommission || 0) * (1 + gstRate / 100));
                                   setOnlinePayError("");
-                                  setOnlinePayLinkedInvoice(null);
+                                  setOnlinePayLinkedInvoice(
+                                    ps?.linkedInvoiceId
+                                      ? { _id: ps.linkedInvoiceId, invoiceNumber: ps.linkedInvoiceNumber, outstandingBalance: ps.outstandingGrossINR, gstAmount: ps.gstAmountINR, totalAmount: ps.grossTotalINR }
+                                      : null
+                                  );
                                   setOnlinePayModalAgreement(a);
                                   setOnlinePayAmount(String(defaultTotal));
                                   try {
@@ -3008,18 +3013,19 @@ export default function BrokerageDashboardPage() {
 
       {/* MODAL: Pay Commission Online (Razorpay TEST Mode) */}
       {onlinePayModalAgreement && (() => {
-        const gstRate = Number(commissionConfig?.defaultGstRatePercent ?? 18);
-        const principalRemaining = Number(onlinePayModalAgreement.pendingCommission || 0);
+        const ps = onlinePayModalAgreement.paymentSummary;
+        const gstRate = Number(ps?.applicableGstRatePercent ?? commissionConfig?.defaultGstRatePercent ?? 0);
+        const principalRemaining = Number(ps?.outstandingPrincipalINR ?? onlinePayModalAgreement.pendingCommission ?? 0);
         const gstAmount = onlinePayLinkedInvoice
           ? Number(onlinePayLinkedInvoice.gstAmount || 0)
-          : Math.round((principalRemaining * gstRate) / 100);
+          : Number(ps?.gstAmountINR ?? Math.round((principalRemaining * gstRate) / 100));
         const invoiceTotal = onlinePayLinkedInvoice
           ? Number(onlinePayLinkedInvoice.totalAmount || principalRemaining + gstAmount)
-          : principalRemaining + gstAmount;
-        const previouslyReceived = Number(onlinePayModalAgreement.receivedRevenue || 0);
+          : Number(ps?.grossTotalINR ?? principalRemaining + gstAmount);
+        const previouslyReceived = Number(ps?.previouslyPaidINR ?? onlinePayModalAgreement.receivedRevenue ?? 0);
         const remainingPayable = onlinePayLinkedInvoice
           ? Number(onlinePayLinkedInvoice.outstandingBalance ?? invoiceTotal)
-          : principalRemaining + gstAmount;
+          : Number(ps?.outstandingGrossINR ?? principalRemaining + gstAmount);
         const checkoutAmt = Number(onlinePayAmount || remainingPayable || 0);
         return (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">

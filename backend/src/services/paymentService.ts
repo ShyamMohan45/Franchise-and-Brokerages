@@ -147,6 +147,7 @@ export class PaymentService {
     amountINR: number;
     amountPaise: number;
     commissionBasePaise?: number;
+    resolvedInvoiceId?: string;
     description: string;
     planName?: string;
     durationDays?: number;
@@ -244,16 +245,30 @@ export class PaymentService {
           throw new Error('This commission agreement has no remaining outstanding balance.');
         }
 
-        let targetPaise = outstandingPaise;
-        let commissionBasePaise = outstandingPaise;
+        let linkedInvoice: any = null;
         if (params.invoiceId) {
-          const linkedInvoice = await Invoice.findById(params.invoiceId).lean();
+          linkedInvoice = await Invoice.findById(params.invoiceId).lean();
           if (!linkedInvoice || linkedInvoice.commissionAgreement?.toString() !== agreement._id.toString()) {
             throw new Error('Linked invoice does not belong to this commission agreement.');
           }
           if (['cancelled', 'void', 'paid', 'refunded'].includes(linkedInvoice.status)) {
             throw new Error(`Cannot pay invoice in '${linkedInvoice.status}' state.`);
           }
+        } else {
+          // Automatically link eligible open invoice for this agreement if one exists
+          linkedInvoice = await Invoice.findOne({
+            commissionAgreement: agreement._id,
+            invoiceType: 'tax_invoice',
+            status: { $in: ['issued', 'partially_paid', 'overdue'] },
+            outstandingBalancePaise: { $gt: 0 },
+          })
+            .sort({ createdAt: 1 })
+            .lean();
+        }
+
+        let targetPaise = outstandingPaise;
+        let commissionBasePaise = outstandingPaise;
+        if (linkedInvoice) {
           const invoiceOutstandingPaise =
             linkedInvoice.outstandingBalancePaise || toPaise(linkedInvoice.totalAmount);
           targetPaise =
@@ -268,18 +283,23 @@ export class PaymentService {
             outstandingPaise,
             roundHalfUp(targetPaise / (1 + taxRatio))
           );
-        } else if (params.customAmountINR !== undefined && params.customAmountINR !== null) {
-          targetPaise = toPaise(Number(params.customAmountINR));
-          if (params.metadata?.gstInclusive) {
-            const defaults = await getConfiguredCommissionDefaults();
-            const gstDecimal = (defaults.defaultGstRatePercent || 0) / 100;
-            commissionBasePaise = Math.min(
-              outstandingPaise,
-              roundHalfUp(targetPaise / (1 + gstDecimal))
+        } else {
+          // Server-authoritative GST calculation from configured PlatformSettings (never trust client GST flags)
+          const billingCfg = await getConfiguredBillingDetails();
+          const gstDecimal = billingCfg.taxEnabled ? Math.max(0, billingCfg.defaultGstRate) : 0;
+          const outstandingGrossPaise = outstandingPaise + roundHalfUp(outstandingPaise * gstDecimal);
+
+          targetPaise =
+            params.customAmountINR !== undefined && params.customAmountINR !== null
+              ? toPaise(Number(params.customAmountINR))
+              : outstandingGrossPaise;
+          commissionBasePaise = roundHalfUp(targetPaise / (1 + gstDecimal));
+          if (targetPaise > outstandingGrossPaise && commissionBasePaise > outstandingPaise) {
+            throw new Error(
+              `Overpayment rejected: Checkout amount ₹${fromPaise(targetPaise).toLocaleString('en-IN')} exceeds remaining GST-inclusive balance of ₹${fromPaise(outstandingGrossPaise).toLocaleString('en-IN')}.`
             );
-          } else {
-            commissionBasePaise = targetPaise;
           }
+          commissionBasePaise = Math.min(outstandingPaise, commissionBasePaise);
         }
 
         if (targetPaise <= 0 || commissionBasePaise <= 0) {
@@ -295,6 +315,7 @@ export class PaymentService {
           amountINR: fromPaise(targetPaise),
           amountPaise: targetPaise,
           commissionBasePaise,
+          resolvedInvoiceId: linkedInvoice?._id?.toString(),
           description: `FranchiseBridge Commission Settlement (${agreement.agreementNumber})`,
         };
       }
@@ -336,7 +357,9 @@ export class PaymentService {
     currency: string;
     isSandbox: boolean;
   }> {
-    const { amountINR, amountPaise, commissionBasePaise, description } = await this.calculateOrderAmount(params) as any;
+    const { amountINR, amountPaise, commissionBasePaise, resolvedInvoiceId, description } =
+      (await this.calculateOrderAmount(params)) as any;
+    const effectiveInvoiceId = params.invoiceId || resolvedInvoiceId;
     const reservePaise = commissionBasePaise ?? amountPaise;
 
     const idempotencyKey = params.idempotencyKey || `idemp_${params.userId}_${Date.now()}_${Math.random()}`;
@@ -480,7 +503,7 @@ export class PaymentService {
         retriedFromTransactionId: params.retriedFromTransactionId
           ? new Types.ObjectId(params.retriedFromTransactionId.toString())
           : undefined,
-        invoiceId: params.invoiceId ? new Types.ObjectId(params.invoiceId.toString()) : undefined,
+        invoiceId: effectiveInvoiceId ? new Types.ObjectId(effectiveInvoiceId.toString()) : undefined,
         isSandbox: !isLive,
         metadata: {
           description,
@@ -863,7 +886,10 @@ export class PaymentService {
         existingInv.outstandingBalance = fromPaise(newOutstandingPaise);
         existingInv.paymentReference = transaction.gatewayPaymentId || transaction.transactionReference;
         existingInv.status = newOutstandingPaise === 0 ? 'paid' : 'partially_paid';
-        if (newOutstandingPaise === 0) existingInv.paidDate = new Date();
+        if (newOutstandingPaise === 0) {
+          existingInv.paidDate = new Date();
+          existingInv.openCommissionSlot = undefined;
+        }
         await existingInv.save();
         invoice = existingInv;
       }
@@ -1795,6 +1821,132 @@ export class PaymentService {
       recentInvoices,
       recentWebhooks,
       pendingOfflinePayments,
+    };
+  }
+
+  /**
+   * Format accurate gateway mode label from persisted transaction metadata.
+   */
+  public static getGatewayModeLabel(tx: any): 'Sandbox' | 'Razorpay Test' | 'Razorpay Live' | 'Unknown' {
+    if (!tx) return 'Unknown';
+    if (tx.isSandbox) return 'Sandbox';
+    const mode = tx.metadata?.razorpayMode;
+    if (mode === 'test') return 'Razorpay Test';
+    if (mode === 'live') return 'Razorpay Live';
+    return 'Unknown';
+  }
+
+  /**
+   * Reconcile stale pending ('created') orders older than maxAgeMinutes.
+   * Always checks Razorpay provider order/payments state before releasing any reservation.
+   */
+  public static async reconcileStalePendingOrders(params?: {
+    maxAgeMinutes?: number;
+    actorId?: Types.ObjectId | string;
+    actorRole?: string;
+  }): Promise<{
+    scanned: number;
+    reconciledPaid: number;
+    expiredReleased: number;
+    skippedProviderError: number;
+  }> {
+    const maxAgeMinutes = Math.max(5, Number(params?.maxAgeMinutes ?? 15));
+    const cutoff = new Date(Date.now() - maxAgeMinutes * 60 * 1000);
+
+    const staleOrders = await PaymentTransaction.find({
+      status: 'created',
+      createdAt: { $lte: cutoff },
+    })
+      .sort({ createdAt: 1 })
+      .limit(50);
+
+    let reconciledPaid = 0;
+    let expiredReleased = 0;
+    let skippedProviderError = 0;
+
+    for (const tx of staleOrders) {
+      let providerPayments: any[] | null = null;
+      if (!tx.isSandbox && tx.gatewayOrderId) {
+        if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
+          skippedProviderError++;
+          continue;
+        }
+        try {
+          const authHeader =
+            'Basic ' + Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64');
+          const res = await fetch(
+            `https://api.razorpay.com/v1/orders/${encodeURIComponent(tx.gatewayOrderId)}/payments`,
+            {
+              method: 'GET',
+              headers: { Authorization: authHeader },
+              signal: AbortSignal.timeout(15000),
+            }
+          );
+          if (!res.ok) {
+            skippedProviderError++;
+            continue;
+          }
+          const data: any = await res.json().catch(() => ({}));
+          providerPayments = Array.isArray(data?.items) ? data.items : [];
+        } catch {
+          skippedProviderError++;
+          continue;
+        }
+      }
+
+      const capturedOrAuth = providerPayments?.find(
+        (p: any) => p && (p.status === 'captured' || p.status === 'authorized')
+      );
+
+      if (capturedOrAuth) {
+        // Provider actually has a captured/authorized payment — reconcile instead of releasing!
+        if (capturedOrAuth.status === 'captured') {
+          await this.captureAndFulfill({
+            transactionReference: tx.transactionReference,
+            gatewayOrderId: tx.gatewayOrderId || capturedOrAuth.order_id,
+            gatewayPaymentId: capturedOrAuth.id,
+            gatewaySignature: 'reconciled_via_provider_order_check',
+            paymentMethod: capturedOrAuth.method,
+          }).catch(() => null);
+          reconciledPaid++;
+        } else {
+          skippedProviderError++;
+        }
+        continue;
+      }
+
+      // Atomic transition from 'created' -> 'cancelled' prevents duplicate reservation releases
+      const cancelledTx = await PaymentTransaction.findOneAndUpdate(
+        { _id: tx._id, status: 'created' },
+        {
+          $set: {
+            status: 'cancelled',
+            cancelledAt: new Date(),
+            failureCode: 'STALE_ORDER_EXPIRED',
+            failureReason: 'Expired stale pending order after provider reconciliation.',
+          },
+        },
+        { new: true }
+      );
+
+      if (cancelledTx) {
+        if (cancelledTx.purpose === 'commission' && cancelledTx.entityId) {
+          const releasePaise = Number(
+            cancelledTx.metadata?.commissionBasePaise || cancelledTx.amountPaise || 0
+          );
+          if (releasePaise > 0) {
+            await releaseCommissionReservationPaise(cancelledTx.entityId, releasePaise).catch(() => null);
+          }
+        }
+        expiredReleased++;
+      }
+    }
+
+    return {
+      scanned: staleOrders.length,
+      reconciledPaid,
+      expiredReleased,
+      skippedProviderError,
     };
   }
 }

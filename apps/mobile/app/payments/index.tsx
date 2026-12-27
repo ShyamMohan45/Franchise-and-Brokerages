@@ -81,23 +81,28 @@ export default function MobileBillingCenterScreen() {
   const formatINR = (val?: number) => `₹${Math.round(val || 0).toLocaleString('en-IN')}`;
 
   const handlePayCommission = async (agreement: any, invoice?: InvoiceItem) => {
+    const ps = agreement.paymentSummary;
     const raw = customAmounts[agreement._id];
-    const targetAmount = invoice
+    const maxPayable = invoice
       ? Number(invoice.outstandingBalance || invoice.totalAmount || 0)
+      : Number(ps?.outstandingGrossINR ?? agreement.pendingCommission ?? 0);
+    const defaultCheckout = invoice
+      ? maxPayable
+      : Number(ps?.actualCheckoutINR ?? maxPayable);
+    const targetAmount = invoice
+      ? maxPayable
       : raw && Number(raw) > 0
       ? Number(raw)
-      : Number(agreement.pendingCommission || 0);
+      : defaultCheckout;
 
     if (!targetAmount || targetAmount <= 0) {
       Alert.alert('Invalid Amount', 'Enter a positive INR amount to pay.');
       return;
     }
-    if (targetAmount > Number(agreement.pendingCommission || 0)) {
+    if (targetAmount > maxPayable) {
       Alert.alert(
         'Amount Exceeds Balance',
-        `Entered amount exceeds remaining commission balance of ${formatINR(
-          agreement.pendingCommission
-        )}.`
+        `Entered amount exceeds remaining GST-inclusive balance of ${formatINR(maxPayable)}.`
       );
       return;
     }
@@ -107,8 +112,8 @@ export default function MobileBillingCenterScreen() {
         purpose: 'commission',
         entityType: 'CommissionAgreement',
         entityId: agreement._id,
-        invoiceId: invoice?._id,
-        customAmountINR: invoice ? undefined : targetAmount,
+        invoiceId: invoice?._id || ps?.linkedInvoiceId,
+        customAmountINR: targetAmount,
       },
       {
         title: `Commission (${agreement.agreementNumber})`,
@@ -234,7 +239,9 @@ export default function MobileBillingCenterScreen() {
             />
           ) : (
             payables.map((ag) => {
-              const remaining = Number(ag.pendingCommission || 0);
+              const ps = ag.paymentSummary;
+              const remainingGross = Number(ps?.outstandingGrossINR ?? ag.pendingCommission ?? 0);
+              const defaultCheckout = Number(ps?.actualCheckoutINR ?? remainingGross);
               return (
                 <Card key={ag._id} style={styles.card} padding="md">
                   <View style={styles.rowBetween}>
@@ -242,8 +249,8 @@ export default function MobileBillingCenterScreen() {
                       {ag.agreementNumber}
                     </Text>
                     <Badge
-                      label={remaining > 0 ? 'BALANCE DUE' : 'SETTLED'}
-                      variant={remaining > 0 ? 'warning' : 'success'}
+                      label={remainingGross > 0 ? 'BALANCE DUE' : 'SETTLED'}
+                      variant={remainingGross > 0 ? 'warning' : 'success'}
                       size="sm"
                     />
                   </View>
@@ -251,14 +258,13 @@ export default function MobileBillingCenterScreen() {
                     {ag.deal?.dealTitle || 'Franchise Brokerage Deal'}
                   </Text>
                   <Text style={[styles.subText, { color: colors.textSecondary }]}>
-                    Earned: {formatINR(ag.earnedCommission || ag.expectedCommission)} • Received:{' '}
-                    {formatINR(ag.receivedRevenue)} • Outstanding: {formatINR(remaining)}
+                    Principal: {formatINR(ps?.principalTotalINR ?? ag.expectedCommission)} • GST ({ps?.applicableGstRatePercent ?? 0}%): {formatINR(ps?.gstAmountINR ?? 0)} • Paid: {formatINR(ps?.previouslyPaidINR ?? ag.receivedRevenue)} • Outstanding (Incl. GST): {formatINR(remainingGross)}
                   </Text>
-                  {remaining > 0 && (
+                  {remainingGross > 0 && (
                     <View style={styles.payControls}>
                       <TextInput
                         keyboardType="numeric"
-                        placeholder={`Custom INR (max ${remaining})`}
+                        placeholder={`Gross INR (default ${defaultCheckout})`}
                         placeholderTextColor={colors.textSecondary}
                         value={customAmounts[ag._id] ?? ''}
                         onChangeText={(txt) =>
@@ -274,7 +280,7 @@ export default function MobileBillingCenterScreen() {
                         ]}
                       />
                       <Button
-                        title={isProcessing || isVerifying ? 'Processing...' : 'Pay Now'}
+                        title={isProcessing || isVerifying ? 'Processing...' : `Pay ${formatINR(Number(customAmounts[ag._id] || defaultCheckout))}`}
                         size="sm"
                         disabled={isProcessing || isVerifying}
                         onPress={() => handlePayCommission(ag)}
@@ -376,7 +382,7 @@ export default function MobileBillingCenterScreen() {
                   {formatINR(tx.amount)} • {String(tx.purpose || '').replace(/_/g, ' ').toUpperCase()}
                 </Text>
                 <Text style={[styles.subText, { color: colors.textSecondary }]}>
-                  {new Date(tx.createdAt).toLocaleString()}
+                  {new Date(tx.createdAt).toLocaleString()} • {PaymentService.formatRazorpayModeLabel(tx)}
                   {tx.refundedAmount ? ` • Refunded: ${formatINR(tx.refundedAmount)}` : ''}
                 </Text>
                 {tx.failureReason ? (

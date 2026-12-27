@@ -22,6 +22,7 @@ import {
   getAdminRevenueDashboard,
   adminUpdateInvoiceStatus,
   adminRunOverdueCheck,
+  adminReconcileStaleOrders,
   getAdminWebhooks,
   processAdminRefund,
   updateRevenueSettings,
@@ -70,6 +71,8 @@ router.get('/invoices/:id/pdf', downloadInvoicePdf);
 router.get('/admin/dashboard', requireAdmin, getAdminRevenueDashboard);
 router.get('/admin/webhooks', requireAdmin, getAdminWebhooks);
 router.post('/admin/invoices/check-overdue', requireAdmin, adminRunOverdueCheck);
+router.post('/admin/invoices/send-reminders', requireAdmin, adminRunOverdueCheck);
+router.post('/admin/reconcile-stale', requireAdmin, adminReconcileStaleOrders);
 router.patch('/admin/invoices/:id/status', requireAdmin, adminUpdateInvoiceStatus);
 router.post('/admin/refund', requireAdmin, processAdminRefund);
 router.patch('/admin/settings', requireSuperAdmin, updateRevenueSettings);

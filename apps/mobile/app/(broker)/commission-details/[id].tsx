@@ -169,7 +169,9 @@ export default function CommissionDetailsScreen() {
 
   const handlePayOnlineCommission = async () => {
     if (!agreement) return;
-    const amt = Number(onlineAmount || agreement.pendingCommission || 0);
+    const ps = (agreement as any).paymentSummary;
+    const defaultGross = ps?.actualCheckoutINR ?? agreement.pendingCommission ?? 0;
+    const amt = Number(onlineAmount || defaultGross || 0);
     if (!amt || amt <= 0) {
       Alert.alert('Invalid Amount', 'Enter a positive INR amount.');
       return;
@@ -180,6 +182,7 @@ export default function CommissionDetailsScreen() {
         purpose: 'commission',
         entityType: 'CommissionAgreement',
         entityId: agreement._id,
+        invoiceId: ps?.linkedInvoiceId,
         customAmountINR: amt,
       },
       {
@@ -481,7 +484,8 @@ export default function CommissionDetailsScreen() {
                     size="sm"
                     disabled={isCheckoutProcessing || isCheckoutVerifying}
                     onPress={() => {
-                      setOnlineAmount(String(Math.round(agreement.pendingCommission || 0)));
+                      const ps = (agreement as any).paymentSummary;
+                      setOnlineAmount(String(Math.round(ps?.actualCheckoutINR ?? agreement.pendingCommission ?? 0)));
                       setOnlineModalVisible(true);
                     }}
                   />
@@ -533,7 +537,11 @@ export default function CommissionDetailsScreen() {
               Pay Commission Online (Razorpay)
             </Text>
             <Text style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 12 }}>
-              Outstanding balance: {formatCurrency(agreement.pendingCommission)}
+              {(() => {
+                const ps = (agreement as any).paymentSummary;
+                if (!ps) return `Outstanding principal: ${formatCurrency(agreement.pendingCommission)}`;
+                return `Principal: ${formatCurrency(ps.outstandingPrincipalINR)} + GST (${ps.applicableGstRatePercent}%): ${formatCurrency(ps.gstAmountINR)} = Total Payable: ${formatCurrency(ps.outstandingGrossINR)}`;
+              })()}
             </Text>
             <TextInput
               keyboardType="numeric"

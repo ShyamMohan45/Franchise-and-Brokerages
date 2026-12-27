@@ -40,6 +40,17 @@ export interface WebCheckoutResponse {
   message?: string;
 }
 
+export type RazorpayModeLabel = "Sandbox" | "Razorpay Test" | "Razorpay Live" | "Unknown";
+
+export function formatRazorpayModeLabel(tx: any): RazorpayModeLabel {
+  if (!tx) return "Unknown";
+  if (tx.isSandbox === true) return "Sandbox";
+  const mode = tx.metadata?.razorpayMode;
+  if (mode === "test") return "Razorpay Test";
+  if (mode === "live") return "Razorpay Live";
+  return "Unknown";
+}
+
 const RAZORPAY_SCRIPT_SRC = "https://checkout.razorpay.com/v1/checkout.js";
 const RAZORPAY_SCRIPT_TIMEOUT_MS = 15000;
 let activeCheckoutPromise: Promise<WebCheckoutResponse> | null = null;

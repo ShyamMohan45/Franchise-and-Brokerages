@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { loadRazorpayCheckoutScript, executeRazorpayCheckout } from './razorpay';
+import { loadRazorpayCheckoutScript, executeRazorpayCheckout, formatRazorpayModeLabel } from './razorpay';
 import { api } from './api';
 
 async function run() {
@@ -154,6 +154,13 @@ async function run() {
   assert.equal(r2.cancelled, true);
   assert.equal(cancelCalls, 1);
   console.log('  [PASS] 4. Duplicate click lock and modal cancellation settle cleanly');
+
+  // 5. Gateway mode label mapping
+  assert.equal(formatRazorpayModeLabel({ isSandbox: true }), 'Sandbox');
+  assert.equal(formatRazorpayModeLabel({ isSandbox: false, metadata: { razorpayMode: 'test' } }), 'Razorpay Test');
+  assert.equal(formatRazorpayModeLabel({ isSandbox: false, metadata: { razorpayMode: 'live' } }), 'Razorpay Live');
+  assert.equal(formatRazorpayModeLabel({ isSandbox: false, metadata: {} }), 'Unknown');
+  console.log('  [PASS] 5. Gateway mode labels map Sandbox / Razorpay Test / Razorpay Live / Unknown accurately');
 
   (api as any).post = origPost;
   console.log('All Phase D.7.4 Razorpay checkout tests passed.');

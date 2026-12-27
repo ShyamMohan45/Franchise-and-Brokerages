@@ -3,8 +3,11 @@ import mongoose from 'mongoose';
 import { env } from '../config/env';
 import { PaymentService } from '../services/paymentService';
 import { EntitlementService } from '../services/entitlementService';
-import { InvoiceService } from '../services/invoiceService';
-import { getFinancialSummaryAggregation } from '../services/commissionService';
+import { InvoiceService, getConfiguredBillingDetails } from '../services/invoiceService';
+import {
+  computeAgreementPaymentSummary,
+  getFinancialSummaryAggregation,
+} from '../services/commissionService';
 import { PaymentTransaction } from '../models/PaymentTransaction';
 import { Invoice } from '../models/Invoice';
 import { Subscription } from '../models/Subscription';
@@ -318,16 +321,33 @@ export async function getCommissionPayables(req: Request, res: Response): Promis
     .lean();
 
   const agIds = agreements.map((a) => a._id);
-  const [invoices, transactions] = await Promise.all([
+  const [invoices, transactions, billingCfg] = await Promise.all([
     Invoice.find({ commissionAgreement: { $in: agIds } }).sort({ createdAt: -1 }).lean(),
     PaymentTransaction.find({ purpose: 'commission', entityId: { $in: agIds } })
       .sort({ createdAt: -1 })
       .lean(),
+    getConfiguredBillingDetails(),
   ]);
+
+  const enrichedAgreements = agreements.map((ag: any) => {
+    const agInvoices = invoices.filter(
+      (inv: any) => inv.commissionAgreement?.toString() === ag._id.toString()
+    );
+    return {
+      ...ag,
+      paymentSummary: computeAgreementPaymentSummary({
+        agreement: ag,
+        openInvoices: agInvoices,
+        gstRateDecimal: billingCfg.defaultGstRate,
+        taxEnabled: billingCfg.taxEnabled,
+        actorRole: user.role,
+      }),
+    };
+  });
 
   return sendSuccess(
     res,
-    { agreements, invoices, transactions },
+    { agreements: enrichedAgreements, invoices, transactions },
     'Commission payables retrieved',
     200
   );
@@ -630,7 +650,14 @@ export async function issueAgreementInvoice(req: Request, res: Response): Promis
 
     return sendSuccess(res, invoice, `Invoice ${invoice.invoiceNumber} created.`, 201);
   } catch (err: any) {
-    return sendError(res, err.message || 'Failed to issue invoice.', 400);
+    if (err?.code) {
+      return res.status(err.statusCode || 400).json({
+        success: false,
+        code: err.code,
+        message: err.message || 'Failed to issue invoice.',
+      });
+    }
+    return sendError(res, err.message || 'Failed to issue invoice.', err?.statusCode || 400);
   }
 }
 
@@ -668,6 +695,9 @@ export async function adminUpdateInvoiceStatus(req: Request, res: Response): Pro
     }
 
     inv.status = status;
+    if (status === 'cancelled' || status === 'void') {
+      inv.openCommissionSlot = undefined;
+    }
     if (status === 'cancelled') {
       inv.cancelledAt = new Date();
       inv.cancelReason = reason || 'Cancelled by Financial Admin';
@@ -690,6 +720,20 @@ export async function adminRunOverdueCheck(req: Request, res: Response): Promise
     return sendSuccess(res, summary, 'Due and overdue invoice checks completed.', 200);
   } catch (err: any) {
     return sendError(res, err.message || 'Overdue check failed.', 500);
+  }
+}
+
+export async function adminReconcileStaleOrders(req: Request, res: Response): Promise<any> {
+  try {
+    const maxAgeMinutes = req.body?.maxAgeMinutes ? Number(req.body.maxAgeMinutes) : 15;
+    const summary = await PaymentService.reconcileStalePendingOrders({
+      maxAgeMinutes,
+      actorId: req.user!._id,
+      actorRole: req.user!.role,
+    });
+    return sendSuccess(res, summary, 'Stale pending order reconciliation completed.', 200);
+  } catch (err: any) {
+    return sendError(res, err.message || 'Failed to reconcile stale pending orders.', 400);
   }
 }
 

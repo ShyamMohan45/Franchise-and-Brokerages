@@ -691,60 +691,120 @@ export class InvoiceService {
       totalAmountPaise = subtotalPaise + gstAmountPaise;
     }
 
+    const expectedPaise =
+      agreement.expectedCommissionPaise && agreement.expectedCommissionPaise > 0
+        ? agreement.expectedCommissionPaise
+        : toPaise(agreement.expectedCommission || 0);
+    const receivedPaise = agreement.receivedRevenuePaise || toPaise(agreement.receivedRevenue || 0);
+    const remainingPrincipalPaise = Math.max(0, expectedPaise - receivedPaise);
+
+    const openCommissionInvoices = await Invoice.find({
+      commissionAgreement: agreement._id,
+      invoiceType: 'tax_invoice',
+      status: { $in: ['draft', 'issued', 'partially_paid', 'overdue'] },
+      outstandingBalancePaise: { $gt: 0 },
+    })
+      .select('invoiceNumber subtotalPaise outstandingBalancePaise billingMilestoneTitle')
+      .lean();
+
+    const milestoneKey = (params.milestoneTitle || 'FULL').trim();
+    const overlappingSlot = openCommissionInvoices.find(
+      (inv: any) =>
+        (inv.billingMilestoneTitle || 'FULL').trim() === milestoneKey ||
+        !params.milestoneTitle ||
+        !inv.billingMilestoneTitle
+    );
+    if (overlappingSlot) {
+      const err: any = new Error(
+        `An open invoice (${overlappingSlot.invoiceNumber}) already exists for this commission agreement. Settle or cancel it before issuing another.`
+      );
+      err.statusCode = 409;
+      err.code = 'OPEN_INVOICE_ALREADY_EXISTS';
+      throw err;
+    }
+
+    const openPrincipalSumPaise = openCommissionInvoices.reduce(
+      (sum: number, inv: any) => sum + Number(inv.subtotalPaise || 0),
+      0
+    );
+    if (openPrincipalSumPaise + subtotalPaise > remainingPrincipalPaise) {
+      const err: any = new Error(
+        'Requested invoice principal exceeds remaining un-invoiced commission balance.'
+      );
+      err.statusCode = 409;
+      err.code = 'INVOICE_AMOUNT_EXCEEDS_REMAINING';
+      throw err;
+    }
+
     const invoiceNumber = await makeSequentialDocNumber(sellerCfg.invoicePrefix);
     const dueDate = params.dueDate || agreement.dueDate || new Date(Date.now() + 14 * 86400000);
     const status: InvoiceStatus = params.status || 'issued';
+    const openCommissionSlot = `${agreement._id.toString()}:${milestoneKey}`;
 
-    const invoice = await Invoice.create({
-      invoiceNumber,
-      invoiceType: 'tax_invoice',
-      user: payerUserId,
-      commissionAgreement: agreement._id,
-      deal: (agreement.deal as any)?._id || agreement.deal,
-      billingDetails: {
-        fullName: payerUser?.fullName || 'Franchise Partner',
-        email: payerUser?.email || 'billing@franchisebridge.com',
-        phone: payerUser?.phone || '',
-        country: 'India',
-      },
-      sellerDetails: {
-        legalName: sellerCfg.legalName,
-        billingAddress: sellerCfg.billingAddress,
-        state: sellerCfg.state,
-        gstin: sellerCfg.gstin,
-        taxLabel: sellerCfg.taxLabel,
-        complianceNote: sellerCfg.complianceNote,
-      },
-      items: [
-        {
-          description: params.milestoneTitle
-            ? `Brokerage Commission (${agreement.agreementNumber}) - ${params.milestoneTitle}`
-            : `Brokerage Commission Invoice (${agreement.agreementNumber})`,
-          quantity: 1,
-          unitPrice: fromPaise(subtotalPaise),
-          unitPricePaise: subtotalPaise,
-          amount: fromPaise(subtotalPaise),
-          amountPaise: subtotalPaise,
+    let invoice: IInvoice;
+    try {
+      invoice = await Invoice.create({
+        invoiceNumber,
+        invoiceType: 'tax_invoice',
+        user: payerUserId,
+        commissionAgreement: agreement._id,
+        deal: (agreement.deal as any)?._id || agreement.deal,
+        openCommissionSlot,
+        billingDetails: {
+          fullName: payerUser?.fullName || 'Franchise Partner',
+          email: payerUser?.email || 'billing@franchisebridge.com',
+          phone: payerUser?.phone || '',
+          country: 'India',
         },
-      ],
-      subtotal: fromPaise(subtotalPaise),
-      subtotalPaise,
-      gstRate,
-      gstAmount: fromPaise(gstAmountPaise),
-      gstAmountPaise,
-      totalAmount: fromPaise(totalAmountPaise),
-      totalAmountPaise,
-      amountReceived: 0,
-      amountReceivedPaise: 0,
-      outstandingBalance: fromPaise(totalAmountPaise),
-      outstandingBalancePaise: totalAmountPaise,
-      billingMilestoneTitle: params.milestoneTitle,
-      currency: agreement.currency || 'INR',
-      status,
-      issuedDate: new Date(),
-      dueDate,
-      notes: params.notes || sellerCfg.complianceNote,
-    });
+        sellerDetails: {
+          legalName: sellerCfg.legalName,
+          billingAddress: sellerCfg.billingAddress,
+          state: sellerCfg.state,
+          gstin: sellerCfg.gstin,
+          taxLabel: sellerCfg.taxLabel,
+          complianceNote: sellerCfg.complianceNote,
+        },
+        items: [
+          {
+            description: params.milestoneTitle
+              ? `Brokerage Commission (${agreement.agreementNumber}) - ${params.milestoneTitle}`
+              : `Brokerage Commission Invoice (${agreement.agreementNumber})`,
+            quantity: 1,
+            unitPrice: fromPaise(subtotalPaise),
+            unitPricePaise: subtotalPaise,
+            amount: fromPaise(subtotalPaise),
+            amountPaise: subtotalPaise,
+          },
+        ],
+        subtotal: fromPaise(subtotalPaise),
+        subtotalPaise,
+        gstRate,
+        gstAmount: fromPaise(gstAmountPaise),
+        gstAmountPaise,
+        totalAmount: fromPaise(totalAmountPaise),
+        totalAmountPaise,
+        amountReceived: 0,
+        amountReceivedPaise: 0,
+        outstandingBalance: fromPaise(totalAmountPaise),
+        outstandingBalancePaise: totalAmountPaise,
+        billingMilestoneTitle: params.milestoneTitle,
+        currency: agreement.currency || 'INR',
+        status,
+        issuedDate: new Date(),
+        dueDate,
+        notes: params.notes || sellerCfg.complianceNote,
+      });
+    } catch (createErr: any) {
+      if (createErr?.code === 11000) {
+        const dupErr: any = new Error(
+          'An open invoice is already being issued or exists for this commission agreement.'
+        );
+        dupErr.statusCode = 409;
+        dupErr.code = 'OPEN_INVOICE_ALREADY_EXISTS';
+        throw dupErr;
+      }
+      throw createErr;
+    }
 
     const ensuredPdf = await this.ensureInvoicePdf(invoice._id);
     invoice.storageKey = ensuredPdf.invoice.storageKey;
@@ -885,6 +945,7 @@ export class InvoiceService {
     const openInvoices = await Invoice.find({
       invoiceType: 'tax_invoice',
       status: { $in: ['issued', 'partially_paid', 'overdue'] },
+      outstandingBalancePaise: { $gt: 0 },
       dueDate: { $exists: true },
     }).populate('user', 'fullName email');
 
@@ -894,17 +955,39 @@ export class InvoiceService {
 
     for (const inv of openInvoices) {
       if (!inv.dueDate) continue;
+      // Exclude invoices fully covered by credit notes
+      const creditNotes = await Invoice.find({
+        parentInvoiceId: inv._id,
+        invoiceType: 'credit_note',
+      })
+        .select('totalAmountPaise totalAmount')
+        .lean();
+      const creditedPaise = creditNotes.reduce(
+        (sum, cn) => sum + Number(cn.totalAmountPaise || toPaise(cn.totalAmount || 0)),
+        0
+      );
+      if (creditedPaise >= Number(inv.totalAmountPaise || toPaise(inv.totalAmount || 0))) {
+        continue;
+      }
+
       const recipient: any = inv.user;
       const recipientId = recipient?._id || inv.user;
       const recipientEmail = recipient?.email || inv.billingDetails?.email;
 
       if (inv.dueDate < now) {
         if (inv.status !== 'overdue') {
-          inv.status = 'overdue';
-          overdueMarked++;
+          const marked = await Invoice.findOneAndUpdate(
+            { _id: inv._id, status: { $in: ['issued', 'partially_paid'] } },
+            { $set: { status: 'overdue' } }
+          );
+          if (marked) overdueMarked++;
         }
         if (!inv.overdueReminderSentAt) {
-          inv.overdueReminderSentAt = now;
+          const claimedOverdue = await Invoice.findOneAndUpdate(
+            { _id: inv._id, overdueReminderSentAt: { $exists: false } },
+            { $set: { overdueReminderSentAt: now, status: 'overdue' } }
+          );
+          if (!claimedOverdue) continue;
           await NotificationService.createNotification({
             recipient: recipientId,
             type: 'payment_overdue',
@@ -932,10 +1015,12 @@ export class InvoiceService {
           }
           overdueRemindersSent++;
         }
-        await inv.save();
       } else if (inv.dueDate <= soonThreshold && !inv.dueReminderSentAt) {
-        inv.dueReminderSentAt = now;
-        await inv.save();
+        const claimedUpcoming = await Invoice.findOneAndUpdate(
+          { _id: inv._id, dueReminderSentAt: { $exists: false } },
+          { $set: { dueReminderSentAt: now } }
+        );
+        if (!claimedUpcoming) continue;
         await NotificationService.createNotification({
           recipient: recipientId,
           type: 'payment_due_upcoming',

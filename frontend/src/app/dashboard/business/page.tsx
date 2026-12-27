@@ -2605,7 +2605,13 @@ export default function BusinessDashboardPage() {
             ) : (
               <div className="space-y-4">
                 {commissionPayables.map((ag: any) => {
-                  const remaining = Number(ag.pendingCommission || 0);
+                  const ps = ag.paymentSummary;
+                  const principalRemaining = ps?.outstandingPrincipalINR ?? Number(ag.pendingCommission || 0);
+                  const gstRatePct = ps?.applicableGstRatePercent ?? 0;
+                  const gstAmt = ps?.gstAmountINR ?? 0;
+                  const grossTotal = ps?.grossTotalINR ?? principalRemaining;
+                  const remainingGross = ps?.outstandingGrossINR ?? principalRemaining;
+                  const defaultCheckout = ps?.actualCheckoutINR ?? remainingGross;
                   return (
                     <div
                       key={ag._id}
@@ -2615,36 +2621,43 @@ export default function BusinessDashboardPage() {
                         <div className="flex items-center gap-2">
                           <span className="font-mono text-xs font-bold text-blue-700">{ag.agreementNumber}</span>
                           <StatusBadge status={ag.status} />
+                          {ps?.linkedInvoiceNumber && (
+                            <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              {ps.linkedInvoiceNumber}
+                            </span>
+                          )}
                         </div>
                         <div className="text-sm font-bold text-navy-900">
                           {ag.deal?.dealTitle || "Franchise Brokerage Deal"}
                         </div>
-                        <div className="text-xs text-slate-500">
-                          Earned: <strong className="text-slate-700">{formatCurrency(ag.earnedCommission || 0)}</strong> &bull;{" "}
-                          Paid: <strong className="text-emerald-700">{formatCurrency(ag.receivedRevenue || 0)}</strong> &bull;{" "}
-                          Outstanding: <strong className="text-amber-700">{formatCurrency(remaining)}</strong>
+                        <div className="text-xs text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                          <span>Principal: <strong className="text-slate-700">{formatCurrency(ps?.principalTotalINR ?? ag.expectedCommission ?? 0)}</strong></span>
+                          <span>GST ({gstRatePct}%): <strong className="text-slate-700">{formatCurrency(gstAmt)}</strong></span>
+                          <span>Gross Total: <strong className="text-navy-900">{formatCurrency(grossTotal)}</strong></span>
+                          <span>Paid: <strong className="text-emerald-700">{formatCurrency(ps?.previouslyPaidINR ?? ag.receivedRevenue ?? 0)}</strong></span>
+                          <span>Outstanding (Incl. GST): <strong className="text-amber-700">{formatCurrency(remainingGross)}</strong></span>
                         </div>
                       </div>
-                      {remaining > 0 && (
+                      {remainingGross > 0 && (
                         <div className="flex flex-wrap items-center gap-2">
                           <input
                             type="number"
                             min={1}
-                            max={remaining}
-                            placeholder={`Amount (max ₹${remaining.toLocaleString("en-IN")})`}
+                            max={remainingGross}
+                            placeholder={`Gross INR (default ₹${defaultCheckout.toLocaleString("en-IN")})`}
                             value={commissionPayAmount[ag._id] ?? ""}
                             onChange={(e) =>
                               setCommissionPayAmount((prev) => ({ ...prev, [ag._id]: e.target.value }))
                             }
-                            className="w-48 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                            className="w-56 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
                           />
                           <button
                             type="button"
                             disabled={isCheckoutLoading}
                             onClick={async () => {
-                              const custom = Number(commissionPayAmount[ag._id] || remaining);
-                              if (!custom || custom <= 0 || custom > remaining) {
-                                showFeedback("error", "Enter a valid positive INR amount within the remaining balance.");
+                              const custom = Number(commissionPayAmount[ag._id] || defaultCheckout);
+                              if (!custom || custom <= 0 || custom > remainingGross) {
+                                showFeedback("error", `Enter a valid positive INR amount within ${formatCurrency(remainingGross)} (GST-inclusive).`);
                                 return;
                               }
                               try {
@@ -2653,6 +2666,7 @@ export default function BusinessDashboardPage() {
                                   purpose: "commission",
                                   entityType: "CommissionAgreement",
                                   entityId: ag._id,
+                                  invoiceId: ps?.linkedInvoiceId,
                                   customAmountINR: custom,
                                   title: `FranchiseBridge Commission (${ag.agreementNumber})`,
                                   description: `Brokerage settlement for ${ag.agreementNumber}`,

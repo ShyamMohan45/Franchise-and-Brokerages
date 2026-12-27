@@ -81,6 +81,7 @@ export interface IInvoice extends Document {
   cancelReason?: string;
   dueReminderSentAt?: Date;
   overdueReminderSentAt?: Date;
+  openCommissionSlot?: string;
   notes?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -289,6 +290,9 @@ const invoiceSchema = new Schema<IInvoice>(
     overdueReminderSentAt: {
       type: Date,
     },
+    openCommissionSlot: {
+      type: String,
+    },
     notes: {
       type: String,
       default: 'System-generated commercial invoice. Subject to configured tax review before statutory filing.',
@@ -296,6 +300,15 @@ const invoiceSchema = new Schema<IInvoice>(
   },
   {
     timestamps: true,
+  }
+);
+
+invoiceSchema.index(
+  { openCommissionSlot: 1 },
+  {
+    name: 'uniq_open_commission_invoice_slot',
+    unique: true,
+    partialFilterExpression: { openCommissionSlot: { $type: 'string' } },
   }
 );
 

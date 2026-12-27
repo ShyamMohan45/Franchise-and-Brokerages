@@ -196,4 +196,13 @@ export class PaymentService {
     }
     return result.uri;
   }
+
+  public static formatRazorpayModeLabel(tx: any): 'Sandbox' | 'Razorpay Test' | 'Razorpay Live' | 'Unknown' {
+    if (!tx) return 'Unknown';
+    if (tx.isSandbox === true) return 'Sandbox';
+    const mode = tx.metadata?.razorpayMode;
+    if (mode === 'test') return 'Razorpay Test';
+    if (mode === 'live') return 'Razorpay Live';
+    return 'Unknown';
+  }
 }

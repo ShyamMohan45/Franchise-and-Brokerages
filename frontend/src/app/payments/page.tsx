@@ -23,6 +23,7 @@ import {
 import { api } from "@/lib/api";
 import {
   executeRazorpayCheckout,
+  formatRazorpayModeLabel,
   retryRazorpayTransaction,
   downloadAuthorizedPdf,
 } from "@/lib/razorpay";
@@ -204,21 +205,28 @@ export default function PaymentGatewayPage() {
 
   const handlePayCommission = async (agreement: any, opts?: { invoice?: any }) => {
     if (!user) return;
+    const ps = agreement.paymentSummary;
     const rawCustom = customAmounts[agreement._id];
-    const targetAmount = opts?.invoice
+    const maxPayable = opts?.invoice
       ? Number(opts.invoice.outstandingBalance || opts.invoice.totalAmount || 0)
+      : Number(ps?.outstandingGrossINR ?? agreement.pendingCommission ?? 0);
+    const defaultCheckout = opts?.invoice
+      ? maxPayable
+      : Number(ps?.actualCheckoutINR ?? maxPayable);
+    const targetAmount = opts?.invoice
+      ? maxPayable
       : rawCustom && Number(rawCustom) > 0
       ? Number(rawCustom)
-      : Number(agreement.pendingCommission || 0);
+      : defaultCheckout;
 
     if (!targetAmount || targetAmount <= 0) {
       setFeedback({ type: "error", text: "Enter a valid positive INR commission payment amount." });
       return;
     }
-    if (targetAmount > (agreement.pendingCommission || 0)) {
+    if (targetAmount > maxPayable) {
       setFeedback({
         type: "error",
-        text: `Amount cannot exceed outstanding balance (${formatINR(agreement.pendingCommission || 0)}).`,
+        text: `Amount cannot exceed outstanding GST-inclusive balance (${formatINR(maxPayable)}).`,
       });
       return;
     }
@@ -230,8 +238,8 @@ export default function PaymentGatewayPage() {
         purpose: "commission",
         entityType: "CommissionAgreement",
         entityId: agreement._id,
-        invoiceId: opts?.invoice?._id,
-        customAmountINR: opts?.invoice ? undefined : targetAmount,
+        invoiceId: opts?.invoice?._id || ps?.linkedInvoiceId,
+        customAmountINR: targetAmount,
         title: `FranchiseBridge Commission (${agreement.agreementNumber})`,
         description: `Brokerage settlement for ${agreement.deal?.dealTitle || agreement.agreementNumber}`,
         prefill: {
@@ -806,8 +814,10 @@ export default function PaymentGatewayPage() {
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                   {commissionPayables.map((ag: any) => {
-                    const remaining = Number(ag.pendingCommission || 0);
-                    const isPaid = remaining <= 0;
+                    const ps = ag.paymentSummary;
+                    const remainingGross = Number(ps?.outstandingGrossINR ?? ag.pendingCommission ?? 0);
+                    const defaultCheckout = Number(ps?.actualCheckoutINR ?? remainingGross);
+                    const isPaid = remainingGross <= 0;
                     const busy = busyActionId === ag._id;
                     return (
                       <div
@@ -816,8 +826,15 @@ export default function PaymentGatewayPage() {
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div>
-                            <div className="text-xs font-mono font-bold text-[#3563FF]">
-                              {ag.agreementNumber}
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-mono font-bold text-[#3563FF]">
+                                {ag.agreementNumber}
+                              </span>
+                              {ps?.linkedInvoiceNumber && (
+                                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
+                                  {ps.linkedInvoiceNumber}
+                                </span>
+                              )}
                             </div>
                             <h4 className="text-sm font-bold text-[#14243A] dark:text-white mt-0.5">
                               {ag.deal?.dealTitle || "Franchise Brokerage Deal"}
@@ -837,23 +854,29 @@ export default function PaymentGatewayPage() {
                           </span>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2 text-xs">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                           <div className="p-2.5 rounded-xl bg-white dark:bg-[#171717] border border-[#E7ECF2] dark:border-[#262626]">
-                            <span className="text-[10px] text-[#64748B] block">Earned Fee</span>
+                            <span className="text-[10px] text-[#64748B] block">Principal</span>
                             <span className="font-bold text-[#14243A] dark:text-white">
-                              {formatINR(ag.earnedCommission || ag.expectedCommission || 0)}
+                              {formatINR(ps?.principalTotalINR ?? ag.expectedCommission ?? 0)}
+                            </span>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-white dark:bg-[#171717] border border-[#E7ECF2] dark:border-[#262626]">
+                            <span className="text-[10px] text-[#64748B] block">GST ({ps?.applicableGstRatePercent ?? 0}%)</span>
+                            <span className="font-bold text-[#14243A] dark:text-white">
+                              {formatINR(ps?.gstAmountINR ?? 0)}
                             </span>
                           </div>
                           <div className="p-2.5 rounded-xl bg-white dark:bg-[#171717] border border-[#E7ECF2] dark:border-[#262626]">
                             <span className="text-[10px] text-[#64748B] block">Received</span>
                             <span className="font-bold text-emerald-600">
-                              {formatINR(ag.receivedRevenue || 0)}
+                              {formatINR(ps?.previouslyPaidINR ?? ag.receivedRevenue ?? 0)}
                             </span>
                           </div>
                           <div className="p-2.5 rounded-xl bg-white dark:bg-[#171717] border border-[#E7ECF2] dark:border-[#262626]">
-                            <span className="text-[10px] text-[#64748B] block">Outstanding</span>
+                            <span className="text-[10px] text-[#64748B] block">Outstanding (Incl. GST)</span>
                             <span className="font-bold text-amber-600">
-                              {formatINR(remaining)}
+                              {formatINR(remainingGross)}
                             </span>
                           </div>
                         </div>
@@ -863,8 +886,8 @@ export default function PaymentGatewayPage() {
                             <input
                               type="number"
                               min={1}
-                              max={remaining}
-                              placeholder={`Partial or Full INR (max ₹${remaining.toLocaleString("en-IN")})`}
+                              max={remainingGross}
+                              placeholder={`Gross INR (default ₹${defaultCheckout.toLocaleString("en-IN")})`}
                               value={customAmounts[ag._id] ?? ""}
                               onChange={(e) =>
                                 setCustomAmounts((prev) => ({ ...prev, [ag._id]: e.target.value }))
@@ -877,7 +900,7 @@ export default function PaymentGatewayPage() {
                               onClick={() => handlePayCommission(ag)}
                               className="btn-primary py-2.5 px-4 text-xs font-bold whitespace-nowrap"
                             >
-                              {busy ? "Processing..." : "Pay Commission"}
+                              {busy ? "Processing..." : `Pay ${formatINR(Number(customAmounts[ag._id] || defaultCheckout))}`}
                             </button>
                           </div>
                         )}
@@ -1039,7 +1062,7 @@ export default function PaymentGatewayPage() {
                             <td className="py-3 pr-3 font-mono font-bold text-[#14243A] dark:text-white">
                               {tx.transactionReference}
                               <span className="block text-[10px] text-[#64748B] font-normal">
-                                {new Date(tx.createdAt).toLocaleString()}
+                                {new Date(tx.createdAt).toLocaleString()} &bull; {formatRazorpayModeLabel(tx)}
                               </span>
                             </td>
                             <td className="py-3 pr-3">

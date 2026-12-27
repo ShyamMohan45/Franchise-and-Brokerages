@@ -31,7 +31,7 @@ import {
 import { useAuth } from "@/providers/AuthProvider";
 import { EmailVerificationBanner } from "@/components/auth/EmailVerificationBanner";
 import { api, API_V1_URL } from "@/lib/api";
-import { downloadAuthorizedPdf } from "@/lib/razorpay";
+import { downloadAuthorizedPdf, formatRazorpayModeLabel } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
 import { DashboardTabs } from "@/components/ui/DashboardTabs";
@@ -373,13 +373,29 @@ export default function AdminDashboardPage() {
       if (res.success) {
         setFeedback({
           type: "success",
-          text: `Invoice lifecycle audit complete: ${res.data?.overdueFlagged || 0} flagged overdue, ${res.data?.dueRemindersSent || 0} due reminders dispatched.`,
+          text: `Invoice lifecycle audit complete: ${res.data?.overdueMarked ?? res.data?.overdueFlagged ?? 0} flagged overdue, ${res.data?.upcomingRemindersSent ?? res.data?.dueRemindersSent ?? 0} due reminders, ${res.data?.overdueRemindersSent ?? 0} overdue reminders dispatched.`,
         });
         const revRes = await api.get<any>("/admin/revenue/dashboard");
         if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
       }
     } catch (err: any) {
-      setFeedback({ type: "error", text: err.message || "Failed to check overdue invoices." });
+      setFeedback({ type: "error", text: err?.message || "Failed to run overdue check." });
+    }
+  };
+
+  const handleReconcileStaleOrders = async () => {
+    try {
+      const res = await api.post<any>("/payments/admin/reconcile-stale", { maxAgeMinutes: 15 });
+      if (res.success) {
+        setFeedback({
+          type: "success",
+          text: `Stale order reconciliation: ${res.data?.scanned || 0} scanned, ${res.data?.reconciledPaid || 0} settled, ${res.data?.expiredReleased || 0} released, ${res.data?.skippedProviderError || 0} skipped (provider unavailable).`,
+        });
+        const revRes = await api.get<any>("/admin/revenue/dashboard");
+        if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err?.message || "Failed to reconcile stale pending orders." });
     }
   };
 
@@ -750,7 +766,14 @@ export default function AdminDashboardPage() {
                 onClick={handleRunOverdueCheck}
                 className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold"
               >
-                Check Overdue Invoices
+                Check Overdue &amp; Send Reminders
+              </button>
+              <button
+                type="button"
+                onClick={handleReconcileStaleOrders}
+                className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold"
+              >
+                Reconcile Stale Orders
               </button>
               <button
                 type="button"
@@ -896,9 +919,22 @@ export default function AdminDashboardPage() {
                           <StatusBadge status={tx.status} />
                         </td>
                         <td className="px-4 py-3">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${tx.isSandbox ? "bg-amber-50 text-amber-700 border border-amber-200" : "bg-emerald-50 text-emerald-700 border border-emerald-200"}`}>
-                            {tx.isSandbox ? "Sandbox" : "Razorpay Live"}
-                          </span>
+                          {(() => {
+                            const modeLabel = formatRazorpayModeLabel(tx);
+                            const badgeClass =
+                              modeLabel === "Sandbox"
+                                ? "bg-amber-50 text-amber-700 border border-amber-200"
+                                : modeLabel === "Razorpay Test"
+                                  ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
+                                  : modeLabel === "Razorpay Live"
+                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                    : "bg-slate-100 text-slate-600 border border-slate-200";
+                            return (
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${badgeClass}`}>
+                                {modeLabel}
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="px-4 py-3 text-slate-500">
                           {formatDate(tx.createdAt)}

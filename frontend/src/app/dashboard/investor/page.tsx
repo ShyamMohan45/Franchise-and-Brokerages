@@ -1862,7 +1862,18 @@ export default function InvestorDashboardPage() {
           </div>
 
           <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-4">
-            <h4 className="text-base font-bold text-navy-900">Payment History</h4>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div>
+                <h4 className="text-base font-bold text-navy-900">Commission Payables, Invoices &amp; Receipts</h4>
+                <p className="text-xs text-slate-500">
+                  Review GST-inclusive brokerage fee agreements, pay balances via Razorpay, and download PDF invoices/receipts.
+                </p>
+              </div>
+              <Link href="/payments" className="text-xs font-bold text-blue-600 hover:underline">
+                Open Full Billing Center &rarr;
+              </Link>
+            </div>
+            <h4 className="text-base font-bold text-navy-900 pt-2">Payment History</h4>
             {paymentHistory.length === 0 ? (
               <p className="text-xs text-slate-500">No Razorpay transactions recorded yet.</p>
             ) : (
