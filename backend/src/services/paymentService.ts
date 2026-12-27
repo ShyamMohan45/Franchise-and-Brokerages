@@ -14,6 +14,7 @@ import { EntitlementService } from './entitlementService';
 import {
   checkSplitPayerAllocationLimit,
   fromPaise,
+  getConfiguredCommissionDefaults,
   recalculateAgreementLedger,
   releaseCommissionReservationPaise,
   reserveCommissionCollectionPaise,
@@ -253,7 +254,12 @@ export class PaymentService {
           if (['cancelled', 'void', 'paid', 'refunded'].includes(linkedInvoice.status)) {
             throw new Error(`Cannot pay invoice in '${linkedInvoice.status}' state.`);
           }
-          targetPaise = linkedInvoice.outstandingBalancePaise || toPaise(linkedInvoice.totalAmount);
+          const invoiceOutstandingPaise =
+            linkedInvoice.outstandingBalancePaise || toPaise(linkedInvoice.totalAmount);
+          targetPaise =
+            params.customAmountINR !== undefined && params.customAmountINR !== null
+              ? Math.min(toPaise(Number(params.customAmountINR)), invoiceOutstandingPaise)
+              : invoiceOutstandingPaise;
           const taxRatio =
             (linkedInvoice.subtotalPaise || 0) > 0
               ? (linkedInvoice.gstAmountPaise || 0) / linkedInvoice.subtotalPaise
@@ -264,7 +270,16 @@ export class PaymentService {
           );
         } else if (params.customAmountINR !== undefined && params.customAmountINR !== null) {
           targetPaise = toPaise(Number(params.customAmountINR));
-          commissionBasePaise = targetPaise;
+          if (params.metadata?.gstInclusive) {
+            const defaults = await getConfiguredCommissionDefaults();
+            const gstDecimal = (defaults.defaultGstRatePercent || 0) / 100;
+            commissionBasePaise = Math.min(
+              outstandingPaise,
+              roundHalfUp(targetPaise / (1 + gstDecimal))
+            );
+          } else {
+            commissionBasePaise = targetPaise;
+          }
         }
 
         if (targetPaise <= 0 || commissionBasePaise <= 0) {
@@ -340,6 +355,38 @@ export class PaymentService {
       };
     }
 
+    const isLive = this.isRazorpayLive();
+
+    // Reuse active pending ('created') order for the same commission/amount within 15 minutes
+    // to prevent duplicate balance reservations and duplicate Razorpay orders on retries/double-clicks.
+    if (params.purpose === 'commission' && params.entityId && mongoose.connection.readyState === 1) {
+      const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000);
+      const pendingOrderQuery: Record<string, any> = {
+        user: params.userId,
+        purpose: 'commission',
+        entityId: params.entityId,
+        status: 'created',
+        amountPaise,
+        isSandbox: !isLive,
+        createdAt: { $gte: fifteenMinsAgo },
+      };
+      if (params.invoiceId) {
+        pendingOrderQuery.invoiceId = params.invoiceId;
+      }
+      const existingPending = await PaymentTransaction.findOne(pendingOrderQuery).sort({ createdAt: -1 });
+      if (existingPending && existingPending.gatewayOrderId) {
+        return {
+          transaction: existingPending,
+          orderId: existingPending.gatewayOrderId,
+          keyId: env.RAZORPAY_KEY_ID || 'rzp_test_placeholder_key',
+          amountINR: existingPending.amount,
+          amountPaise: existingPending.amountPaise,
+          currency: existingPending.currency,
+          isSandbox: existingPending.isSandbox,
+        };
+      }
+    }
+
     // Atomic balance reservation for commission collections across online & offline channels
     let commissionReserved = false;
     if (params.purpose === 'commission' && params.entityId && mongoose.connection.readyState === 1) {
@@ -362,7 +409,6 @@ export class PaymentService {
 
     const txRef = this.generateTransactionReference();
     let gatewayOrderId = '';
-    const isLive = this.isRazorpayLive();
 
     if (isLive) {
       try {
@@ -374,6 +420,7 @@ export class PaymentService {
             'Content-Type': 'application/json',
             Authorization: authHeader,
           },
+          signal: AbortSignal.timeout(15000),
           body: JSON.stringify({
             amount: amountPaise,
             currency: 'INR',
@@ -399,7 +446,7 @@ export class PaymentService {
         gatewayOrderId = orderData.id;
       } catch (err: any) {
         if (commissionReserved && params.entityId) {
-          await releaseCommissionReservationPaise(params.entityId, amountPaise).catch(() => null);
+          await releaseCommissionReservationPaise(params.entityId, reservePaise).catch(() => null);
         }
         console.error('[PaymentService] Razorpay Order API Error:', err.message);
         throw err;
@@ -407,7 +454,7 @@ export class PaymentService {
     } else {
       if (env.isProduction) {
         if (commissionReserved && params.entityId) {
-          await releaseCommissionReservationPaise(params.entityId, amountPaise).catch(() => null);
+          await releaseCommissionReservationPaise(params.entityId, reservePaise).catch(() => null);
         }
         throw new Error('Payment gateway credentials (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET) are unconfigured in production.');
       }
@@ -529,6 +576,7 @@ export class PaymentService {
       const res = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(params.paymentId)}`, {
         method: 'GET',
         headers: { Authorization: authHeader },
+        signal: AbortSignal.timeout(15000),
       });
 
       if (!res.ok) {
@@ -556,6 +604,7 @@ export class PaymentService {
               'Content-Type': 'application/json',
               Authorization: authHeader,
             },
+            signal: AbortSignal.timeout(15000),
             body: JSON.stringify({
               amount: params.expectedAmountPaise,
               currency: 'INR',

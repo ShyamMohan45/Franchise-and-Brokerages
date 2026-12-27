@@ -98,10 +98,16 @@ app.use(
       ? {
           directives: {
             defaultSrc: ["'self'"],
-            scriptSrc: ["'self'"],
+            scriptSrc: ["'self'", 'https://checkout.razorpay.com'],
+            frameSrc: ["'self'", 'https://api.razorpay.com', 'https://checkout.razorpay.com'],
             styleSrc: ["'self'", "'unsafe-inline'"],
             imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
-            connectSrc: ["'self'", ...env.getAllowedOrigins()],
+            connectSrc: [
+              "'self'",
+              ...env.getAllowedOrigins(),
+              'https://api.razorpay.com',
+              'https://lumberjack.razorpay.com',
+            ],
             fontSrc: ["'self'", 'https:'],
             objectSrc: ["'none'"],
             upgradeInsecureRequests: [],

@@ -107,6 +107,8 @@ export default function BrokerageDashboardPage() {
   });
   const [onlinePayModalAgreement, setOnlinePayModalAgreement] = useState<any | null>(null);
   const [onlinePayAmount, setOnlinePayAmount] = useState<string>("");
+  const [onlinePayError, setOnlinePayError] = useState<string>("");
+  const [onlinePayLinkedInvoice, setOnlinePayLinkedInvoice] = useState<any | null>(null);
   const [refundModalPayment, setRefundModalPayment] = useState<any | null>(null);
   const [refundForm, setRefundForm] = useState({
     amount: 0,
@@ -520,19 +522,27 @@ export default function BrokerageDashboardPage() {
 
   const handleOnlineCommissionCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onlinePayModalAgreement) return;
-    const amt = Number(onlinePayAmount || onlinePayModalAgreement.pendingCommission || 0);
+    if (!onlinePayModalAgreement || isUpdating) return;
+    const gstRate = Number(commissionConfig?.defaultGstRatePercent ?? 18);
+    const defaultTotalGstInclusive =
+      onlinePayLinkedInvoice?.outstandingBalance ??
+      Math.round((onlinePayModalAgreement.pendingCommission || 0) * (1 + gstRate / 100));
+    const amt = Number(onlinePayAmount || defaultTotalGstInclusive || 0);
     if (!amt || amt <= 0) {
+      setOnlinePayError("Enter a positive INR amount to pay online.");
       showFeedback("error", "Enter a positive INR amount to pay online.");
       return;
     }
     try {
+      setOnlinePayError("");
       setIsUpdating(true);
       const result = await executeRazorpayCheckout({
         purpose: "commission",
         entityType: "CommissionAgreement",
         entityId: onlinePayModalAgreement._id,
+        invoiceId: onlinePayLinkedInvoice?._id,
         customAmountINR: amt,
+        metadata: onlinePayLinkedInvoice?._id ? undefined : { gstInclusive: true },
         title: `FranchiseBridge Commission (${onlinePayModalAgreement.agreementNumber})`,
         description: `Brokerage settlement (${onlinePayModalAgreement.deal?.dealTitle || onlinePayModalAgreement.agreementNumber})`,
         prefill: {
@@ -545,13 +555,17 @@ export default function BrokerageDashboardPage() {
         showFeedback("success", `Online payment of ${formatCurrency(amt)} verified via Razorpay.`);
         const agId = onlinePayModalAgreement._id;
         setOnlinePayModalAgreement(null);
+        setOnlinePayLinkedInvoice(null);
         await loadData();
         if (statementModal) await handleViewStatement(agId);
       } else if (result.cancelled) {
+        setOnlinePayError("Online commission checkout was cancelled. You can retry whenever ready.");
         showFeedback("error", "Online commission checkout was cancelled.");
       }
     } catch (err: any) {
-      showFeedback("error", err?.message || "Online commission payment failed.");
+      const msg = err?.message || "Online commission payment failed.";
+      setOnlinePayError(msg);
+      showFeedback("error", msg);
     } finally {
       setIsUpdating(false);
     }
@@ -1128,6 +1142,10 @@ export default function BrokerageDashboardPage() {
                               <UserCheck className="w-3.5 h-3.5 text-blue-600" />
                               <span>{lead.assignedBroker.fullName || lead.assignedBroker.email}</span>
                             </div>
+                          ) : lead.convertedToDeal || lead.status === "CONVERTED" ? (
+                            <span className="text-[11px] text-slate-600 font-semibold bg-slate-100 px-2 py-0.5 rounded-lg border border-slate-200">
+                              Broker Locked (Converted)
+                            </span>
                           ) : isAdminUser ? (
                             <select
                               defaultValue=""
@@ -1283,7 +1301,13 @@ export default function BrokerageDashboardPage() {
                               <strong>{app.assignedBroker?.fullName || "Unassigned"}</strong>
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
-                              {isAdminUser && (
+                              {isAdminUser &&
+                              !(
+                                app.status === "deal_closed" ||
+                                app.dealSummary?.stage === "CLOSED_WON" ||
+                                app.dealSummary?.stage === "deal_closed" ||
+                                app.dealRoomSummary?.stage === "deal_finalized"
+                              ) ? (
                                 <div className="flex items-center gap-1.5">
                                   <select
                                     value={selectedAppBroker[app._id] ?? app.assignedBroker?._id ?? ""}
@@ -1314,7 +1338,11 @@ export default function BrokerageDashboardPage() {
                                     Assign
                                   </button>
                                 </div>
-                              )}
+                              ) : isAdminUser ? (
+                                <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 border border-slate-200 font-semibold">
+                                  Broker Locked (Finalized)
+                                </span>
+                              ) : null}
 
                               <select
                                 value={app.status}
@@ -1941,9 +1969,32 @@ export default function BrokerageDashboardPage() {
                             )}
                             {canCollect && (isAdmin || a.brand?._id === (user?.id || user?._id) || a.investor?._id === (user?.id || user?._id)) && (
                               <button
-                                onClick={() => {
+                                onClick={async () => {
+                                  const gstRate = Number(commissionConfig?.defaultGstRatePercent ?? 18);
+                                  const defaultTotal = Math.round(
+                                    (a.pendingCommission || 0) * (1 + gstRate / 100)
+                                  );
+                                  setOnlinePayError("");
+                                  setOnlinePayLinkedInvoice(null);
                                   setOnlinePayModalAgreement(a);
-                                  setOnlinePayAmount(String(a.pendingCommission || 0));
+                                  setOnlinePayAmount(String(defaultTotal));
+                                  try {
+                                    const invRes = await api.get<any[]>(`/payments/invoices?commissionAgreementId=${a._id}`);
+                                    if (invRes.success && Array.isArray(invRes.data)) {
+                                      const openInv = invRes.data.find(
+                                        (inv: any) =>
+                                          inv.commissionAgreement === a._id &&
+                                          !["cancelled", "void", "paid", "refunded"].includes(inv.status) &&
+                                          (inv.outstandingBalance ?? inv.totalAmount ?? 0) > 0
+                                      );
+                                      if (openInv) {
+                                        setOnlinePayLinkedInvoice(openInv);
+                                        setOnlinePayAmount(
+                                          String(openInv.outstandingBalance ?? openInv.totalAmount ?? defaultTotal)
+                                        );
+                                      }
+                                    }
+                                  } catch {}
                                 }}
                                 className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-600 text-white hover:bg-indigo-500 transition-colors"
                               >
@@ -2956,7 +3007,21 @@ export default function BrokerageDashboardPage() {
       )}
 
       {/* MODAL: Pay Commission Online (Razorpay TEST Mode) */}
-      {onlinePayModalAgreement && (
+      {onlinePayModalAgreement && (() => {
+        const gstRate = Number(commissionConfig?.defaultGstRatePercent ?? 18);
+        const principalRemaining = Number(onlinePayModalAgreement.pendingCommission || 0);
+        const gstAmount = onlinePayLinkedInvoice
+          ? Number(onlinePayLinkedInvoice.gstAmount || 0)
+          : Math.round((principalRemaining * gstRate) / 100);
+        const invoiceTotal = onlinePayLinkedInvoice
+          ? Number(onlinePayLinkedInvoice.totalAmount || principalRemaining + gstAmount)
+          : principalRemaining + gstAmount;
+        const previouslyReceived = Number(onlinePayModalAgreement.receivedRevenue || 0);
+        const remainingPayable = onlinePayLinkedInvoice
+          ? Number(onlinePayLinkedInvoice.outstandingBalance ?? invoiceTotal)
+          : principalRemaining + gstAmount;
+        const checkoutAmt = Number(onlinePayAmount || remainingPayable || 0);
+        return (
         <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <form
             onSubmit={handleOnlineCommissionCheckout}
@@ -2966,36 +3031,78 @@ export default function BrokerageDashboardPage() {
               <div>
                 <h3 className="text-lg font-extrabold text-navy-900">Pay Commission via Razorpay</h3>
                 <p className="text-xs text-slate-500 font-mono">
-                  {onlinePayModalAgreement.agreementNumber} &bull; Outstanding:{" "}
-                  {formatCurrency(onlinePayModalAgreement.pendingCommission || 0)}
+                  {onlinePayModalAgreement.agreementNumber}
+                  {onlinePayLinkedInvoice ? ` • ${onlinePayLinkedInvoice.invoiceNumber}` : ""}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setOnlinePayModalAgreement(null)}
+                onClick={() => {
+                  setOnlinePayModalAgreement(null);
+                  setOnlinePayLinkedInvoice(null);
+                  setOnlinePayError("");
+                }}
                 className="text-slate-400 hover:text-slate-600"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 text-xs space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Commission Principal:</span>
+                <strong className="text-slate-900">{formatCurrency(principalRemaining)}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">GST ({gstRate}%):</span>
+                <strong className="text-slate-900">{formatCurrency(gstAmount)}</strong>
+              </div>
+              <div className="flex justify-between border-t border-slate-200 pt-1">
+                <span className="text-slate-600 font-semibold">Invoice Total (GST-Inclusive):</span>
+                <strong className="text-navy-900">{formatCurrency(invoiceTotal)}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Previously Received:</span>
+                <strong className="text-emerald-700">{formatCurrency(previouslyReceived)}</strong>
+              </div>
+              <div className="flex justify-between border-t border-slate-200 pt-1">
+                <span className="text-slate-700 font-bold">Remaining Payable:</span>
+                <strong className="text-indigo-700">{formatCurrency(remainingPayable)}</strong>
+              </div>
+            </div>
+
             <div className="space-y-3 text-xs">
               <div>
-                <label className="font-bold text-slate-700 block mb-1">Settlement Amount (INR)</label>
+                <label className="font-bold text-slate-700 block mb-1">
+                  Actual Razorpay Checkout Amount (INR, GST-Inclusive)
+                </label>
                 <input
                   type="number"
                   required
                   min={1}
-                  max={onlinePayModalAgreement.pendingCommission || 100000000}
+                  max={remainingPayable || 100000000}
                   value={onlinePayAmount}
                   onChange={(e) => setOnlinePayAmount(e.target.value)}
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 font-bold"
                 />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Razorpay will charge <strong>{formatCurrency(checkoutAmt)}</strong> (includes {gstRate}% GST; no double GST).
+                </p>
               </div>
+              {onlinePayError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium">
+                  {onlinePayError}
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setOnlinePayModalAgreement(null)}
+                onClick={() => {
+                  setOnlinePayModalAgreement(null);
+                  setOnlinePayLinkedInvoice(null);
+                  setOnlinePayError("");
+                }}
                 className="px-4 py-2 rounded-xl text-xs font-bold border border-slate-200"
               >
                 Cancel
@@ -3003,14 +3110,15 @@ export default function BrokerageDashboardPage() {
               <button
                 type="submit"
                 disabled={isUpdating}
-                className="px-5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white"
+                className="px-5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50"
               >
-                {isUpdating ? "Opening Razorpay..." : "Proceed to Pay"}
+                {isUpdating ? "Opening Razorpay..." : `Proceed to Pay ${formatCurrency(checkoutAmt)}`}
               </button>
             </div>
           </form>
         </div>
-      )}
+        );
+      })()}
 
       {/* MODAL 7: CREATE COMMISSION AGREEMENT */}
       {createAgreementOpen && (
