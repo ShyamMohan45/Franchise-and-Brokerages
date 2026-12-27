@@ -25,6 +25,8 @@ export interface AgreementReviewTarget {
   reviewerNotes?: string;
   hasAdminReviewed?: boolean;
   isAgreementImmutable?: boolean;
+  roomStage?: string;
+  finalExecutionStatus?: string;
 }
 
 interface AgreementReviewPanelProps {
@@ -55,11 +57,17 @@ export default function AgreementReviewPanel({
   const canApproveOrReject =
     !target.isAgreementImmutable && statusUpper !== 'APPROVED' && statusUpper !== 'SUPERSEDED';
 
-  const statusInfo = getAgreementStatusPresentation({
-    status: target.isAgreementImmutable ? 'commercially_confirmed' : 'out_for_signature',
-    agreementDocumentId: target.docId,
-    documentStatus: statusUpper,
-  });
+  const statusInfo = getAgreementStatusPresentation(
+    {
+      status: target.isAgreementImmutable ? 'commercially_confirmed' : 'out_for_signature',
+      agreementDocumentId: target.docId,
+      documentStatus: statusUpper,
+    },
+    {
+      roomStage: target.roomStage,
+      finalExecutionStatus: target.finalExecutionStatus,
+    }
+  );
 
   const handleOpenModal = (mode: 'approve' | 'reject') => {
     setFeedbackError('');

@@ -109,10 +109,30 @@ export function shouldShowSignatoryControls(
   return r === 'investor' || r === 'business_owner' || r === 'brand_owner';
 }
 
-export function getAgreementStatusPresentation(sigReq?: AgreementSignatureSummary | null): {
+export function formatDealValueOrNotRecorded(value?: number | null): string {
+  if (value === undefined || value === null || Number.isNaN(Number(value))) {
+    return 'Not Recorded';
+  }
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: 0,
+  }).format(Number(value));
+}
+
+export function getAgreementStatusPresentation(
+  sigReq?: AgreementSignatureSummary | null,
+  extra?: { roomStage?: string | null; finalExecutionStatus?: string | null }
+): {
   label: string;
   tone: 'neutral' | 'warning' | 'danger' | 'info' | 'success';
 } {
+  const roomStage = String(extra?.roomStage || '').toLowerCase();
+  const finalExecStatus = String(extra?.finalExecutionStatus || '').toLowerCase();
+  if (roomStage === 'deal_finalized' || finalExecStatus === 'approved') {
+    return { label: 'Finalized', tone: 'success' };
+  }
+
   if (!sigReq) {
     return { label: 'Awaiting Agreement Upload', tone: 'neutral' };
   }
@@ -198,6 +218,8 @@ export function formatIstTimestamp(iso?: string | null): string {
 export function getAgreementConfirmationHelperText(params: {
   sigStatus?: string | null;
   documentStatus?: string | null;
+  roomStage?: string | null;
+  finalExecutionStatus?: string | null;
   hasConfirmed?: boolean;
   signSuccess?: boolean;
   missingPrerequisites?: string[];
@@ -206,11 +228,13 @@ export function getAgreementConfirmationHelperText(params: {
 }): string {
   const sigStatus = String(params.sigStatus || '').toLowerCase();
   const docStatus = String(params.documentStatus || '').toUpperCase();
+  const roomStage = String(params.roomStage || '').toLowerCase();
+  const finalExecStatus = String(params.finalExecutionStatus || '').toLowerCase();
+  if (sigStatus === 'completed' || roomStage === 'deal_finalized' || finalExecStatus === 'approved') {
+    return 'Agreement finalized';
+  }
   if (sigStatus === 'commercially_confirmed') {
     return 'Awaiting Final Execution — all business parties have confirmed';
-  }
-  if (sigStatus === 'completed') {
-    return 'Agreement finalized';
   }
   if (params.hasConfirmed || params.signSuccess) {
     return 'Your commercial confirmation has been logged for this version';

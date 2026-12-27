@@ -1256,7 +1256,8 @@ export default function AdminDashboardPage() {
                         <span className="text-[10px] font-bold uppercase text-slate-500 block">CRM Lead</span>
                         {leadSummary ? (
                           <span className="font-semibold text-emerald-700">
-                            Linked ({leadSummary.qualificationStatus || leadSummary.status})
+                            {leadSummary.status ? `${leadSummary.status} • ` : ""}
+                            {leadSummary.qualificationStatus || "Linked"}
                           </span>
                         ) : (
                           <span className="text-amber-700 font-semibold">Pending Link</span>
@@ -1277,9 +1278,23 @@ export default function AdminDashboardPage() {
                       <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
                         <span className="text-[10px] font-bold uppercase text-slate-500 block">Brokerage Deal</span>
                         {dealSummary ? (
-                          <span className="font-semibold text-blue-700">
-                            {dealSummary.stage} ({formatCurrency(dealSummary.dealValue || 0)})
-                          </span>
+                          <div className="space-y-1">
+                            <span className="font-semibold text-blue-700 block">
+                              {dealSummary.stage} (
+                              {dealSummary.dealValue === null || dealSummary.dealValue === undefined
+                                ? "Not Recorded"
+                                : formatCurrency(dealSummary.dealValue)}
+                              )
+                            </span>
+                            {(dealSummary.stage === "CLOSED_WON" || roomSummary?.stage === "deal_finalized") && (
+                              <Link
+                                href={`/dashboard/brokerage?createCommissionDealId=${dealSummary._id}`}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 hover:underline"
+                              >
+                                Create Commission Agreement →
+                              </Link>
+                            )}
+                          </div>
                         ) : (
                           <span className="text-slate-500">Not Converted Yet</span>
                         )}
@@ -1292,7 +1307,14 @@ export default function AdminDashboardPage() {
                             href={`/deal-room/${roomSummary._id}`}
                             className="font-bold text-emerald-700 hover:underline inline-flex items-center gap-1"
                           >
-                            Active ({roomSummary.ndaStatus || "pending"} NDA) <ExternalLink className="w-3 h-3" />
+                            {roomSummary.stage === "deal_finalized" || roomSummary.finalExecutionStatus === "approved"
+                              ? "Finalized"
+                              : roomSummary.stage === "commercially_confirmed"
+                              ? "Commercially Confirmed"
+                              : roomSummary.stage
+                              ? roomSummary.stage.replace(/_/g, " ")
+                              : "Active"}{" "}
+                            ({roomSummary.ndaStatus || "pending"} NDA) <ExternalLink className="w-3 h-3" />
                           </Link>
                         ) : (
                           <span className="text-slate-500">
@@ -1317,44 +1339,52 @@ export default function AdminDashboardPage() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          value={currentBrokerId}
-                          onChange={(e) =>
-                            setSelectedAppBroker((prev) => ({ ...prev, [app._id]: e.target.value }))
-                          }
-                          className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-semibold"
-                        >
-                          <option value="">-- Select Active Broker --</option>
-                          {activeBrokers.map((b) => (
-                            <option key={b._id} value={b._id}>
-                              {b.fullName} ({b.email})
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="text"
-                          value={brokerAssignNote[app._id] || ""}
-                          onChange={(e) =>
-                            setBrokerAssignNote((prev) => ({ ...prev, [app._id]: e.target.value }))
-                          }
-                          placeholder="Assignment / reassignment note..."
-                          className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
-                        />
-                        <button
-                          type="button"
-                          disabled={isBusy || !currentBrokerId}
-                          onClick={() =>
-                            handleAdminAssignBroker(
-                              "application",
-                              app._id,
-                              currentBrokerId,
-                              brokerAssignNote[app._id]
-                            )
-                          }
-                          className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl disabled:opacity-50"
-                        >
-                          {isBusy ? "Saving..." : app.assignedBroker ? "Reassign Broker" : "Assign Broker"}
-                        </button>
+                        {dealSummary?.stage === "CLOSED_WON" || roomSummary?.stage === "deal_finalized" ? (
+                          <span className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                            Broker reassignment locked after deal finalization
+                          </span>
+                        ) : (
+                          <>
+                            <select
+                              value={currentBrokerId}
+                              onChange={(e) =>
+                                setSelectedAppBroker((prev) => ({ ...prev, [app._id]: e.target.value }))
+                              }
+                              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-semibold"
+                            >
+                              <option value="">-- Select Active Broker --</option>
+                              {activeBrokers.map((b) => (
+                                <option key={b._id} value={b._id}>
+                                  {b.fullName} ({b.email})
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="text"
+                              value={brokerAssignNote[app._id] || ""}
+                              onChange={(e) =>
+                                setBrokerAssignNote((prev) => ({ ...prev, [app._id]: e.target.value }))
+                              }
+                              placeholder="Assignment / reassignment note..."
+                              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy || !currentBrokerId}
+                              onClick={() =>
+                                handleAdminAssignBroker(
+                                  "application",
+                                  app._id,
+                                  currentBrokerId,
+                                  brokerAssignNote[app._id]
+                                )
+                              }
+                              className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl disabled:opacity-50"
+                            >
+                              {isBusy ? "Saving..." : app.assignedBroker ? "Reassign Broker" : "Assign Broker"}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
 

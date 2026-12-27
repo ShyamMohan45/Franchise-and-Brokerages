@@ -89,3 +89,29 @@ export const reviewFinalExecutionSchema = z.object({
   rejectionReason: z.string().optional(),
   reviewerNotes: z.string().optional(),
 });
+
+export const proposeFinancialTermsSchema = z.object({
+  dealValue: z.coerce.number().min(0, 'Negotiated deal value cannot be negative'),
+  franchiseFee: z.coerce.number().min(0, 'Franchise fee cannot be negative').default(0),
+  calculationBasis: z.enum(['deal_value', 'franchise_fee', 'fixed']).default('deal_value'),
+  proposalNotes: z.string().trim().max(1000).optional(),
+});
+
+export const reviewFinancialTermsSchema = z.object({
+  status: z.enum(['APPROVED', 'REJECTED']),
+  expectedVersion: z.coerce.number().int().positive().optional(),
+  rejectionReason: z.string().trim().max(1000).optional(),
+  reviewerNotes: z.string().trim().max(1000).optional(),
+});
+
+export const remediateFinancialTermsSchema = z.object({
+  dealValue: z.coerce.number().min(0, 'Deal value cannot be negative'),
+  franchiseFee: z.coerce.number().min(0, 'Franchise fee cannot be negative').default(0),
+  calculationBasis: z.enum(['deal_value', 'franchise_fee', 'fixed']).default('deal_value'),
+  expectedRoomVersion: z.coerce.number().int().nonnegative(),
+  justification: z.string().trim().min(10, 'Remediation justification must be at least 10 characters').max(1500),
+  confirmRemediation: z.literal(true, {
+    errorMap: () => ({ message: 'Explicit confirmation is required for historical financial remediation.' }),
+  }),
+  acknowledgeExistingFinancialRecords: z.boolean().optional().default(false),
+});

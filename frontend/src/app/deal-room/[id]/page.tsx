@@ -21,6 +21,7 @@ import {
   canUploadAgreementDraftCategory,
   evaluateDocumentEligibilityForPillar,
   formatAgreementRoleLabel,
+  formatDealValueOrNotRecorded,
   formatIstTimestamp,
   getAgreementConfirmationHelperText,
   getAgreementStatusPresentation,
@@ -129,6 +130,9 @@ interface Milestone {
 
 interface DealRoomDetail {
   _id: string;
+  __v?: number;
+  deal?: string | { _id: string };
+  dealRef?: string | { _id: string };
   roomName: string;
   targetTerritory: string;
   stage: string;
@@ -214,6 +218,23 @@ interface DealRoomDetail {
   investor?: { fullName: string; email: string };
   broker?: { fullName: string; email: string };
   assignedBroker?: { fullName: string; email: string };
+  financialTerms?: {
+    status?: 'not_set' | 'proposed' | 'approved' | 'rejected';
+    version?: number;
+    dealValue?: number | null;
+    dealValuePaise?: number | null;
+    franchiseFee?: number | null;
+    franchiseFeePaise?: number | null;
+    calculationBasis?: 'total_investment' | 'franchise_fee' | 'fixed_fee' | string;
+    currency?: string;
+    proposalNotes?: string;
+    proposedBy?: { _id?: string; fullName?: string; role?: string } | string;
+    proposedAt?: string;
+    reviewedBy?: { _id?: string; fullName?: string; role?: string } | string;
+    reviewedAt?: string;
+    reviewNotes?: string;
+    rejectionReason?: string;
+  };
 }
 
 export default function DealRoomDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -247,6 +268,17 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const [finalExecReviewNotes, setFinalExecReviewNotes] = useState('');
   const [finalExecBusy, setFinalExecBusy] = useState(false);
   const [finalExecError, setFinalExecError] = useState('');
+  const [finModalMode, setFinModalMode] = useState<null | 'propose' | 'remediate'>(null);
+  const [finDealValueInput, setFinDealValueInput] = useState('');
+  const [finFranchiseFeeInput, setFinFranchiseFeeInput] = useState('');
+  const [finBasisInput, setFinBasisInput] = useState<'deal_value' | 'franchise_fee' | 'fixed'>('deal_value');
+  const [finNotesInput, setFinNotesInput] = useState('');
+  const [finAckExisting, setFinAckExisting] = useState(false);
+  const [finConfirmCheck, setFinConfirmCheck] = useState(false);
+  const [finRejectModalOpen, setFinRejectModalOpen] = useState(false);
+  const [finRejectReason, setFinRejectReason] = useState('');
+  const [finBusy, setFinBusy] = useState(false);
+  const [finError, setFinError] = useState('');
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -759,6 +791,106 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
       setCancelError(err?.message || 'Unable to cancel agreement workflow.');
     } finally {
       setCancelling(false);
+    }
+  };
+
+  const openFinancialModal = (mode: 'propose' | 'remediate') => {
+    const ft = room?.financialTerms;
+    setFinDealValueInput(ft?.dealValue !== null && ft?.dealValue !== undefined ? String(ft.dealValue) : '');
+    setFinFranchiseFeeInput(ft?.franchiseFee !== null && ft?.franchiseFee !== undefined ? String(ft.franchiseFee) : '');
+    setFinBasisInput(
+      ft?.calculationBasis === 'franchise_fee' || ft?.calculationBasis === 'fixed'
+        ? ft.calculationBasis
+        : 'deal_value'
+    );
+    setFinNotesInput('');
+    setFinAckExisting(false);
+    setFinConfirmCheck(false);
+    setFinError('');
+    setFinModalMode(mode);
+  };
+
+  const handleSubmitFinancialModal = async () => {
+    if (finBusy || !finModalMode) return;
+    const parsedDealValue = Number(finDealValueInput);
+    if (!Number.isFinite(parsedDealValue) || parsedDealValue < 0) {
+      setFinError('Please enter a valid non-negative negotiated deal value in INR.');
+      return;
+    }
+    const parsedFee = finFranchiseFeeInput.trim() === '' ? undefined : Number(finFranchiseFeeInput);
+    if (parsedFee !== undefined && (!Number.isFinite(parsedFee) || parsedFee < 0)) {
+      setFinError('Please enter a valid non-negative franchise fee in INR.');
+      return;
+    }
+    if (finModalMode === 'remediate') {
+      if (finNotesInput.trim().length < 10) {
+        setFinError('Super Admin justification must be at least 10 characters.');
+        return;
+      }
+      if (!finConfirmCheck) {
+        setFinError('Please confirm that you have verified the executed financial terms.');
+        return;
+      }
+    }
+
+    setFinBusy(true);
+    setFinError('');
+    try {
+      const res =
+        finModalMode === 'propose'
+          ? await api.post(`/deal-rooms/${roomId}/financial-terms/propose`, {
+              dealValue: parsedDealValue,
+              ...(parsedFee !== undefined ? { franchiseFee: parsedFee } : {}),
+              calculationBasis: finBasisInput,
+              ...(finNotesInput.trim() ? { proposalNotes: finNotesInput.trim() } : {}),
+            })
+          : await api.post(`/deal-rooms/${roomId}/financial-terms/remediate`, {
+              dealValue: parsedDealValue,
+              ...(parsedFee !== undefined ? { franchiseFee: parsedFee } : {}),
+              calculationBasis: finBasisInput,
+              expectedRoomVersion: room?.__v ?? 0,
+              justification: finNotesInput.trim(),
+              confirmRemediation: true,
+              acknowledgeExistingFinancialRecords: finAckExisting,
+            });
+      if (res.success) {
+        setFinModalMode(null);
+        await fetchRoomData();
+      } else {
+        setFinError(res.message || 'Unable to save financial terms.');
+      }
+    } catch (err: any) {
+      setFinError(err?.message || 'Unable to save financial terms.');
+    } finally {
+      setFinBusy(false);
+    }
+  };
+
+  const handleReviewFinancialTerms = async (decision: 'APPROVED' | 'REJECTED') => {
+    if (finBusy) return;
+    if (decision === 'REJECTED' && finRejectReason.trim().length < 5) {
+      setFinError('Please enter a rejection reason (at least 5 characters).');
+      return;
+    }
+    setFinBusy(true);
+    setFinError('');
+    try {
+      const res = await api.patch(`/deal-rooms/${roomId}/financial-terms/review`, {
+        status: decision,
+        expectedVersion: room?.financialTerms?.version ?? 0,
+        ...(decision === 'REJECTED' ? { rejectionReason: finRejectReason.trim() } : {}),
+      });
+      if (res.success) {
+        setFinRejectModalOpen(false);
+        setFinRejectReason('');
+        await fetchRoomData();
+      } else {
+        setFinError(res.message || 'Unable to review financial terms.');
+      }
+    } catch (err: any) {
+      setFinError(err?.message || 'Unable to review financial terms.');
+    } finally {
+      setFinBusy(false);
     }
   };
 
@@ -1581,7 +1713,10 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
           const hasConfirmed = Boolean(sigReq?.currentUserHasConfirmed);
           const isAdminViewer = canAdminReviewAgreement(user?.role);
           const isRequiredSignatory = shouldShowSignatoryControls(sigReq, user?.role);
-          const statusPresentation = getAgreementStatusPresentation(sigReq);
+          const statusPresentation = getAgreementStatusPresentation(sigReq, {
+            roomStage: room?.stage,
+            finalExecutionStatus: room?.finalExecution?.status,
+          });
           const canConfirm = canConfirmAgreement(sigReq, user?.role, signConsentChecked, signing);
 
           return (
@@ -1602,6 +1737,143 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                   <span>{signError}</span>
                 </div>
               )}
+
+              {/* Negotiated Financial Terms */}
+              {(() => {
+                const ft = room.financialTerms;
+                const ftStatus = ft?.status || 'not_set';
+                const userRoleLower = String(user?.role || '').toLowerCase();
+                const isRoomFinalized = room.stage === 'deal_finalized';
+                const canProposeTerms =
+                  !isRoomFinalized &&
+                  ['business_owner', 'brand_owner', 'broker', 'admin', 'super_admin'].includes(userRoleLower);
+                const canReviewTerms =
+                  !isRoomFinalized &&
+                  ftStatus === 'proposed' &&
+                  ['admin', 'super_admin'].includes(userRoleLower);
+                const canRemediateTerms = isRoomFinalized && userRoleLower === 'super_admin';
+                const linkedDealId =
+                  typeof room.deal === 'string'
+                    ? room.deal
+                    : room.deal?._id || (typeof room.dealRef === 'string' ? room.dealRef : room.dealRef?._id);
+                const canCreateCommission =
+                  isRoomFinalized &&
+                  Boolean(linkedDealId) &&
+                  ['broker', 'admin', 'super_admin'].includes(userRoleLower);
+
+                return (
+                  <div className="p-4 bg-[#F8FAFC] border border-[#E7ECF2] rounded-xl space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-bold text-[#14243A] flex items-center gap-2">
+                        <Briefcase className="w-4 h-4 text-[#315EFB]" />
+                        Negotiated Financial Terms
+                        {ft?.version ? <span className="text-[11px] font-normal text-[#64748B]">(v{ft.version})</span> : null}
+                      </div>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${
+                          ftStatus === 'approved'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : ftStatus === 'proposed'
+                              ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                              : ftStatus === 'rejected'
+                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                : 'bg-slate-100 text-slate-600 border border-slate-200'
+                        }`}
+                      >
+                        {ftStatus.replace('_', ' ')}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="p-2.5 bg-white rounded-lg border border-[#E7ECF2]">
+                        <div className="text-[10px] uppercase tracking-wider text-[#64748B]">Negotiated Deal Value</div>
+                        <div className="text-sm font-bold text-[#14243A] mt-0.5">
+                          {formatDealValueOrNotRecorded(ft?.dealValue)}
+                        </div>
+                      </div>
+                      <div className="p-2.5 bg-white rounded-lg border border-[#E7ECF2]">
+                        <div className="text-[10px] uppercase tracking-wider text-[#64748B]">Franchise Fee</div>
+                        <div className="text-sm font-bold text-[#14243A] mt-0.5">
+                          {formatDealValueOrNotRecorded(ft?.franchiseFee)}
+                        </div>
+                      </div>
+                      <div className="p-2.5 bg-white rounded-lg border border-[#E7ECF2]">
+                        <div className="text-[10px] uppercase tracking-wider text-[#64748B]">Commission Basis</div>
+                        <div className="text-sm font-semibold text-[#14243A] mt-0.5">
+                          {ft?.calculationBasis ? ft.calculationBasis.replace('_', ' ') : 'Not Recorded'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {ft?.proposalNotes && (
+                      <p className="text-[11px] text-[#475569]">
+                        <strong>Proposal Notes:</strong> {ft.proposalNotes}
+                      </p>
+                    )}
+                    {ft?.rejectionReason && ftStatus === 'rejected' && (
+                      <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2">
+                        <strong>Rejection Reason:</strong> {ft.rejectionReason}
+                      </p>
+                    )}
+                    {finError && !finModalMode && !finRejectModalOpen && (
+                      <p className="text-[11px] text-rose-600">{finError}</p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {canProposeTerms && (
+                        <button
+                          type="button"
+                          onClick={() => openFinancialModal('propose')}
+                          className="btn-secondary py-1.5 px-3 text-xs font-semibold"
+                        >
+                          {ftStatus === 'not_set' ? 'Propose Financial Terms' : 'Update Financial Proposal'}
+                        </button>
+                      )}
+                      {canReviewTerms && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={finBusy}
+                            onClick={() => handleReviewFinancialTerms('APPROVED')}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold disabled:opacity-50"
+                          >
+                            {finBusy ? 'Saving...' : 'Approve Financial Terms'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={finBusy}
+                            onClick={() => {
+                              setFinError('');
+                              setFinRejectReason('');
+                              setFinRejectModalOpen(true);
+                            }}
+                            className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-700 text-xs font-semibold hover:bg-rose-50"
+                          >
+                            Reject Terms
+                          </button>
+                        </>
+                      )}
+                      {canRemediateTerms && (
+                        <button
+                          type="button"
+                          onClick={() => openFinancialModal('remediate')}
+                          className="px-3 py-1.5 rounded-lg border border-[#315EFB] text-[#315EFB] text-xs font-semibold hover:bg-blue-50"
+                        >
+                          Review Financial Details
+                        </button>
+                      )}
+                      {canCreateCommission && (
+                        <Link
+                          href={`/dashboard/brokerage?createCommissionDealId=${linkedDealId}`}
+                          className="ml-auto px-3 py-1.5 rounded-lg bg-[#315EFB] text-white text-xs font-semibold hover:bg-[#2347D1]"
+                        >
+                          Create Commission Agreement →
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {sigStatus === 'commercially_confirmed' && (
                 <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 space-y-1">
@@ -1654,6 +1926,8 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                     reviewerNotes: sigReq.reviewerNotes,
                     hasAdminReviewed: sigReq.adminHasReviewedCurrentVersion,
                     isAgreementImmutable: isFinalizedOrConfirmed,
+                    roomStage: room?.stage,
+                    finalExecutionStatus: room?.finalExecution?.status,
                   }}
                 />
               )}
@@ -1892,6 +2166,8 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                         missingPrerequisites: missingPrereqs,
                         hasReviewed,
                         consentChecked: signConsentChecked,
+                        roomStage: room?.stage,
+                        finalExecutionStatus: room?.finalExecution?.status,
                       })}
                     </span>
                     <div className="flex flex-wrap items-center gap-2">
@@ -2016,6 +2292,148 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                         className="px-4 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold disabled:opacity-50"
                       >
                         {cancelling ? 'Cancelling...' : 'Confirm Cancellation'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {finModalMode && (
+                <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+                  <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+                    <h3 className="text-base font-bold text-[#14243A]">
+                      {finModalMode === 'remediate'
+                        ? 'Super Admin: Review Financial Details'
+                        : 'Propose Negotiated Financial Terms'}
+                    </h3>
+                    <p className="text-xs text-[#64748B]">
+                      {finModalMode === 'remediate'
+                        ? 'Record verified negotiated financial terms for this finalized deal without altering existing confirmations or diligence.'
+                        : 'Enter negotiated financial terms in INR. Investor budget is never copied automatically.'}
+                    </p>
+                    <div className="space-y-3 text-xs">
+                      <div>
+                        <label className="block font-semibold text-[#14243A] mb-1">Negotiated Deal Value (INR) *</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={finDealValueInput}
+                          onChange={(e) => setFinDealValueInput(e.target.value)}
+                          placeholder="e.g. 250000"
+                          className="w-full px-3 py-2 border border-[#CBD5E1] rounded-xl text-xs text-[#14243A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-[#14243A] mb-1">Franchise Fee (INR, optional)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={finFranchiseFeeInput}
+                          onChange={(e) => setFinFranchiseFeeInput(e.target.value)}
+                          placeholder="e.g. 50000"
+                          className="w-full px-3 py-2 border border-[#CBD5E1] rounded-xl text-xs text-[#14243A]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-[#14243A] mb-1">Commission Calculation Basis</label>
+                        <select
+                          value={finBasisInput}
+                          onChange={(e) => setFinBasisInput(e.target.value as any)}
+                          className="w-full px-3 py-2 border border-[#CBD5E1] rounded-xl text-xs text-[#14243A] bg-white"
+                        >
+                          <option value="deal_value">Total Deal Investment</option>
+                          <option value="franchise_fee">Franchise Fee</option>
+                          <option value="fixed">Fixed Fee</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-[#14243A] mb-1">
+                          {finModalMode === 'remediate' ? 'Audit Justification (min 10 chars) *' : 'Proposal Notes (optional)'}
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={finNotesInput}
+                          onChange={(e) => setFinNotesInput(e.target.value)}
+                          placeholder={
+                            finModalMode === 'remediate'
+                              ? 'Explain the verified executed agreement financial values...'
+                              : 'Commercial notes or breakdown...'
+                          }
+                          className="w-full px-3 py-2 border border-[#CBD5E1] rounded-xl text-xs text-[#14243A]"
+                        />
+                      </div>
+                      {finModalMode === 'remediate' && (
+                        <>
+                          <label className="flex items-start gap-2 text-[11px] text-[#475569]">
+                            <input
+                              type="checkbox"
+                              checked={finConfirmCheck}
+                              onChange={(e) => setFinConfirmCheck(e.target.checked)}
+                              className="mt-0.5"
+                            />
+                            <span>I confirm these financial details match the executed agreement.</span>
+                          </label>
+                          <label className="flex items-start gap-2 text-[11px] text-[#475569]">
+                            <input
+                              type="checkbox"
+                              checked={finAckExisting}
+                              onChange={(e) => setFinAckExisting(e.target.checked)}
+                              className="mt-0.5"
+                            />
+                            <span>Acknowledge existing commission/invoice records if already created.</span>
+                          </label>
+                        </>
+                      )}
+                    </div>
+                    {finError && <p className="text-xs text-rose-600">{finError}</p>}
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setFinModalMode(null)}
+                        className="px-4 py-2 rounded-lg border border-[#CBD5E1] text-xs font-semibold text-[#14243A]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={finBusy}
+                        onClick={handleSubmitFinancialModal}
+                        className="px-4 py-2 rounded-lg bg-[#315EFB] text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        {finBusy ? 'Saving...' : finModalMode === 'remediate' ? 'Save Verified Terms' : 'Submit Proposal'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {finRejectModalOpen && (
+                <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+                  <div className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl">
+                    <h3 className="text-base font-bold text-[#14243A]">Reject Financial Terms</h3>
+                    <textarea
+                      rows={3}
+                      value={finRejectReason}
+                      onChange={(e) => setFinRejectReason(e.target.value)}
+                      placeholder="Reason for rejecting financial proposal (min 5 characters)..."
+                      className="w-full px-3 py-2 border border-[#CBD5E1] rounded-xl text-xs text-[#14243A]"
+                    />
+                    {finError && <p className="text-xs text-rose-600">{finError}</p>}
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setFinRejectModalOpen(false)}
+                        className="px-4 py-2 rounded-lg border border-[#CBD5E1] text-xs font-semibold text-[#14243A]"
+                      >
+                        Back
+                      </button>
+                      <button
+                        type="button"
+                        disabled={finBusy}
+                        onClick={() => handleReviewFinancialTerms('REJECTED')}
+                        className="px-4 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        {finBusy ? 'Rejecting...' : 'Confirm Reject'}
                       </button>
                     </div>
                   </div>

@@ -6,6 +6,12 @@ export const createCommissionAgreementSchema = z.object({
   commissionRate: z.number().positive('Commission percentage must be greater than 0').max(100).optional(),
   fixedAmount: z.number().positive('Fixed commission fee must be greater than ₹0').optional(),
   payer: z.enum(['brand', 'investor', 'split']).optional().default('brand'),
+  splitAllocation: z
+    .object({
+      brandPercent: z.number().min(0).max(100),
+      investorPercent: z.number().min(0).max(100),
+    })
+    .optional(),
   calculationBasis: z.enum(['deal_value', 'franchise_fee', 'fixed']).optional().default('deal_value'),
   baseAmount: z.number().nonnegative('Base amount cannot be negative').optional(),
   dueDate: z.string().optional(),

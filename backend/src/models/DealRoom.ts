@@ -181,6 +181,37 @@ export interface IDealRoom extends Document {
       notes?: string;
     }>;
   };
+  financialTerms?: {
+    status: 'not_set' | 'proposed' | 'approved' | 'rejected';
+    version: number;
+    dealValue?: number;
+    dealValuePaise?: number;
+    franchiseFee?: number;
+    franchiseFeePaise?: number;
+    calculationBasis: 'deal_value' | 'franchise_fee' | 'fixed';
+    currency: string;
+    proposalNotes?: string;
+    proposedBy?: Types.ObjectId;
+    proposedAt?: Date;
+    reviewedBy?: Types.ObjectId;
+    reviewedAt?: Date;
+    reviewNotes?: string;
+    rejectionReason?: string;
+    boundAgreementVersion?: number;
+    history?: Array<{
+      action: 'PROPOSED' | 'APPROVED' | 'REJECTED' | 'REMEDIATED';
+      version: number;
+      dealValue?: number;
+      dealValuePaise?: number;
+      franchiseFee?: number;
+      franchiseFeePaise?: number;
+      calculationBasis?: string;
+      actor: Types.ObjectId;
+      actorRole: string;
+      at: Date;
+      notes?: string;
+    }>;
+  };
   dealMilestones: Array<{
     title: string;
     completed: boolean;
@@ -477,6 +508,51 @@ const dealRoomSchema = new Schema<IDealRoom>(
           documentVersion: { type: Number },
           documentHash: { type: String },
           executionMethod: { type: String },
+          notes: { type: String },
+        },
+      ],
+    },
+    financialTerms: {
+      status: {
+        type: String,
+        enum: ['not_set', 'proposed', 'approved', 'rejected'],
+        default: 'not_set',
+      },
+      version: { type: Number, default: 0 },
+      dealValue: { type: Number, min: 0 },
+      dealValuePaise: { type: Number, min: 0 },
+      franchiseFee: { type: Number, min: 0 },
+      franchiseFeePaise: { type: Number, min: 0 },
+      calculationBasis: {
+        type: String,
+        enum: ['deal_value', 'franchise_fee', 'fixed'],
+        default: 'deal_value',
+      },
+      currency: { type: String, default: 'INR' },
+      proposalNotes: { type: String },
+      proposedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      proposedAt: { type: Date },
+      reviewedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      reviewedAt: { type: Date },
+      reviewNotes: { type: String },
+      rejectionReason: { type: String },
+      boundAgreementVersion: { type: Number },
+      history: [
+        {
+          action: {
+            type: String,
+            enum: ['PROPOSED', 'APPROVED', 'REJECTED', 'REMEDIATED'],
+            required: true,
+          },
+          version: { type: Number, required: true },
+          dealValue: { type: Number },
+          dealValuePaise: { type: Number },
+          franchiseFee: { type: Number },
+          franchiseFeePaise: { type: Number },
+          calculationBasis: { type: String },
+          actor: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+          actorRole: { type: String, required: true },
+          at: { type: Date, default: Date.now },
           notes: { type: String },
         },
       ],

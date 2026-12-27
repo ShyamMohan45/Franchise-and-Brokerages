@@ -222,6 +222,57 @@ export async function releaseCommissionReservationPaise(
   }
 }
 
+export async function checkSplitPayerAllocationLimit(params: {
+  agreementId: Types.ObjectId | string;
+  payerRole: 'brand' | 'investor';
+  amountPaise: number;
+}): Promise<{ allowed: boolean; reason?: string }> {
+  const agreement = await CommissionAgreement.findById(params.agreementId).lean();
+  if (!agreement) {
+    return { allowed: false, reason: 'Commission agreement not found.' };
+  }
+
+  if (agreement.payer === 'brand' && params.payerRole === 'investor') {
+    return {
+      allowed: false,
+      reason: 'This commission agreement is payable exclusively by the Franchisor / Brand.',
+    };
+  }
+  if (agreement.payer === 'investor' && params.payerRole === 'brand') {
+    return {
+      allowed: false,
+      reason: 'This commission agreement is payable exclusively by the Investor.',
+    };
+  }
+
+  if (agreement.payer === 'split' && agreement.splitAllocation) {
+    const capPaise =
+      params.payerRole === 'brand'
+        ? agreement.splitAllocation.brandSharePaise
+        : agreement.splitAllocation.investorSharePaise;
+    const priorPayments = await CommissionPayment.find({
+      agreement: agreement._id,
+      payerRole: params.payerRole,
+      status: { $in: ['PENDING', 'VERIFIED'] },
+    })
+      .select('amountPaise refundedAmountPaise')
+      .lean();
+    const committedPaise = priorPayments.reduce(
+      (sum, p: any) => sum + Math.max(0, (p.amountPaise || 0) - (p.refundedAmountPaise || 0)),
+      0
+    );
+    if (committedPaise + params.amountPaise > capPaise) {
+      const remainingINR = Math.max(0, capPaise - committedPaise) / 100;
+      return {
+        allowed: false,
+        reason: `Payment exceeds your allocated split share. Remaining ${params.payerRole} liability is ₹${remainingINR.toLocaleString('en-IN')}.`,
+      };
+    }
+  }
+
+  return { allowed: true };
+}
+
 export async function reserveCommissionCollectionPaise(
   agreementId: Types.ObjectId | string,
   amountPaise: number

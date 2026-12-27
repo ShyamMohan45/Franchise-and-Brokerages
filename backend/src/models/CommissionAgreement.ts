@@ -51,6 +51,12 @@ export interface ICommissionAgreement extends Document {
   fixedAmount?: number;
   fixedAmountPaise?: number;
   payer: CommissionPayer;
+  splitAllocation?: {
+    brandPercent: number;
+    investorPercent: number;
+    brandSharePaise: number;
+    investorSharePaise: number;
+  };
   calculationBasis: CommissionCalculationBasis;
   baseAmount: number; // The amount on which percentage is applied (INR)
   baseAmountPaise: number;
@@ -171,6 +177,12 @@ const commissionAgreementSchema = new Schema<ICommissionAgreement>(
       type: String,
       enum: ['brand', 'investor', 'split'],
       default: 'brand',
+    },
+    splitAllocation: {
+      brandPercent: { type: Number, min: 0, max: 100 },
+      investorPercent: { type: Number, min: 0, max: 100 },
+      brandSharePaise: { type: Number, min: 0 },
+      investorSharePaise: { type: Number, min: 0 },
     },
     calculationBasis: {
       type: String,

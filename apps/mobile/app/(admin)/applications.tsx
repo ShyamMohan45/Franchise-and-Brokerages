@@ -128,7 +128,11 @@ export default function AdminApplicationsScreen() {
           </View>
           <View style={styles.detailRow}>
             <Text style={styles.detailLabel}>CRM Lead:</Text>
-            <Text style={styles.detailValue}>{lead ? lead.qualificationStatus || lead.status : 'Pending Link'}</Text>
+            <Text style={styles.detailValue}>
+              {lead
+                ? `${lead.status}${lead.qualificationStatus ? ` (${lead.qualificationStatus})` : ''}`
+                : 'Pending Link'}
+            </Text>
           </View>
           <View style={styles.detailRow}>
             <Text style={styles.detailLabel}>Introduction:</Text>
@@ -136,7 +140,19 @@ export default function AdminApplicationsScreen() {
           </View>
           <View style={styles.detailRow}>
             <Text style={styles.detailLabel}>Brokerage Deal:</Text>
-            <Text style={styles.detailValue}>{deal ? deal.stage : 'Not Converted'}</Text>
+            <Text style={styles.detailValue}>
+              {deal
+                ? `${deal.stage} (${
+                    deal.dealValue === null || deal.dealValue === undefined
+                      ? 'Not Recorded'
+                      : formatCurrencyINR(deal.dealValue)
+                  })`
+                : 'Not Converted'}
+            </Text>
+          </View>
+          <View style={styles.detailRow}>
+            <Text style={styles.detailLabel}>Deal Room:</Text>
+            <Text style={styles.detailValue}>{room?.stage ? room.stage.replace(/_/g, ' ') : 'Not Opened'}</Text>
           </View>
           <View style={styles.detailRow}>
             <Text style={styles.detailLabel}>Assigned Broker:</Text>
@@ -145,15 +161,21 @@ export default function AdminApplicationsScreen() {
         </View>
 
         <View style={styles.actionsWrap}>
-          <TouchableOpacity
-            style={[styles.actionBtn, styles.actionPrimary]}
-            onPress={() => setAssignModalApp(item)}
-            disabled={busyId === item._id}
-          >
-            <Text style={styles.actionPrimaryText}>
-              {item.assignedBroker ? 'Reassign Broker' : 'Assign Broker'}
-            </Text>
-          </TouchableOpacity>
+          {deal?.stage === 'CLOSED_WON' || deal?.stage === 'deal_closed' || room?.stage === 'deal_finalized' ? (
+            <View style={[styles.actionBtn, { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1', borderWidth: 1 }]}>
+              <Text style={[styles.detailLabel, { fontWeight: '600' }]}>Broker Locked (Finalized)</Text>
+            </View>
+          ) : (
+            <TouchableOpacity
+              style={[styles.actionBtn, styles.actionPrimary]}
+              onPress={() => setAssignModalApp(item)}
+              disabled={busyId === item._id}
+            >
+              <Text style={styles.actionPrimaryText}>
+                {item.assignedBroker ? 'Reassign Broker' : 'Assign Broker'}
+              </Text>
+            </TouchableOpacity>
+          )}
 
           {item.dealRoomEligible && !room?._id && intro?._id ? (
             <TouchableOpacity

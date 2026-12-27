@@ -9,6 +9,7 @@ import { FranchiseListing } from '../models/FranchiseListing';
 import { InvestorProfile } from '../models/InvestorProfile';
 import { User } from '../models/User';
 import { AuditLog } from '../models/AuditLog';
+import { CommissionAgreement } from '../models/CommissionAgreement';
 import { NotificationService } from './notificationService';
 import {
   isMutuallyConsentedIntroduction,
@@ -280,7 +281,7 @@ export async function synchronizeBrokerAssignment(params: {
   }
   if (!dealDoc && (appDoc || introDoc || leadDoc)) {
     const dealLookupOr: any[] = [];
-    if (appDoc) dealLookupOr.push({ applicationRef: appDoc._id });
+    if (appDoc) dealLookupOr.push({ applicationRef: appDoc._id }, { relatedApplication: appDoc._id });
     if (introDoc) dealLookupOr.push({ introductionRef: introDoc._id });
     if (leadDoc) dealLookupOr.push({ relatedLead: leadDoc._id });
     if (dealLookupOr.length > 0) {
@@ -311,6 +312,24 @@ export async function synchronizeBrokerAssignment(params: {
     null;
 
   const isReassignment = Boolean(previousBrokerId && previousBrokerId !== broker._id.toString());
+  if (isReassignment) {
+    const isDealClosed = dealDoc?.stage === 'CLOSED_WON' || dealDoc?.stage === 'deal_closed';
+    const isRoomFinalized = roomDoc?.stage === 'deal_finalized';
+    const hasLockedCommission = dealDoc?._id
+      ? await CommissionAgreement.exists({
+          deal: dealDoc._id,
+          status: { $in: ['APPROVED', 'ACTIVE', 'COMPLETED'] },
+        })
+      : null;
+    if (isDealClosed || isRoomFinalized || hasLockedCommission) {
+      const err: any = new Error(
+        'Broker reassignment is locked after deal finalization, CLOSED_WON closure, or approved commission agreements.'
+      );
+      err.code = 'BROKER_REASSIGNMENT_LOCKED';
+      err.statusCode = 409;
+      throw err;
+    }
+  }
   const reasonNote = params.note?.trim() || (isReassignment ? `Reassigned to ${broker.fullName}` : `Assigned to ${broker.fullName}`);
 
   if (appDoc) {
@@ -512,12 +531,12 @@ export async function enrichApplicationsWithWorkflow(
         ...pairs.map((p) => ({ franchiseListing: p.franchise, investor: p.investorUser })),
       ],
     })
-      .select('_id dealTitle stage assignedBroker introductionRef applicationRef franchiseListing investor')
+      .select('_id dealTitle stage dealValue dealValuePaise franchiseFee franchiseFeePaise financialTermsStatus financialTermsVersion assignedBroker introductionRef applicationRef franchiseListing investor')
       .lean(),
     DealRoom.find({
       $or: pairs.map((p) => ({ franchiseListing: p.franchise, investor: p.investorUser })),
     })
-      .select('_id stage ndaSigned ndaStatus ndaVersion ndaAcceptedBy ndaAcceptedAt ndaParticipants introduction deal franchiseListing investor assignedBroker broker')
+      .select('_id stage finalExecution.status ndaSigned ndaStatus ndaVersion ndaAcceptedBy ndaAcceptedAt ndaParticipants introduction deal franchiseListing investor assignedBroker broker')
       .lean(),
   ]);
 
@@ -631,6 +650,7 @@ export async function enrichApplicationsWithWorkflow(
         ? {
             _id: linkedRoom._id,
             stage: linkedRoom.stage,
+            finalExecutionStatus: linkedRoom.finalExecution?.status || 'not_submitted',
             hasVerifiedNda: hasVerifiedNdaAcceptance(linkedRoom),
             ndaStatus: hasVerifiedNdaAcceptance(linkedRoom) ? 'accepted' : 'pending',
           }
@@ -652,6 +672,12 @@ export async function enrichApplicationsWithWorkflow(
             _id: linkedDeal._id,
             dealTitle: linkedDeal.dealTitle,
             stage: linkedDeal.stage,
+            dealValue: linkedDeal.dealValue ?? null,
+            dealValuePaise: linkedDeal.dealValuePaise ?? null,
+            franchiseFee: linkedDeal.franchiseFee ?? null,
+            franchiseFeePaise: linkedDeal.franchiseFeePaise ?? null,
+            financialTermsStatus: linkedDeal.financialTermsStatus || 'not_set',
+            financialTermsVersion: linkedDeal.financialTermsVersion || 0,
           }
         : null;
     }

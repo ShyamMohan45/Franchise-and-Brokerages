@@ -27,6 +27,9 @@ import {
   cancelDealRoomAgreement,
   submitFinalExecutedAgreement,
   reviewFinalExecutedAgreement,
+  proposeDealRoomFinancialTerms,
+  reviewDealRoomFinancialTerms,
+  remediateHistoricalFinancialTerms,
 } from '../controllers/dealRoomController';
 import { requireAuth } from '../middleware/auth';
 import { privateDocumentUpload } from '../middleware/privateUpload';
@@ -41,6 +44,9 @@ import {
   declineAgreementSchema,
   cancelAgreementSchema,
   reviewFinalExecutionSchema,
+  proposeFinancialTermsSchema,
+  reviewFinancialTermsSchema,
+  remediateFinancialTermsSchema,
 } from '../validators/dealRoomValidators';
 
 const router = Router();
@@ -140,6 +146,26 @@ router.patch(
   requireAuth,
   validate(reviewFinalExecutionSchema),
   reviewFinalExecutedAgreement
+);
+
+// Negotiated Financial Terms & Historical Remediation
+router.post(
+  '/:id/financial-terms/propose',
+  requireAuth,
+  validate(proposeFinancialTermsSchema),
+  proposeDealRoomFinancialTerms
+);
+router.patch(
+  '/:id/financial-terms/review',
+  requireAuth,
+  validate(reviewFinancialTermsSchema),
+  reviewDealRoomFinancialTerms
+);
+router.post(
+  '/:id/financial-terms/remediate',
+  requireAuth,
+  validate(remediateFinancialTermsSchema),
+  remediateHistoricalFinancialTerms
 );
 
 export default router;

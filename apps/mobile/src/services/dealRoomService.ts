@@ -548,4 +548,55 @@ export class DealRoomService {
     }
     return response.data;
   }
+
+  public static async proposeFinancialTerms(
+    id: string,
+    params: {
+      dealValue: number;
+      franchiseFee?: number;
+      calculationBasis: 'deal_value' | 'franchise_fee' | 'fixed';
+      proposalNotes?: string;
+    }
+  ): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/financial-terms/propose`, params);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to propose financial terms');
+    }
+    return response.data;
+  }
+
+  public static async reviewFinancialTerms(
+    id: string,
+    params: {
+      status: 'APPROVED' | 'REJECTED';
+      expectedVersion: number;
+      reviewerNotes?: string;
+      rejectionReason?: string;
+    }
+  ): Promise<DealRoom> {
+    const response = await apiClient.patch<DealRoom>(`/deal-rooms/${id}/financial-terms/review`, params);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to review financial terms');
+    }
+    return response.data;
+  }
+
+  public static async remediateFinancialTerms(
+    id: string,
+    params: {
+      dealValue: number;
+      franchiseFee?: number;
+      calculationBasis: 'deal_value' | 'franchise_fee' | 'fixed';
+      expectedRoomVersion: number;
+      justification: string;
+      confirmRemediation: boolean;
+      acknowledgeExistingFinancialRecords?: boolean;
+    }
+  ): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/financial-terms/remediate`, params);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to remediate financial terms');
+    }
+    return response.data;
+  }
 }

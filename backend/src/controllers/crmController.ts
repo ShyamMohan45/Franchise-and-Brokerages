@@ -9,6 +9,7 @@ import { Task } from '../models/Task';
 import { Meeting } from '../models/Meeting';
 import { User } from '../models/User';
 import { AuditLog } from '../models/AuditLog';
+import { getConfiguredCommissionDefaults } from '../services/commissionService';
 import { Notification } from '../models/Notification';
 import { DealRoom } from '../models/DealRoom';
 import { dispatchMeetingInvitations } from '../services/meetingNotificationService';
@@ -562,6 +563,8 @@ export async function createCrmDeal(req: Request, res: Response): Promise<any> {
 
   const stage = initialStage || 'NEW_ENQUIRY';
 
+  const defaults = await getConfiguredCommissionDefaults();
+  const resolvedRate = commissionRate || defaults.defaultCommissionRateDecimal;
   const deal = await BrokerageDeal.create({
     dealTitle,
     franchiseListing: franchiseListingId,
@@ -572,8 +575,8 @@ export async function createCrmDeal(req: Request, res: Response): Promise<any> {
     dealValue,
     franchiseFee,
     commissionType: commissionType || 'percentage',
-    commissionRate: commissionRate || 0.05,
-    expectedCommission: expectedCommission || Math.round(dealValue * (commissionRate || 0.05)),
+    commissionRate: resolvedRate,
+    expectedCommission: expectedCommission || Math.round((dealValue || 0) * resolvedRate),
     assignedBroker: user._id,
     stage,
     notes: notes || '',
@@ -684,9 +687,11 @@ export async function convertLeadToDeal(req: Request, res: Response): Promise<an
     );
   }
 
-  const calculatedValue = dealValue || franchise.totalInvestmentMin || lead.budgetMin || 3000000;
-  const calculatedFee = franchiseFee || franchise.initialFranchiseFee || 500000;
-  const expectedCommission = Math.round(calculatedValue * 0.05);
+  const defaults = await getConfiguredCommissionDefaults();
+  const resolvedRateDecimal = Number((defaults.defaultCommissionRatePercent / 100).toFixed(4));
+  const calculatedValue = dealValue !== undefined ? Number(dealValue) : undefined;
+  const calculatedFee = franchiseFee !== undefined ? Number(franchiseFee) : undefined;
+  const expectedCommission = calculatedValue ? Math.round(calculatedValue * resolvedRateDecimal) : 0;
 
   const deal = await BrokerageDeal.create({
     dealTitle: dealTitle || `${franchise.brandName} - ${lead.fullName} (${lead.preferredCity || 'Expansion'})`,
@@ -699,7 +704,7 @@ export async function convertLeadToDeal(req: Request, res: Response): Promise<an
     dealValue: calculatedValue,
     franchiseFee: calculatedFee,
     commissionType: 'percentage',
-    commissionRate: 0.05,
+    commissionRate: resolvedRateDecimal,
     expectedCommission,
     assignedBroker: validBroker._id,
     stage: 'BRAND_MATCHING',
@@ -766,6 +771,14 @@ export async function updateDealStage(req: Request, res: Response): Promise<any>
   const isClosingWon = stage === 'CLOSED_WON' || stage === 'deal_closed';
   const isAlreadyClosedWon = oldStage === 'CLOSED_WON' || oldStage === 'deal_closed';
 
+  if (isAlreadyClosedWon && dealValue !== undefined) {
+    return res.status(409).json({
+      success: false,
+      code: 'DEAL_ALREADY_FINALIZED',
+      message: 'Deal value cannot be modified after deal closure. Use Super Admin financial remediation if an audited correction is required.',
+    });
+  }
+
   if (isClosingWon && isAlreadyClosedWon) {
     return sendSuccess(res, deal, 'Deal is already closed won; duplicate closure event ignored.');
   }
@@ -806,6 +819,14 @@ export async function updateDealStage(req: Request, res: Response): Promise<any>
         });
       }
     }
+  }
+
+  if (dealValue !== undefined && isAlreadyClosedWon) {
+    return res.status(409).json({
+      success: false,
+      code: 'DEAL_ALREADY_FINALIZED',
+      message: 'Deal value is locked after CLOSED_WON closure. Use Super Admin financial remediation for historical records.',
+    });
   }
 
   if (notes !== undefined) deal.notes = notes;

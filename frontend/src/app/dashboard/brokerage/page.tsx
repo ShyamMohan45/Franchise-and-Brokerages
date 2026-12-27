@@ -114,9 +114,12 @@ export default function BrokerageDashboardPage() {
     reason: "",
   });
   const [createAgreementOpen, setCreateAgreementOpen] = useState(false);
+  const [handledDeepLinkDealId, setHandledDeepLinkDealId] = useState<string | null>(null);
   const [agreementForm, setAgreementForm] = useState({
     dealId: "",
     payer: "brand" as "brand" | "investor" | "split",
+    splitBrandPercent: 50,
+    splitInvestorPercent: 50,
     commissionType: "percentage" as "percentage" | "fixed",
     commissionRate: 5,
     fixedAmount: 100000,
@@ -328,6 +331,8 @@ export default function BrokerageDashboardPage() {
     setAgreementForm({
       dealId: eligibleDeal?._id || "",
       payer: "brand",
+      splitBrandPercent: 50,
+      splitInvestorPercent: 50,
       commissionType: "percentage",
       commissionRate: commissionConfig?.defaultCommissionRatePercent || 5,
       fixedAmount: 100000,
@@ -355,6 +360,12 @@ export default function BrokerageDashboardPage() {
         notes: agreementForm.notes || undefined,
         dueDate: agreementForm.dueDate || undefined,
       };
+      if (agreementForm.payer === "split") {
+        payload.splitAllocation = {
+          brandPercent: Number(agreementForm.splitBrandPercent),
+          investorPercent: Number(agreementForm.splitInvestorPercent),
+        };
+      }
       if (agreementForm.commissionType === "percentage") {
         payload.commissionRate = Number(agreementForm.commissionRate);
       } else {
@@ -570,6 +581,31 @@ export default function BrokerageDashboardPage() {
       loadData();
     }
   }, [isLoading, user, router]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || loading || pipelineDeals.length === 0) return;
+    const dealIdParam = new URLSearchParams(window.location.search).get("createCommissionDealId");
+    if (!dealIdParam || handledDeepLinkDealId === dealIdParam) return;
+    const matchedDeal = pipelineDeals.find((d) => d._id === dealIdParam);
+    setHandledDeepLinkDealId(dealIdParam);
+    if (matchedDeal) {
+      setAgreementForm({
+        dealId: matchedDeal._id,
+        payer: "brand",
+        splitBrandPercent: 50,
+        splitInvestorPercent: 50,
+        commissionType: "percentage",
+        commissionRate: commissionConfig?.defaultCommissionRatePercent || 5,
+        fixedAmount: 100000,
+        calculationBasis: "deal_value",
+        dueDate: "",
+        termsAndConditions: "",
+        notes: "",
+        submitForApproval: true,
+      });
+      setCreateAgreementOpen(true);
+    }
+  }, [loading, pipelineDeals, handledDeepLinkDealId, commissionConfig]);
 
   // --- ACTIONS ---
 
@@ -3090,26 +3126,91 @@ export default function BrokerageDashboardPage() {
                 </div>
               )}
 
+              {agreementForm.payer === "split" && (
+                <div className="grid grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Brand Share (%) *</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="99"
+                      value={agreementForm.splitBrandPercent}
+                      onChange={(e) => {
+                        const brandPct = Math.max(1, Math.min(99, Number(e.target.value) || 0));
+                        setAgreementForm({
+                          ...agreementForm,
+                          splitBrandPercent: brandPct,
+                          splitInvestorPercent: 100 - brandPct,
+                        });
+                      }}
+                      className="w-full p-2 rounded-lg border border-slate-200 text-xs bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Investor Share (%) *</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="99"
+                      value={agreementForm.splitInvestorPercent}
+                      onChange={(e) => {
+                        const invPct = Math.max(1, Math.min(99, Number(e.target.value) || 0));
+                        setAgreementForm({
+                          ...agreementForm,
+                          splitInvestorPercent: invPct,
+                          splitBrandPercent: 100 - invPct,
+                        });
+                      }}
+                      className="w-full p-2 rounded-lg border border-slate-200 text-xs bg-white"
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Live Calculation Preview */}
               {(() => {
                 const selectedDeal = pipelineDeals.find((d) => d._id === agreementForm.dealId);
-                const base =
+                const rawBase =
                   agreementForm.calculationBasis === "franchise_fee"
-                    ? selectedDeal?.franchiseFee || 0
-                    : selectedDeal?.dealValue || 0;
-                const previewFee =
+                    ? selectedDeal?.franchiseFee
+                    : selectedDeal?.dealValue;
+                const hasRecordedBase = rawBase !== null && rawBase !== undefined;
+                const base = hasRecordedBase ? Number(rawBase) : 0;
+                const principalFee =
                   agreementForm.commissionType === "fixed"
                     ? agreementForm.fixedAmount || 0
                     : Math.round((base * (agreementForm.commissionRate || 0)) / 100);
+                const gstRate = Number(commissionConfig?.defaultGstRatePercent ?? 18);
+                const gstAmount = Math.round((principalFee * gstRate) / 100);
+                const totalPayable = principalFee + gstAmount;
                 return (
-                  <div className="bg-blue-50 border border-blue-200 rounded-2xl p-3.5 text-xs flex items-center justify-between">
-                    <div>
-                      <span className="font-bold text-blue-900 block">Estimated Contract Commission</span>
-                      <span className="text-[11px] text-blue-700">
-                        Base Value: {formatCurrency(base)}
-                      </span>
+                  <div className="bg-blue-50 border border-blue-200 rounded-2xl p-3.5 text-xs space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="font-bold text-blue-900 block">Estimated Contract Commission</span>
+                        <span className="text-[11px] text-blue-700">
+                          Base Value: {hasRecordedBase ? formatCurrency(base) : "Not Recorded"}
+                        </span>
+                      </div>
+                      <div className="text-lg font-extrabold text-blue-900">{formatCurrency(principalFee)}</div>
                     </div>
-                    <div className="text-lg font-extrabold text-blue-900">{formatCurrency(previewFee)}</div>
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-blue-200/70 text-[11px] text-blue-800">
+                      <div>Principal: <strong>{formatCurrency(principalFee)}</strong></div>
+                      <div>GST ({gstRate}%): <strong>{formatCurrency(gstAmount)}</strong></div>
+                      <div>Total Payable: <strong>{formatCurrency(totalPayable)}</strong></div>
+                    </div>
+                    {agreementForm.payer === "split" && (
+                      <div className="grid grid-cols-2 gap-2 pt-1 text-[11px] text-blue-800">
+                        <div>
+                          Brand ({agreementForm.splitBrandPercent}%):{' '}
+                          <strong>{formatCurrency(Math.round((totalPayable * agreementForm.splitBrandPercent) / 100))}</strong>
+                        </div>
+                        <div>
+                          Investor ({agreementForm.splitInvestorPercent}%):{' '}
+                          <strong>{formatCurrency(totalPayable - Math.round((totalPayable * agreementForm.splitBrandPercent) / 100))}</strong>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })()}

@@ -24,6 +24,10 @@ import {
   verifyAndClaimAgreementOtp,
 } from '../services/agreementOtpService';
 import { User } from '../models/User';
+import { CommissionAgreement } from '../models/CommissionAgreement';
+import { Invoice } from '../models/Invoice';
+import { PaymentTransaction } from '../models/PaymentTransaction';
+import { getConfiguredCommissionDefaults } from '../services/commissionService';
 import { PRIVATE_STORAGE_DIR } from '../middleware/privateUpload';
 import { getStorageService } from '../services/storageService';
 import { env } from '../config/env';
@@ -4475,6 +4479,20 @@ export const submitFinalExecutedAgreement = async (req: Request, res: Response):
       return;
     }
 
+    if (
+      room.financialTerms?.status !== 'approved' ||
+      typeof room.financialTerms?.dealValue !== 'number' ||
+      room.financialTerms.dealValue < 0
+    ) {
+      shouldCleanupFile = true;
+      res.status(422).json({
+        success: false,
+        code: 'FINANCIAL_TERMS_REQUIRED',
+        message: 'Negotiated financial terms (deal value & franchise fee) must be proposed and approved by an Administrator before final execution.',
+      });
+      return;
+    }
+
     const validMethods = new Set([
       'wet_ink_scanned',
       'aadhaar_esign',
@@ -4810,6 +4828,18 @@ export const reviewFinalExecutedAgreement = async (req: Request, res: Response):
 
     const now = new Date();
     if (status === 'APPROVED') {
+      if (
+        room.financialTerms?.status !== 'approved' ||
+        typeof room.financialTerms?.dealValue !== 'number' ||
+        room.financialTerms.dealValue < 0
+      ) {
+        res.status(422).json({
+          success: false,
+          code: 'FINANCIAL_TERMS_REQUIRED',
+          message: 'Approved negotiated financial terms are required before finalizing deal execution.',
+        });
+        return;
+      }
       doc.status = 'APPROVED';
       doc.approvedVersion = doc.currentVersion;
       doc.approvedContentHash = hashCheck.hash;
@@ -5595,5 +5625,562 @@ export const updateDealRoomMeetingStatus = async (req: Request, res: Response): 
       success: false,
       message: error.message,
     });
+  }
+};
+
+/**
+ * POST /api/v1/deal-rooms/:id/financial-terms/propose
+ */
+export const proposeDealRoomFinancialTerms = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const user = req.user!;
+    const userId = user._id.toString();
+    const { dealValue, franchiseFee, calculationBasis, proposalNotes } = req.body;
+
+    const room = await DealRoom.findById(id);
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Deal room not found' });
+      return;
+    }
+
+    const access = checkDealRoomAccess(user, room);
+    if (!access.allowed) {
+      res.status(403).json({ success: false, message: 'Access denied to this Deal Room.' });
+      return;
+    }
+
+    const role = String(user.role || '').toLowerCase();
+    if (!['business_owner', 'brand_owner', 'broker', 'admin', 'super_admin'].includes(role)) {
+      res.status(403).json({
+        success: false,
+        code: 'FINANCIAL_TERMS_PROPOSE_FORBIDDEN',
+        message: 'Only the Franchisor, assigned Broker, or Administrator may propose financial terms.',
+      });
+      return;
+    }
+
+    if (role === 'broker') {
+      const linkedDealId = room.deal || room.dealRef;
+      if (linkedDealId) {
+        const linkedDeal = await BrokerageDeal.findById(linkedDealId).select('assignedBroker').lean();
+        if (linkedDeal?.assignedBroker && linkedDeal.assignedBroker.toString() !== userId) {
+          res.status(403).json({
+            success: false,
+            code: 'BROKER_REASSIGNED',
+            message: 'You are no longer the assigned broker for this deal.',
+          });
+          return;
+        }
+      }
+    }
+
+    if (room.stage === 'deal_finalized' || room.signatureRequest?.status === 'completed') {
+      res.status(409).json({
+        success: false,
+        code: 'DEAL_ALREADY_FINALIZED',
+        message: 'Financial terms cannot be modified via proposal after deal finalization. Super Admin remediation is required.',
+      });
+      return;
+    }
+
+    const dealValueNum = Number(dealValue);
+    const franchiseFeeNum = Number(franchiseFee ?? 0);
+    if (!Number.isFinite(dealValueNum) || dealValueNum < 0 || !Number.isFinite(franchiseFeeNum) || franchiseFeeNum < 0) {
+      res.status(400).json({ success: false, message: 'Financial amounts must be valid non-negative numbers.' });
+      return;
+    }
+
+    const dealValuePaise = Math.round(dealValueNum * 100);
+    const franchiseFeePaise = Math.round(franchiseFeeNum * 100);
+    const normalizedDealValue = dealValuePaise / 100;
+    const normalizedFranchiseFee = franchiseFeePaise / 100;
+    const nextVersion = (room.financialTerms?.version || 0) + 1;
+    const now = new Date();
+
+    const wasConfirmed =
+      room.stage === 'commercially_confirmed' ||
+      room.signatureRequest?.status === 'commercially_confirmed';
+
+    const prevTerms = room.financialTerms;
+    const materialChange =
+      !prevTerms ||
+      prevTerms.dealValuePaise !== dealValuePaise ||
+      prevTerms.franchiseFeePaise !== franchiseFeePaise ||
+      prevTerms.calculationBasis !== calculationBasis;
+
+    const existingHistory = Array.isArray(room.financialTerms?.history) ? room.financialTerms!.history : [];
+    existingHistory.push({
+      action: 'PROPOSED',
+      version: nextVersion,
+      dealValue: normalizedDealValue,
+      dealValuePaise,
+      franchiseFee: normalizedFranchiseFee,
+      franchiseFeePaise,
+      calculationBasis,
+      actor: user._id,
+      actorRole: user.role,
+      at: now,
+      notes: proposalNotes || `Proposed financial terms v${nextVersion}`,
+    });
+
+    room.financialTerms = {
+      status: 'proposed',
+      version: nextVersion,
+      dealValue: normalizedDealValue,
+      dealValuePaise,
+      franchiseFee: normalizedFranchiseFee,
+      franchiseFeePaise,
+      calculationBasis,
+      currency: 'INR',
+      proposalNotes: proposalNotes || undefined,
+      proposedBy: user._id,
+      proposedAt: now,
+      reviewedBy: undefined,
+      reviewedAt: undefined,
+      reviewNotes: undefined,
+      rejectionReason: undefined,
+      boundAgreementVersion: room.signatureRequest?.agreementVersion || 1,
+      history: existingHistory,
+    };
+
+    if (wasConfirmed && materialChange) {
+      await invalidateAgreementOtpsForRoom(room._id, 'Material financial terms changed after commercial confirmation.');
+      invalidateAgreementConfirmations(
+        room,
+        user._id,
+        `Negotiated financial terms v${nextVersion} modified after commercial confirmation.`
+      );
+    }
+
+    const savedRoom = await room.save();
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'DEAL_ROOM_FINANCIAL_TERMS_PROPOSED',
+      entityType: 'DealRoom',
+      entityId: room._id.toString(),
+      details: {
+        version: nextVersion,
+        dealValue: normalizedDealValue,
+        dealValuePaise,
+        franchiseFee: normalizedFranchiseFee,
+        franchiseFeePaise,
+        calculationBasis,
+        invalidatedConfirmations: Boolean(wasConfirmed && materialChange),
+      },
+    });
+
+    const serialized = await serializeDealRoomForViewer(savedRoom, user);
+    res.json({
+      success: true,
+      message: `Financial terms v${nextVersion} proposed and awaiting administrative approval.`,
+      data: serialized,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * PATCH /api/v1/deal-rooms/:id/financial-terms/review
+ */
+export const reviewDealRoomFinancialTerms = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const user = req.user!;
+    const { status, expectedVersion, rejectionReason, reviewerNotes } = req.body;
+
+    if (user.role !== 'admin' && user.role !== 'super_admin') {
+      res.status(403).json({
+        success: false,
+        code: 'FINANCIAL_TERMS_REVIEW_FORBIDDEN',
+        message: 'Only Administrators may approve or reject negotiated financial terms.',
+      });
+      return;
+    }
+
+    const room = await DealRoom.findById(id);
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Deal room not found' });
+      return;
+    }
+
+    if (room.stage === 'deal_finalized' || room.signatureRequest?.status === 'completed') {
+      res.status(409).json({
+        success: false,
+        code: 'DEAL_ALREADY_FINALIZED',
+        message: 'Deal is already finalized.',
+      });
+      return;
+    }
+
+    if (!room.financialTerms || room.financialTerms.status !== 'proposed') {
+      res.status(409).json({
+        success: false,
+        code: 'FINANCIAL_TERMS_NOT_PROPOSED',
+        message: 'No proposed financial terms are currently awaiting review.',
+      });
+      return;
+    }
+
+    if (expectedVersion !== undefined && Number(room.financialTerms.version) !== Number(expectedVersion)) {
+      res.status(409).json({
+        success: false,
+        code: 'STALE_FINANCIAL_TERMS_VERSION',
+        message: 'Financial terms version has changed; refresh before reviewing.',
+      });
+      return;
+    }
+
+    if (status === 'APPROVED' && room.financialTerms.proposedBy?.toString() === user._id.toString()) {
+      res.status(403).json({
+        success: false,
+        code: 'SELF_APPROVAL_FORBIDDEN',
+        message: 'A different Administrator must approve financial terms that you proposed.',
+      });
+      return;
+    }
+
+    if (status === 'REJECTED' && (!rejectionReason || String(rejectionReason).trim().length < 5)) {
+      res.status(400).json({
+        success: false,
+        message: 'A rejection reason (minimum 5 characters) is required.',
+      });
+      return;
+    }
+
+    const now = new Date();
+    const curVer = room.financialTerms.version;
+    const history = Array.isArray(room.financialTerms.history) ? room.financialTerms.history : [];
+
+    if (status === 'APPROVED') {
+      room.financialTerms.status = 'approved';
+      room.financialTerms.reviewedBy = user._id;
+      room.financialTerms.reviewedAt = now;
+      room.financialTerms.reviewNotes = reviewerNotes || undefined;
+      room.financialTerms.rejectionReason = undefined;
+      room.financialTerms.boundAgreementVersion = room.signatureRequest?.agreementVersion || 1;
+      history.push({
+        action: 'APPROVED',
+        version: curVer,
+        dealValue: room.financialTerms.dealValue,
+        dealValuePaise: room.financialTerms.dealValuePaise,
+        franchiseFee: room.financialTerms.franchiseFee,
+        franchiseFeePaise: room.financialTerms.franchiseFeePaise,
+        calculationBasis: room.financialTerms.calculationBasis,
+        actor: user._id,
+        actorRole: user.role,
+        at: now,
+        notes: reviewerNotes || 'Financial terms approved',
+      });
+      room.financialTerms.history = history;
+
+      const linkedDealId = (room.deal || room.dealRef)?.toString();
+      if (linkedDealId) {
+        const defaults = await getConfiguredCommissionDefaults();
+        const deal = await BrokerageDeal.findById(linkedDealId);
+        if (deal) {
+          deal.dealValue = room.financialTerms.dealValue ?? 0;
+          deal.dealValuePaise = room.financialTerms.dealValuePaise ?? 0;
+          deal.franchiseFee = room.financialTerms.franchiseFee ?? 0;
+          deal.franchiseFeePaise = room.financialTerms.franchiseFeePaise ?? 0;
+          const rateDecimal = deal.commissionRate && deal.commissionRate > 0 ? deal.commissionRate : defaults.defaultCommissionRateDecimal;
+          const basisPaise =
+            room.financialTerms.calculationBasis === 'franchise_fee'
+              ? deal.franchiseFeePaise
+              : deal.dealValuePaise;
+          deal.commissionRate = rateDecimal;
+          deal.expectedCommissionPaise = Math.round(basisPaise * rateDecimal);
+          deal.expectedCommission = deal.expectedCommissionPaise / 100;
+          deal.financialTermsStatus = 'approved';
+          deal.financialTermsVersion = curVer;
+          await deal.save();
+        }
+      }
+    } else {
+      room.financialTerms.status = 'rejected';
+      room.financialTerms.reviewedBy = user._id;
+      room.financialTerms.reviewedAt = now;
+      room.financialTerms.rejectionReason = String(rejectionReason).trim();
+      room.financialTerms.reviewNotes = reviewerNotes || undefined;
+      history.push({
+        action: 'REJECTED',
+        version: curVer,
+        dealValue: room.financialTerms.dealValue,
+        dealValuePaise: room.financialTerms.dealValuePaise,
+        franchiseFee: room.financialTerms.franchiseFee,
+        franchiseFeePaise: room.financialTerms.franchiseFeePaise,
+        calculationBasis: room.financialTerms.calculationBasis,
+        actor: user._id,
+        actorRole: user.role,
+        at: now,
+        notes: String(rejectionReason).trim(),
+      });
+      room.financialTerms.history = history;
+    }
+
+    const savedRoom = await room.save();
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: status === 'APPROVED' ? 'DEAL_ROOM_FINANCIAL_TERMS_APPROVED' : 'DEAL_ROOM_FINANCIAL_TERMS_REJECTED',
+      entityType: 'DealRoom',
+      entityId: room._id.toString(),
+      details: {
+        version: curVer,
+        status,
+        dealValue: room.financialTerms.dealValue,
+        franchiseFee: room.financialTerms.franchiseFee,
+        rejectionReason: status === 'REJECTED' ? room.financialTerms.rejectionReason : undefined,
+      },
+    });
+
+    const serialized = await serializeDealRoomForViewer(savedRoom, user);
+    res.json({
+      success: true,
+      message: status === 'APPROVED' ? 'Financial terms approved and bound to Deal Room.' : 'Financial terms rejected.',
+      data: serialized,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * POST /api/v1/deal-rooms/:id/financial-terms/remediate
+ */
+export const remediateHistoricalFinancialTerms = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { id } = req.params;
+    const user = req.user!;
+    const {
+      dealValue,
+      franchiseFee,
+      calculationBasis,
+      expectedRoomVersion,
+      justification,
+      acknowledgeExistingFinancialRecords,
+    } = req.body;
+
+    if (user.role !== 'super_admin') {
+      res.status(403).json({
+        success: false,
+        code: 'SUPER_ADMIN_ONLY',
+        message: 'Only a Super Admin may perform historical financial remediation on finalized deals.',
+      });
+      return;
+    }
+
+    const room = await DealRoom.findById(id);
+    if (!room) {
+      res.status(404).json({ success: false, message: 'Deal room not found' });
+      return;
+    }
+
+    if (room.stage !== 'deal_finalized') {
+      res.status(409).json({
+        success: false,
+        code: 'REMEDIATION_FINALIZED_ONLY',
+        message: 'Use the standard financial terms proposal and approval workflow for non-finalized Deal Rooms.',
+      });
+      return;
+    }
+
+    if (Number(room.__v ?? 0) !== Number(expectedRoomVersion)) {
+      res.status(409).json({
+        success: false,
+        code: 'CONCURRENT_MODIFICATION',
+        message: 'Deal Room was updated concurrently. Refresh and review current values before remediating.',
+      });
+      return;
+    }
+
+    const linkedDealId = (room.deal || room.dealRef)?.toString();
+    const deal = linkedDealId ? await BrokerageDeal.findById(linkedDealId) : null;
+
+    if (linkedDealId) {
+      const [existingCommission, existingInvoiceCount, existingPaymentCount] = await Promise.all([
+        CommissionAgreement.findOne({
+          deal: linkedDealId,
+          status: { $in: ['APPROVED', 'ACTIVE', 'COMPLETED'] },
+        }).lean(),
+        Invoice.countDocuments({ deal: linkedDealId, status: { $ne: 'cancelled' } }),
+        PaymentTransaction.countDocuments({
+          purpose: 'commission',
+          status: { $in: ['captured', 'verified', 'refunded', 'partially_refunded'] },
+          entityId: {
+            $in: await CommissionAgreement.find({ deal: linkedDealId }).distinct('_id'),
+          },
+        }),
+      ]);
+
+      if ((existingCommission || existingInvoiceCount > 0 || existingPaymentCount > 0) && !acknowledgeExistingFinancialRecords) {
+        res.status(409).json({
+          success: false,
+          code: 'EXISTING_FINANCIAL_RECORDS_CONFLICT',
+          message:
+            'Approved commission agreements, invoices, or verified payments already exist for this deal. Existing financial obligations cannot be silently altered; acknowledge existing records to log a controlled metadata reconciliation only.',
+        });
+        return;
+      }
+    }
+
+    const dealValuePaise = Math.round(Number(dealValue) * 100);
+    const franchiseFeePaise = Math.round(Number(franchiseFee ?? 0) * 100);
+    const normDealValue = dealValuePaise / 100;
+    const normFranchiseFee = franchiseFeePaise / 100;
+    const now = new Date();
+    const nextVersion = (room.financialTerms?.version || 0) + 1;
+
+    const beforeSnapshot = {
+      dealRoomFinancialTerms: room.financialTerms
+        ? {
+            status: room.financialTerms.status,
+            dealValue: room.financialTerms.dealValue,
+            franchiseFee: room.financialTerms.franchiseFee,
+            calculationBasis: room.financialTerms.calculationBasis,
+          }
+        : null,
+      brokerageDeal: deal
+        ? {
+            dealValue: deal.dealValue,
+            franchiseFee: deal.franchiseFee,
+            expectedCommission: deal.expectedCommission,
+          }
+        : null,
+    };
+
+    const history = Array.isArray(room.financialTerms?.history) ? room.financialTerms!.history : [];
+    history.push({
+      action: 'REMEDIATED',
+      version: nextVersion,
+      dealValue: normDealValue,
+      dealValuePaise,
+      franchiseFee: normFranchiseFee,
+      franchiseFeePaise,
+      calculationBasis,
+      actor: user._id,
+      actorRole: user.role,
+      at: now,
+      notes: String(justification).trim(),
+    });
+
+    const updatedRoom = await DealRoom.findOneAndUpdate(
+      { _id: room._id, __v: room.__v, stage: 'deal_finalized' },
+      {
+        $set: {
+          financialTerms: {
+            status: 'approved',
+            version: nextVersion,
+            dealValue: normDealValue,
+            dealValuePaise,
+            franchiseFee: normFranchiseFee,
+            franchiseFeePaise,
+            calculationBasis,
+            currency: 'INR',
+            proposalNotes: String(justification).trim(),
+            proposedBy: room.financialTerms?.proposedBy || user._id,
+            proposedAt: room.financialTerms?.proposedAt || now,
+            reviewedBy: user._id,
+            reviewedAt: now,
+            reviewNotes: `Historical remediation by Super Admin: ${String(justification).trim()}`,
+            boundAgreementVersion: room.signatureRequest?.agreementVersion || 1,
+            history,
+          },
+        },
+        $inc: { __v: 1 },
+      },
+      { new: true }
+    )
+      .populate('franchiseListing')
+      .populate('franchisor', 'fullName email phone role')
+      .populate('businessOwner', 'fullName email phone role')
+      .populate('investor', 'fullName email phone role')
+      .populate('broker', 'fullName email phone role')
+      .populate('assignedBroker', 'fullName email phone role')
+      .populate('deal');
+
+    if (!updatedRoom) {
+      res.status(409).json({
+        success: false,
+        code: 'CONCURRENT_MODIFICATION',
+        message: 'Deal Room modified concurrently. Please refresh and retry.',
+      });
+      return;
+    }
+
+    let afterDealExpectedCommission: number | undefined;
+    if (deal) {
+      const defaults = await getConfiguredCommissionDefaults();
+      const rateDecimal = deal.commissionRate && deal.commissionRate > 0 ? deal.commissionRate : defaults.defaultCommissionRateDecimal;
+      const basisPaise = calculationBasis === 'franchise_fee' ? franchiseFeePaise : dealValuePaise;
+      const nextExpectedPaise = Math.round(basisPaise * rateDecimal);
+      afterDealExpectedCommission = nextExpectedPaise / 100;
+
+      deal.financialRemediationHistory = Array.isArray(deal.financialRemediationHistory)
+        ? deal.financialRemediationHistory
+        : [];
+      deal.financialRemediationHistory.push({
+        actor: user._id,
+        actorRole: user.role,
+        at: now,
+        justification: String(justification).trim(),
+        before: {
+          dealValue: deal.dealValue,
+          franchiseFee: deal.franchiseFee,
+          expectedCommission: deal.expectedCommission,
+        },
+        after: {
+          dealValue: normDealValue,
+          franchiseFee: normFranchiseFee,
+          expectedCommission: afterDealExpectedCommission,
+        },
+      });
+      deal.dealValue = normDealValue;
+      deal.dealValuePaise = dealValuePaise;
+      deal.franchiseFee = normFranchiseFee;
+      deal.franchiseFeePaise = franchiseFeePaise;
+      deal.commissionRate = rateDecimal;
+      deal.expectedCommissionPaise = nextExpectedPaise;
+      deal.expectedCommission = afterDealExpectedCommission;
+      deal.financialTermsStatus = 'approved';
+      deal.financialTermsVersion = nextVersion;
+      await deal.save();
+    }
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'HISTORICAL_FINANCIAL_TERMS_REMEDIATED',
+      entityType: 'DealRoom',
+      entityId: room._id.toString(),
+      ipAddress: req.ip,
+      details: {
+        version: nextVersion,
+        justification: String(justification).trim(),
+        before: beforeSnapshot,
+        after: {
+          dealValue: normDealValue,
+          franchiseFee: normFranchiseFee,
+          calculationBasis,
+          expectedCommission: afterDealExpectedCommission,
+        },
+      },
+    });
+
+    const serialized = await serializeDealRoomForViewer(updatedRoom, user);
+    res.json({
+      success: true,
+      message: 'Historical financial details remediated with full audit trail.',
+      data: serialized,
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
   }
 };

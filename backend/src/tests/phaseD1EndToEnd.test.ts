@@ -401,6 +401,28 @@ describe('Phase D.1 — End-to-End Lifecycle, Security, Financial & Final Execut
       .set('Authorization', `Bearer ${ownerToken}`);
     expect(ownPrev.status).toBe(200);
 
+    // Propose & approve negotiated financial terms before commercial confirmation & final execution
+    const proposeFinRes = await request(app)
+      .post(`/api/v1/deal-rooms/${dealRoomId}/financial-terms/propose`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        dealValue: 2500000,
+        franchiseFee: 500000,
+        calculationBasis: 'deal_value',
+        proposalNotes: 'E2E negotiated terms',
+      });
+    expect(proposeFinRes.status).toBe(200);
+
+    const approveFinRes = await request(app)
+      .patch(`/api/v1/deal-rooms/${dealRoomId}/financial-terms/review`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        status: 'APPROVED',
+        expectedVersion: 1,
+        reviewerNotes: 'Verified negotiated terms',
+      });
+    expect(approveFinRes.status).toBe(200);
+
     // 8. OTP commercial confirmation by Investor & Franchisor
     await clearAgreementOtpRateLimitBucketsForTest();
     const invOtp = await requestAgreementOtpForTest(app, dealRoomId, investorToken, {

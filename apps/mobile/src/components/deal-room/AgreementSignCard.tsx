@@ -11,6 +11,8 @@ import { SignatureRequest, SignatureParticipant } from '../../types/dealRoom';
 
 interface AgreementSignCardProps {
   signatureRequest: SignatureRequest;
+  roomStage?: string;
+  finalExecutionStatus?: string;
   currentUserId: string;
   userRole?: string;
   onSign: () => void;
@@ -54,6 +56,8 @@ function formatRoleLabel(role?: string): string {
 
 export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
   signatureRequest,
+  roomStage,
+  finalExecutionStatus,
   currentUserId,
   userRole,
   onSign,
@@ -81,8 +85,9 @@ export const AgreementSignCard: React.FC<AgreementSignCardProps> = ({
   const [verifyMsg, setVerifyMsg] = React.useState<string | null>(null);
   const status = signatureRequest.status || 'out_for_signature';
   const docStatus = String(signatureRequest.documentStatus || 'MISSING').toUpperCase();
-  const isCommerciallyConfirmed = status === 'commercially_confirmed';
-  const isCompleted = status === 'completed';
+  const isCompleted =
+    status === 'completed' || roomStage === 'deal_finalized' || finalExecutionStatus === 'approved';
+  const isCommerciallyConfirmed = !isCompleted && status === 'commercially_confirmed';
   const isFinalOrConfirmed = isCommerciallyConfirmed || isCompleted || status === 'cancelled';
   const currentVersion = signatureRequest.agreementVersion || 1;
   const participants = signatureRequest.participants || [];

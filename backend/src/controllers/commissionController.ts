@@ -6,6 +6,7 @@ import { AuditLog } from '../models/AuditLog';
 import { Notification } from '../models/Notification';
 import {
   calculateCommissionTerms,
+  checkSplitPayerAllocationLimit,
   fromPaise,
   getConfiguredCommissionDefaults,
   recalculateAgreementLedger,
@@ -245,6 +246,7 @@ export const createCommissionAgreement = async (req: Request, res: Response): Pr
       commissionRate,
       fixedAmount,
       payer,
+      splitAllocation,
       calculationBasis,
       baseAmount: customBaseAmount,
       dueDate,
@@ -286,9 +288,11 @@ export const createCommissionAgreement = async (req: Request, res: Response): Pr
       commissionType === 'percentage'
         ? commissionRate !== undefined
           ? Number(commissionRate)
-          : deal.commissionRate && deal.commissionRate > 0
-          ? Number((deal.commissionRate * 100).toFixed(4))
-          : defaults.defaultCommissionRatePercent
+          : deal.commissionRate &&
+              deal.commissionRate > 0 &&
+              Math.abs(deal.commissionRate - 0.05) >= 0.0001
+            ? Number((deal.commissionRate * 100).toFixed(4))
+            : defaults.defaultCommissionRatePercent
         : undefined;
 
     let terms;
@@ -325,6 +329,30 @@ export const createCommissionAgreement = async (req: Request, res: Response): Pr
       });
     }
 
+    const resolvedPayer = (payer || 'brand') as 'brand' | 'investor' | 'split';
+    let resolvedSplitAllocation:
+      | { brandPercent: number; investorPercent: number; brandSharePaise: number; investorSharePaise: number }
+      | undefined;
+    if (resolvedPayer === 'split') {
+      const brandPct = splitAllocation?.brandPercent !== undefined ? Number(splitAllocation.brandPercent) : 50;
+      const invPct = splitAllocation?.investorPercent !== undefined ? Number(splitAllocation.investorPercent) : 100 - brandPct;
+      if (Math.abs(brandPct + invPct - 100) > 0.01 || brandPct < 0 || invPct < 0) {
+        res.status(400).json({
+          success: false,
+          message: 'Split payer allocation percentages must total 100%.',
+        });
+        return;
+      }
+      const brandSharePaise = Math.round(terms.expectedCommissionPaise * (brandPct / 100));
+      const investorSharePaise = terms.expectedCommissionPaise - brandSharePaise;
+      resolvedSplitAllocation = {
+        brandPercent: brandPct,
+        investorPercent: invPct,
+        brandSharePaise,
+        investorSharePaise,
+      };
+    }
+
     const initialStatus = submitForApproval ? 'PENDING_APPROVAL' : 'DRAFT';
     const uniqueAgreementNum = `CA-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 900 + 100)}`;
 
@@ -342,7 +370,8 @@ export const createCommissionAgreement = async (req: Request, res: Response): Pr
         commissionRate: terms.commissionRate,
         fixedAmount: terms.fixedAmount,
         fixedAmountPaise: terms.fixedAmountPaise,
-        payer: payer || 'brand',
+        payer: resolvedPayer,
+        splitAllocation: resolvedSplitAllocation,
         calculationBasis: terms.calculationBasis,
         baseAmount: terms.baseAmount,
         baseAmountPaise: terms.baseAmountPaise,
@@ -600,6 +629,19 @@ export const recordCommissionPayment = async (req: Request, res: Response): Prom
     const amountPaise = toPaise(paymentAmount);
     if (amountPaise <= 0) {
       res.status(400).json({ success: false, message: 'Payment amount must be greater than ₹0' });
+      return;
+    }
+
+    const splitCheck = await checkSplitPayerAllocationLimit({
+      agreementId: agreement._id,
+      payerRole: (payerRole || 'brand') as 'brand' | 'investor',
+      amountPaise,
+    });
+    if (!splitCheck.allowed) {
+      res.status(400).json({
+        success: false,
+        message: splitCheck.reason || 'Payment exceeds allocated payer share.',
+      });
       return;
     }
 

@@ -527,6 +527,13 @@ export async function assignEnquiryBroker(req: Request, res: Response): Promise<
     const [enriched] = updated ? await enrichApplicationsWithWorkflow([updated], req.user!.role) : [null];
     return sendSuccess(res, enriched || syncResult.application, 'Broker assigned and workflow synchronized successfully');
   } catch (err: any) {
+    if (err.code) {
+      return res.status(err.statusCode || 400).json({
+        success: false,
+        code: err.code,
+        message: err.message || 'Failed to assign broker.',
+      });
+    }
     return sendError(res, err.message || 'Failed to assign broker.', err.statusCode || 400);
   }
 }

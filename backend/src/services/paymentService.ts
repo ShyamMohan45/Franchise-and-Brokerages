@@ -12,6 +12,7 @@ import { AuditLog } from '../models/AuditLog';
 import { User } from '../models/User';
 import { EntitlementService } from './entitlementService';
 import {
+  checkSplitPayerAllocationLimit,
   fromPaise,
   recalculateAgreementLedger,
   releaseCommissionReservationPaise,
@@ -342,6 +343,16 @@ export class PaymentService {
     // Atomic balance reservation for commission collections across online & offline channels
     let commissionReserved = false;
     if (params.purpose === 'commission' && params.entityId && mongoose.connection.readyState === 1) {
+      const payerRoleHint: 'brand' | 'investor' =
+        params.actorRole === 'investor' ? 'investor' : 'brand';
+      const splitCheck = await checkSplitPayerAllocationLimit({
+        agreementId: params.entityId,
+        payerRole: payerRoleHint,
+        amountPaise: reservePaise,
+      });
+      if (!splitCheck.allowed) {
+        throw new Error(splitCheck.reason || 'Payment exceeds allocated payer share.');
+      }
       const reservation = await reserveCommissionCollectionPaise(params.entityId, reservePaise);
       if (!reservation.reserved) {
         throw new Error(reservation.reason || 'Unable to reserve commission payment amount.');

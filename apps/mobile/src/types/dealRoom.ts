@@ -254,10 +254,28 @@ export interface DealMilestone {
   deadline?: string;
 }
 
+export interface DealFinancialTerms {
+  status?: 'not_set' | 'proposed' | 'approved' | 'rejected';
+  version?: number;
+  dealValue?: number | null;
+  dealValuePaise?: number | null;
+  franchiseFee?: number | null;
+  franchiseFeePaise?: number | null;
+  calculationBasis?: 'total_investment' | 'franchise_fee' | 'fixed_fee' | string;
+  currency?: string;
+  proposalNotes?: string;
+  proposedAt?: string;
+  reviewedAt?: string;
+  reviewNotes?: string;
+  rejectionReason?: string;
+}
+
 export interface DealRoom {
   _id: string;
+  __v?: number;
   deal?: any;
   dealRef?: string;
+  financialTerms?: DealFinancialTerms;
   franchiseListing?: {
     _id: string;
     brandName: string;

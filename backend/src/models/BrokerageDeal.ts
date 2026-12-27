@@ -62,6 +62,16 @@ export interface IBrokerageDeal extends Document {
   actualCommissionEarned?: number;
   actualCommissionEarnedPaise?: number;
   paymentStatus: 'pending' | 'invoiced' | 'partially_paid' | 'paid' | 'waived';
+  financialTermsStatus?: 'not_set' | 'proposed' | 'approved' | 'rejected';
+  financialTermsVersion?: number;
+  financialRemediationHistory?: Array<{
+    actor: Types.ObjectId;
+    actorRole: string;
+    at: Date;
+    justification: string;
+    before: { dealValue?: number; franchiseFee?: number; expectedCommission?: number };
+    after: { dealValue?: number; franchiseFee?: number; expectedCommission?: number };
+  }>;
   assignedBroker: Types.ObjectId;
   stageHistory: IDealStageHistory[];
   activities: IDealActivity[];
@@ -188,6 +198,33 @@ const brokerageDealSchema = new Schema<IBrokerageDeal>(
       enum: ['pending', 'invoiced', 'partially_paid', 'paid', 'waived'],
       default: 'pending',
     },
+    financialTermsStatus: {
+      type: String,
+      enum: ['not_set', 'proposed', 'approved', 'rejected'],
+      default: 'not_set',
+    },
+    financialTermsVersion: {
+      type: Number,
+      default: 0,
+    },
+    financialRemediationHistory: [
+      {
+        actor: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        actorRole: { type: String, required: true },
+        at: { type: Date, default: Date.now },
+        justification: { type: String, required: true },
+        before: {
+          dealValue: { type: Number },
+          franchiseFee: { type: Number },
+          expectedCommission: { type: Number },
+        },
+        after: {
+          dealValue: { type: Number },
+          franchiseFee: { type: Number },
+          expectedCommission: { type: Number },
+        },
+      },
+    ],
     assignedBroker: {
       type: Schema.Types.ObjectId,
       ref: 'User',

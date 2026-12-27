@@ -28,6 +28,7 @@ import { EmailService } from '../services/emailService';
 import { sendError, sendSuccess } from '../utils/response';
 import { Logger } from '../utils/logger';
 import { isMutuallyConsentedIntroduction, redactContactPII } from '../utils/privacyAndAuth';
+import { getConfiguredCommissionDefaults } from '../services/commissionService';
 
 /**
  * Generates a unique tracking reference code: INTRO-YYYYMM-XXXXX
@@ -720,11 +721,14 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
       });
 
       if (!deal) {
-        const dealValue =
-          Number(franchiseObj?.totalInvestmentMin) || Number(intro.investmentBudget) || 2500000;
-        const franchiseFee = Number(franchiseObj?.initialFranchiseFee) || 500000;
-        const commissionRate = 0.05;
-        const expectedCommission = Math.round(dealValue * commissionRate);
+        const commDefaults = await getConfiguredCommissionDefaults();
+        const dealValue = undefined;
+        const franchiseFee =
+          Number(franchiseObj?.initialFranchiseFee) > 0
+            ? Number(franchiseObj?.initialFranchiseFee)
+            : undefined;
+        const commissionRate = Number((commDefaults.defaultCommissionRatePercent / 100).toFixed(4));
+        const expectedCommission = 0;
 
         try {
           deal = await BrokerageDeal.create({
