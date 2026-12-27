@@ -114,6 +114,9 @@ export default function AdminDashboardPage() {
   const [settings, setSettings] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [revenueActionBusy, setRevenueActionBusy] = useState<
+    "overdue" | "reconcile" | "commissions_csv" | "revenue_csv" | null
+  >(null);
 
   // New Lead Modal state
   const [isLeadModalOpen, setIsLeadModalOpen] = useState(false);
@@ -368,6 +371,7 @@ export default function AdminDashboardPage() {
   };
 
   const handleRunOverdueCheck = async () => {
+    setRevenueActionBusy("overdue");
     try {
       const res = await api.post<any>("/payments/admin/invoices/check-overdue", {});
       if (res.success) {
@@ -377,13 +381,18 @@ export default function AdminDashboardPage() {
         });
         const revRes = await api.get<any>("/admin/revenue/dashboard");
         if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
+      } else {
+        setFeedback({ type: "error", text: res.message || "Failed to run overdue check." });
       }
     } catch (err: any) {
       setFeedback({ type: "error", text: err?.message || "Failed to run overdue check." });
+    } finally {
+      setRevenueActionBusy(null);
     }
   };
 
   const handleReconcileStaleOrders = async () => {
+    setRevenueActionBusy("reconcile");
     try {
       const res = await api.post<any>("/payments/admin/reconcile-stale", { maxAgeMinutes: 15 });
       if (res.success) {
@@ -393,9 +402,13 @@ export default function AdminDashboardPage() {
         });
         const revRes = await api.get<any>("/admin/revenue/dashboard");
         if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
+      } else {
+        setFeedback({ type: "error", text: res.message || "Failed to reconcile stale pending orders." });
       }
     } catch (err: any) {
       setFeedback({ type: "error", text: err?.message || "Failed to reconcile stale pending orders." });
+    } finally {
+      setRevenueActionBusy(null);
     }
   };
 
@@ -431,15 +444,14 @@ export default function AdminDashboardPage() {
     }
   };
 
-  const handleDownloadCsvReport = async (endpoint: string, filename: string) => {
+  const handleDownloadCsvReport = async (
+    endpoint: string,
+    filename: string,
+    busyKey: "commissions_csv" | "revenue_csv"
+  ) => {
+    setRevenueActionBusy(busyKey);
     try {
-      const token = typeof window !== "undefined" ? localStorage.getItem("fb_auth_token") : null;
-      const res = await fetch(`${API_V1_URL}${endpoint}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        credentials: "include",
-      });
-      if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
-      const blob = await res.blob();
+      const blob = await api.fetchBlob(endpoint);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -448,8 +460,11 @@ export default function AdminDashboardPage() {
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
+      setFeedback({ type: "success", text: `Downloaded ${filename}.` });
     } catch (err: any) {
-      setFeedback({ type: "error", text: err.message || "CSV export failed." });
+      setFeedback({ type: "error", text: err?.message || "CSV export failed." });
+    } finally {
+      setRevenueActionBusy(null);
     }
   };
 
@@ -698,6 +713,26 @@ export default function AdminDashboardPage() {
         ]}
       />
 
+      {feedback && (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-xs font-semibold ${
+            feedback.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-red-50 border-red-200 text-red-800"
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-xs font-bold opacity-70 hover:opacity-100 px-2 py-0.5"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* TAB 1: EXECUTIVE ANALYTICS */}
       {activeTab === "metrics" && (
         <div className="space-y-8">
@@ -763,31 +798,39 @@ export default function AdminDashboardPage() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={revenueActionBusy !== null}
                 onClick={handleRunOverdueCheck}
-                className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold"
+                className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 disabled:opacity-60 text-amber-800 border border-amber-200 text-xs font-bold"
               >
-                Check Overdue &amp; Send Reminders
+                {revenueActionBusy === "overdue" ? "Checking..." : "Check Overdue & Send Reminders"}
               </button>
               <button
                 type="button"
+                disabled={revenueActionBusy !== null}
                 onClick={handleReconcileStaleOrders}
-                className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold"
+                className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-800 border border-indigo-200 text-xs font-bold"
               >
-                Reconcile Stale Orders
+                {revenueActionBusy === "reconcile" ? "Reconciling..." : "Reconcile Stale Orders"}
               </button>
               <button
                 type="button"
-                onClick={() => handleDownloadCsvReport("/reports/commissions/csv", "franchisebridge-commissions.csv")}
-                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold"
+                disabled={revenueActionBusy !== null}
+                onClick={() =>
+                  handleDownloadCsvReport("/reports/commissions/csv", "franchisebridge-commissions.csv", "commissions_csv")
+                }
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 border border-slate-200 text-xs font-bold"
               >
-                Commissions CSV
+                {revenueActionBusy === "commissions_csv" ? "Exporting..." : "Commissions CSV"}
               </button>
               <button
                 type="button"
-                onClick={() => handleDownloadCsvReport("/reports/revenue/csv", "franchisebridge-revenue.csv")}
-                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold"
+                disabled={revenueActionBusy !== null}
+                onClick={() =>
+                  handleDownloadCsvReport("/reports/revenue/csv", "franchisebridge-revenue.csv", "revenue_csv")
+                }
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 border border-slate-200 text-xs font-bold"
               >
-                Revenue CSV
+                {revenueActionBusy === "revenue_csv" ? "Exporting..." : "Revenue CSV"}
               </button>
             </div>
           </div>

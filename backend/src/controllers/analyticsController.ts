@@ -5,6 +5,8 @@ import { CommissionAgreement } from '../models/CommissionAgreement';
 import { CommissionPayment } from '../models/CommissionPayment';
 import { FranchiseListing } from '../models/FranchiseListing';
 import { User } from '../models/User';
+import { PaymentTransaction } from '../models/PaymentTransaction';
+import { PaymentService } from '../services/paymentService';
 import {
   getFinancialSummaryAggregation,
   isClosedLostStage,
@@ -388,6 +390,72 @@ export const exportCommissionsCsv = async (req: Request, res: Response): Promise
     res.setHeader(
       'Content-Disposition',
       `attachment; filename="franchisebridge_commission_ledger_${Date.now()}.csv"`
+    );
+    res.status(200).send(csvContent);
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * 4. GET /api/v1/reports/revenue/csv
+ * Export platform payment & revenue transactions ledger as downloadable CSV (Admin / Super Admin only)
+ */
+export const exportRevenueCsv = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const user = req.user!;
+    if (user.role !== 'admin' && user.role !== 'super_admin') {
+      res.status(403).json({ success: false, message: 'Access denied.' });
+      return;
+    }
+
+    const { startDate, endDate } = req.query;
+    const filter: any = {};
+    if (startDate || endDate) {
+      filter.createdAt = {};
+      if (startDate) filter.createdAt.$gte = new Date(startDate as string);
+      if (endDate) filter.createdAt.$lte = new Date(endDate as string);
+    }
+
+    const transactions = await PaymentTransaction.find(filter)
+      .populate('user', 'fullName email')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const headers = [
+      'Transaction Reference',
+      'Date',
+      'Customer',
+      'Purpose',
+      'Gateway',
+      'Mode',
+      'Amount (INR)',
+      'Refunded (INR)',
+      'Status',
+      'Gateway Order ID',
+      'Gateway Payment ID',
+    ];
+
+    const rows = transactions.map((tx: any) => [
+      `"${tx.transactionReference || ''}"`,
+      `"${tx.createdAt ? new Date(tx.createdAt).toISOString().split('T')[0] : ''}"`,
+      `"${(tx.user?.fullName || '').replace(/"/g, '""')}"`,
+      `"${tx.purpose || ''}"`,
+      `"${tx.gateway || 'razorpay'}"`,
+      `"${PaymentService.getGatewayModeLabel(tx)}"`,
+      tx.amount || 0,
+      tx.refundedAmount || tx.refund?.amount || 0,
+      `"${tx.status || ''}"`,
+      `"${tx.gatewayOrderId || ''}"`,
+      `"${tx.gatewayPaymentId || ''}"`,
+    ]);
+
+    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="franchisebridge_revenue_ledger_${Date.now()}.csv"`
     );
     res.status(200).send(csvContent);
   } catch (error: any) {

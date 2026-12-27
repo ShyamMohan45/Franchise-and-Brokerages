@@ -597,4 +597,37 @@ describe('Phase D.7.6 — GST PaymentSummary, Atomic Invoice Guard, Stale Reconc
 
     await Invoice.deleteMany({ _id: { $in: [retryInv._id, ...(cn ? [cn._id] : [])] } });
   });
+
+  it('serves all four Admin Revenue Dashboard button endpoints with proper RBAC and CSV output', async () => {
+    if (!dbReady) return;
+
+    const [overdueRes, reconcileRes, commCsvRes, revCsvRes, revCsvDenied] = await Promise.all([
+      request(app)
+        .post('/api/v1/payments/admin/invoices/check-overdue')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({}),
+      request(app)
+        .post('/api/v1/payments/admin/reconcile-stale')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ maxAgeMinutes: 15 }),
+      request(app)
+        .get('/api/v1/reports/commissions/csv')
+        .set('Authorization', `Bearer ${adminToken}`),
+      request(app)
+        .get('/api/v1/reports/revenue/csv')
+        .set('Authorization', `Bearer ${adminToken}`),
+      request(app)
+        .get('/api/v1/reports/revenue/csv')
+        .set('Authorization', `Bearer ${investorToken}`),
+    ]);
+
+    expect(overdueRes.status).toBe(200);
+    expect(reconcileRes.status).toBe(200);
+    expect(commCsvRes.status).toBe(200);
+    expect(commCsvRes.headers['content-type']).toContain('text/csv');
+    expect(revCsvRes.status).toBe(200);
+    expect(revCsvRes.headers['content-type']).toContain('text/csv');
+    expect(revCsvRes.text).toContain('Transaction Reference');
+    expect(revCsvDenied.status).toBe(403);
+  });
 });
