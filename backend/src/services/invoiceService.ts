@@ -974,6 +974,8 @@ export class InvoiceService {
       const recipientId = recipient?._id || inv.user;
       const recipientEmail = recipient?.email || inv.billingDetails?.email;
 
+      const leaseCutoff = new Date(now.getTime() - 5 * 60 * 1000);
+
       if (inv.dueDate < now) {
         if (inv.status !== 'overdue') {
           const marked = await Invoice.findOneAndUpdate(
@@ -984,69 +986,165 @@ export class InvoiceService {
         }
         if (!inv.overdueReminderSentAt) {
           const claimedOverdue = await Invoice.findOneAndUpdate(
-            { _id: inv._id, overdueReminderSentAt: { $exists: false } },
-            { $set: { overdueReminderSentAt: now, status: 'overdue' } }
+            {
+              _id: inv._id,
+              overdueReminderSentAt: { $exists: false },
+              $or: [
+                { overdueReminderClaimedAt: { $exists: false } },
+                { overdueReminderClaimedAt: { $lte: leaseCutoff } },
+              ],
+            },
+            { $set: { overdueReminderClaimedAt: now, status: 'overdue' } },
+            { new: true }
           );
           if (!claimedOverdue) continue;
-          await NotificationService.createNotification({
-            recipient: recipientId,
-            type: 'payment_overdue',
-            title: `Overdue Invoice: ${inv.invoiceNumber}`,
-            message: `Invoice ${inv.invoiceNumber} (Balance INR ${(inv.outstandingBalance || inv.totalAmount).toLocaleString('en-IN')}) was due on ${inv.dueDate.toISOString().split('T')[0]}. Please settle immediately.`,
-            actionUrl: '/payments',
-          });
-          if (recipientEmail) {
-            await EmailService.sendFinancialEventEmail({
-              to: recipientEmail,
-              subject: `OVERDUE Notice: Invoice ${inv.invoiceNumber}`,
-              headline: `Payment Overdue for ${inv.invoiceNumber}`,
-              summary: 'Your commercial invoice has passed its scheduled due date.',
-              details: [
-                { label: 'Invoice Number', value: inv.invoiceNumber },
-                {
-                  label: 'Outstanding Balance',
-                  value: `INR ${(inv.outstandingBalance || inv.totalAmount).toLocaleString('en-IN')}`,
-                },
-                { label: 'Original Due Date', value: inv.dueDate.toISOString().split('T')[0] },
-              ],
-              ctaUrl: `${env.CLIENT_URL}/payments`,
-              ctaLabel: 'Settle Overdue Invoice',
-            });
+
+          try {
+            let inAppDone = Boolean(claimedOverdue.overdueReminderInAppSentAt);
+            let emailDone = !recipientEmail || Boolean(claimedOverdue.overdueReminderEmailSentAt);
+
+            if (!inAppDone) {
+              try {
+                await NotificationService.createNotification({
+                  recipient: recipientId,
+                  type: 'payment_overdue',
+                  title: `Overdue Invoice: ${inv.invoiceNumber}`,
+                  message: `Invoice ${inv.invoiceNumber} (Balance INR ${(inv.outstandingBalance || inv.totalAmount).toLocaleString('en-IN')}) was due on ${inv.dueDate.toISOString().split('T')[0]}. Please settle immediately.`,
+                  actionUrl: '/payments',
+                });
+                inAppDone = true;
+                await Invoice.updateOne(
+                  { _id: inv._id },
+                  { $set: { overdueReminderInAppSentAt: new Date() } }
+                );
+              } catch {
+                // Retryable on next sweep
+              }
+            }
+
+            if (!emailDone && recipientEmail) {
+              try {
+                const emailOk = await EmailService.sendFinancialEventEmail({
+                  to: recipientEmail,
+                  subject: `OVERDUE Notice: Invoice ${inv.invoiceNumber}`,
+                  headline: `Payment Overdue for ${inv.invoiceNumber}`,
+                  summary: 'Your commercial invoice has passed its scheduled due date.',
+                  details: [
+                    { label: 'Invoice Number', value: inv.invoiceNumber },
+                    {
+                      label: 'Outstanding Balance',
+                      value: `INR ${(inv.outstandingBalance || inv.totalAmount).toLocaleString('en-IN')}`,
+                    },
+                    { label: 'Original Due Date', value: inv.dueDate.toISOString().split('T')[0] },
+                  ],
+                  ctaUrl: `${env.CLIENT_URL}/payments`,
+                  ctaLabel: 'Settle Overdue Invoice',
+                });
+                if (emailOk) {
+                  emailDone = true;
+                  await Invoice.updateOne(
+                    { _id: inv._id },
+                    { $set: { overdueReminderEmailSentAt: new Date() } }
+                  );
+                }
+              } catch {
+                // Retryable on next sweep
+              }
+            }
+
+            if (inAppDone && emailDone) {
+              await Invoice.updateOne(
+                { _id: inv._id },
+                { $set: { overdueReminderSentAt: new Date() }, $unset: { overdueReminderClaimedAt: '' } }
+              );
+              overdueRemindersSent++;
+            } else {
+              await Invoice.updateOne({ _id: inv._id }, { $unset: { overdueReminderClaimedAt: '' } });
+            }
+          } catch {
+            await Invoice.updateOne({ _id: inv._id }, { $unset: { overdueReminderClaimedAt: '' } }).catch(() => null);
           }
-          overdueRemindersSent++;
         }
       } else if (inv.dueDate <= soonThreshold && !inv.dueReminderSentAt) {
         const claimedUpcoming = await Invoice.findOneAndUpdate(
-          { _id: inv._id, dueReminderSentAt: { $exists: false } },
-          { $set: { dueReminderSentAt: now } }
+          {
+            _id: inv._id,
+            dueReminderSentAt: { $exists: false },
+            $or: [
+              { dueReminderClaimedAt: { $exists: false } },
+              { dueReminderClaimedAt: { $lte: leaseCutoff } },
+            ],
+          },
+          { $set: { dueReminderClaimedAt: now } },
+          { new: true }
         );
         if (!claimedUpcoming) continue;
-        await NotificationService.createNotification({
-          recipient: recipientId,
-          type: 'payment_due_upcoming',
-          title: `Upcoming Payment Due: ${inv.invoiceNumber}`,
-          message: `Invoice ${inv.invoiceNumber} (Balance INR ${(inv.outstandingBalance || inv.totalAmount).toLocaleString('en-IN')}) is due on ${inv.dueDate.toISOString().split('T')[0]}.`,
-          actionUrl: '/payments',
-        });
-        if (recipientEmail) {
-          await EmailService.sendFinancialEventEmail({
-            to: recipientEmail,
-            subject: `Payment Reminder: Invoice ${inv.invoiceNumber} Due Soon`,
-            headline: `Upcoming Invoice Due Date`,
-            summary: `Friendly reminder that your FranchiseBridge invoice is due within 72 hours.`,
-            details: [
-              { label: 'Invoice Number', value: inv.invoiceNumber },
-              {
-                label: 'Amount Due',
-                value: `INR ${(inv.outstandingBalance || inv.totalAmount).toLocaleString('en-IN')}`,
-              },
-              { label: 'Due Date', value: inv.dueDate.toISOString().split('T')[0] },
-            ],
-            ctaUrl: `${env.CLIENT_URL}/payments`,
-            ctaLabel: 'Pay Online Now',
-          });
+
+        try {
+          let inAppDone = Boolean(claimedUpcoming.dueReminderInAppSentAt);
+          let emailDone = !recipientEmail || Boolean(claimedUpcoming.dueReminderEmailSentAt);
+
+          if (!inAppDone) {
+            try {
+              await NotificationService.createNotification({
+                recipient: recipientId,
+                type: 'payment_due_upcoming',
+                title: `Upcoming Payment Due: ${inv.invoiceNumber}`,
+                message: `Invoice ${inv.invoiceNumber} (Balance INR ${(inv.outstandingBalance || inv.totalAmount).toLocaleString('en-IN')}) is due on ${inv.dueDate.toISOString().split('T')[0]}.`,
+                actionUrl: '/payments',
+              });
+              inAppDone = true;
+              await Invoice.updateOne(
+                { _id: inv._id },
+                { $set: { dueReminderInAppSentAt: new Date() } }
+              );
+            } catch {
+              // Retryable on next sweep
+            }
+          }
+
+          if (!emailDone && recipientEmail) {
+            try {
+              const emailOk = await EmailService.sendFinancialEventEmail({
+                to: recipientEmail,
+                subject: `Payment Reminder: Invoice ${inv.invoiceNumber} Due Soon`,
+                headline: `Upcoming Invoice Due Date`,
+                summary: `Friendly reminder that your FranchiseBridge invoice is due within 72 hours.`,
+                details: [
+                  { label: 'Invoice Number', value: inv.invoiceNumber },
+                  {
+                    label: 'Amount Due',
+                    value: `INR ${(inv.outstandingBalance || inv.totalAmount).toLocaleString('en-IN')}`,
+                  },
+                  { label: 'Due Date', value: inv.dueDate.toISOString().split('T')[0] },
+                ],
+                ctaUrl: `${env.CLIENT_URL}/payments`,
+                ctaLabel: 'Pay Online Now',
+              });
+              if (emailOk) {
+                emailDone = true;
+                await Invoice.updateOne(
+                  { _id: inv._id },
+                  { $set: { dueReminderEmailSentAt: new Date() } }
+                );
+              }
+            } catch {
+              // Retryable on next sweep
+            }
+          }
+
+          if (inAppDone && emailDone) {
+            await Invoice.updateOne(
+              { _id: inv._id },
+              { $set: { dueReminderSentAt: new Date() }, $unset: { dueReminderClaimedAt: '' } }
+            );
+            upcomingRemindersSent++;
+          } else {
+            await Invoice.updateOne({ _id: inv._id }, { $unset: { dueReminderClaimedAt: '' } });
+          }
+        } catch {
+          await Invoice.updateOne({ _id: inv._id }, { $unset: { dueReminderClaimedAt: '' } }).catch(() => null);
         }
-        upcomingRemindersSent++;
       }
     }
 

@@ -15,6 +15,8 @@ import { PlatformSettings } from '../models/PlatformSettings';
 import { generateToken } from '../utils/jwt';
 import { EmailService } from '../services/emailService';
 import { PaymentService } from '../services/paymentService';
+import { InvoiceService } from '../services/invoiceService';
+import { ensureInvoiceSlotIndex } from '../scripts/ensureInvoiceSlotIndex';
 
 describe('Phase D.7.6 — GST PaymentSummary, Atomic Invoice Guard, Stale Reconciliation & Reminders', () => {
   let dbReady = false;
@@ -439,5 +441,160 @@ describe('Phase D.7.6 — GST PaymentSummary, Atomic Invoice Guard, Stale Reconc
     expect(rem2.body.data.overdueRemindersSent).toBe(0);
 
     await PaymentTransaction.deleteMany({ _id: staleTx._id });
+  });
+
+  it('preserves authorized-uncaptured orders, prevents concurrent double-release, and settles delayed webhooks', async () => {
+    if (!dbReady) return;
+
+    await CommissionAgreement.findByIdAndUpdate(agreementId, { $set: { inFlightCommissionPaise: 1500000 } });
+    const authTx = await PaymentTransaction.create({
+      transactionReference: `TX-AUTH-${Date.now()}`,
+      user: ownerId,
+      purpose: 'commission',
+      entityType: 'CommissionAgreement',
+      entityId: agreementId,
+      amount: 17700,
+      amountPaise: 1770000,
+      currency: 'INR',
+      status: 'created',
+      gateway: 'razorpay',
+      gatewayOrderId: `order_auth_d761_${Date.now()}`,
+      idempotencyKey: `idemp_auth_d761_${Date.now()}`,
+      isSandbox: false,
+      metadata: { commissionBasePaise: 1500000, razorpayMode: 'test' },
+      createdAt: new Date(Date.now() - 25 * 60 * 1000),
+    });
+
+    env.RAZORPAY_KEY_ID = 'rzp_test_mock_key';
+    env.RAZORPAY_KEY_SECRET = 'rzp_test_mock_secret';
+
+    // 1. Authorized (uncaptured) payment must NOT be released or cancelled
+    const authSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ items: [{ id: 'pay_auth_1', status: 'authorized', order_id: authTx.gatewayOrderId }] }),
+    } as any);
+    const authRec = await PaymentService.reconcileStalePendingOrders({ maxAgeMinutes: 15 });
+    expect(authRec.skippedAuthorized).toBeGreaterThanOrEqual(1);
+    expect(authRec.expiredReleased).toBe(0);
+    const txStillCreated = await PaymentTransaction.findById(authTx._id).lean();
+    expect(txStillCreated?.status).toBe('created');
+    const caStillReserved = await CommissionAgreement.findById(agreementId).lean();
+    expect(caStillReserved?.inFlightCommissionPaise).toBe(1500000);
+    authSpy.mockRestore();
+
+    // 2. Concurrent reconciliation on uncaptured empty order releases reservation AT MOST ONCE
+    const emptyConcurrentSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ items: [] }),
+    } as any);
+    const [c1, c2] = await Promise.all([
+      PaymentService.reconcileStalePendingOrders({ maxAgeMinutes: 15 }),
+      PaymentService.reconcileStalePendingOrders({ maxAgeMinutes: 15 }),
+    ]);
+    expect(c1.expiredReleased + c2.expiredReleased).toBe(1);
+    const caAfterConc = await CommissionAgreement.findById(agreementId).lean();
+    expect(caAfterConc?.inFlightCommissionPaise || 0).toBe(0);
+    emptyConcurrentSpy.mockRestore();
+
+    // 3. Delayed webhook arriving AFTER stale cancellation cleanly settles the order
+    const delayed = await PaymentService.captureAndFulfill({
+      transactionReference: authTx.transactionReference,
+      gatewayOrderId: authTx.gatewayOrderId,
+      gatewayPaymentId: `pay_delayed_${Date.now()}`,
+      paymentMethod: 'upi',
+      fromWebhook: true,
+    });
+    expect(delayed.transaction.status).toBe('captured');
+  });
+
+  it('retries failed invoice reminder email without duplicating in-app notification, and preserves historical invoice GST', async () => {
+    if (!dbReady) return;
+
+    // 1. Historical invoice issued at 18% GST retains 18% even if PlatformSettings changes to 12%
+    const histInv = await Invoice.findOne({ commissionAgreement: agreementId, invoiceType: 'tax_invoice' });
+    expect(histInv).toBeTruthy();
+    expect(histInv!.gstRate).toBe(0.18);
+    expect(histInv!.totalAmountPaise).toBe(1770000);
+
+    await PlatformSettings.findOneAndUpdate(
+      {},
+      { $set: { defaultGstRate: 0.12, 'billingConfig.taxEnabled': true } },
+      { sort: { updatedAt: -1 } }
+    );
+
+    const refreshedHist = await Invoice.findById(histInv!._id).lean();
+    expect(refreshedHist!.gstRate).toBe(0.18);
+    expect(refreshedHist!.totalAmountPaise).toBe(1770000);
+    expect(refreshedHist!.outstandingBalancePaise).toBe(1770000);
+
+    // 2. Failed email delivery on upcoming/overdue reminder remains retryable without duplicate in-app notification
+    const retryInv = await Invoice.create({
+      invoiceNumber: `FB-RETRY-${Date.now()}`,
+      invoiceType: 'tax_invoice',
+      user: ownerId,
+      commissionAgreement: agreementId,
+      deal: dealId,
+      billingDetails: { fullName: 'D76 Franchisor', email: `phased76.retry.${Date.now()}@test.local`, country: 'India' },
+      items: [{ description: 'Retry Test', quantity: 1, unitPrice: 1000, unitPricePaise: 100000, amount: 1000, amountPaise: 100000 }],
+      subtotal: 1000,
+      subtotalPaise: 100000,
+      gstRate: 0.18,
+      gstAmount: 180,
+      gstAmountPaise: 18000,
+      totalAmount: 1180,
+      totalAmountPaise: 118000,
+      amountReceived: 0,
+      amountReceivedPaise: 0,
+      outstandingBalance: 1180,
+      outstandingBalancePaise: 118000,
+      status: 'issued',
+      issuedDate: new Date(),
+      dueDate: new Date(Date.now() + 24 * 60 * 60 * 1000), // within 72h due window
+    });
+
+    const emailFailSpy = vi.spyOn(EmailService, 'sendFinancialEventEmail' as any).mockResolvedValueOnce(false);
+    const run1 = await InvoiceService.checkAndNotifyDueInvoices();
+    expect(run1.upcomingRemindersSent).toBe(0);
+    emailFailSpy.mockRestore();
+
+    const afterRun1 = await Invoice.findById(retryInv._id).lean();
+    expect(afterRun1?.dueReminderInAppSentAt).toBeTruthy();
+    expect(afterRun1?.dueReminderEmailSentAt).toBeUndefined();
+    expect(afterRun1?.dueReminderSentAt).toBeUndefined();
+
+    const inAppCountAfterRun1 = await Notification.countDocuments({ recipient: ownerId, title: `Upcoming Payment Due: ${retryInv.invoiceNumber}` });
+    expect(inAppCountAfterRun1).toBe(1);
+
+    // Run 2 succeeds on email -> does NOT create a second in-app notification
+    const run2 = await InvoiceService.checkAndNotifyDueInvoices();
+    expect(run2.upcomingRemindersSent).toBe(1);
+    const inAppCountAfterRun2 = await Notification.countDocuments({ recipient: ownerId, title: `Upcoming Payment Due: ${retryInv.invoiceNumber}` });
+    expect(inAppCountAfterRun2).toBe(1);
+
+    // Run 3 sends 0
+    const run3 = await InvoiceService.checkAndNotifyDueInvoices();
+    expect(run3.upcomingRemindersSent).toBe(0);
+
+    // 3. Partial credit note & idempotent index preflight verification
+    const cn = await InvoiceService.createCreditNoteForRefund({
+      originalInvoiceId: retryInv._id,
+      refundAmountINR: 590,
+      reason: 'Partial credit check',
+    });
+    expect(cn?.invoiceType).toBe('credit_note');
+    expect(cn?.totalAmountPaise).toBe(59000);
+
+    const preflight = await ensureInvoiceSlotIndex({
+      mongoUri: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/franchisebridge_d76_test',
+      confirmStaging: false,
+      manageConnection: false,
+      dryRun: true,
+      allowIsolatedTestDb: true,
+    });
+    expect(preflight.indexAlreadyExists).toBe(true);
+    expect(preflight.indexCompatible).toBe(true);
+    expect(preflight.duplicateOpenSlotCount).toBe(0);
+
+    await Invoice.deleteMany({ _id: { $in: [retryInv._id, ...(cn ? [cn._id] : [])] } });
   });
 });

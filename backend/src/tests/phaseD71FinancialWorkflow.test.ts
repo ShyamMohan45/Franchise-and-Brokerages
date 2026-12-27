@@ -168,7 +168,7 @@ describe('Phase D.7.1 — Financial Workflow, Post-Closure Consistency & Histori
     ownerToken = generateToken({ userId: ownerId, role: 'business_owner', tokenVersion: 0 });
     brokerToken = generateToken({ userId: brokerId, role: 'broker', tokenVersion: 0 });
     adminToken = generateToken({ userId: adminId, role: 'admin', tokenVersion: 0 });
-    superAdminToken = generateToken({ userId: superAdminId, role: 'super_admin', tokenVersion: 0 });
+    superAdminToken = generateToken({ userId: superAdminId, role: 'super_admin', tokenVersion: sadm.tokenVersion ?? 0 });
 
     await PlatformSettings.findOneAndUpdate(
       {},

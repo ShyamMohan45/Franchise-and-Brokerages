@@ -1849,13 +1849,20 @@ export class PaymentService {
     reconciledPaid: number;
     expiredReleased: number;
     skippedProviderError: number;
+    skippedAuthorized: number;
   }> {
     const maxAgeMinutes = Math.max(5, Number(params?.maxAgeMinutes ?? 15));
     const cutoff = new Date(Date.now() - maxAgeMinutes * 60 * 1000);
+    const now = new Date();
+    const leaseExpiry = new Date(now.getTime() + 2 * 60 * 1000);
 
     const staleOrders = await PaymentTransaction.find({
       status: 'created',
       createdAt: { $lte: cutoff },
+      $or: [
+        { 'metadata.reconciliationLeaseUntil': { $exists: false } },
+        { 'metadata.reconciliationLeaseUntil': { $lte: now.toISOString() } },
+      ],
     })
       .sort({ createdAt: 1 })
       .limit(50);
@@ -1863,82 +1870,111 @@ export class PaymentService {
     let reconciledPaid = 0;
     let expiredReleased = 0;
     let skippedProviderError = 0;
+    let skippedAuthorized = 0;
 
     for (const tx of staleOrders) {
-      let providerPayments: any[] | null = null;
-      if (!tx.isSandbox && tx.gatewayOrderId) {
-        if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
-          skippedProviderError++;
-          continue;
-        }
-        try {
-          const authHeader =
-            'Basic ' + Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64');
-          const res = await fetch(
-            `https://api.razorpay.com/v1/orders/${encodeURIComponent(tx.gatewayOrderId)}/payments`,
-            {
-              method: 'GET',
-              headers: { Authorization: authHeader },
-              signal: AbortSignal.timeout(15000),
-            }
-          );
-          if (!res.ok) {
-            skippedProviderError++;
-            continue;
-          }
-          const data: any = await res.json().catch(() => ({}));
-          providerPayments = Array.isArray(data?.items) ? data.items : [];
-        } catch {
-          skippedProviderError++;
-          continue;
-        }
-      }
-
-      const capturedOrAuth = providerPayments?.find(
-        (p: any) => p && (p.status === 'captured' || p.status === 'authorized')
+      // Acquire short-lived atomic lease per transaction so concurrent sweeps cannot double-process
+      const claimed = await PaymentTransaction.findOneAndUpdate(
+        {
+          _id: tx._id,
+          status: 'created',
+          $or: [
+            { 'metadata.reconciliationLeaseUntil': { $exists: false } },
+            { 'metadata.reconciliationLeaseUntil': { $lte: now.toISOString() } },
+          ],
+        },
+        { $set: { 'metadata.reconciliationLeaseUntil': leaseExpiry.toISOString() } },
+        { new: true }
       );
-
-      if (capturedOrAuth) {
-        // Provider actually has a captured/authorized payment — reconcile instead of releasing!
-        if (capturedOrAuth.status === 'captured') {
-          await this.captureAndFulfill({
-            transactionReference: tx.transactionReference,
-            gatewayOrderId: tx.gatewayOrderId || capturedOrAuth.order_id,
-            gatewayPaymentId: capturedOrAuth.id,
-            gatewaySignature: 'reconciled_via_provider_order_check',
-            paymentMethod: capturedOrAuth.method,
-          }).catch(() => null);
-          reconciledPaid++;
-        } else {
-          skippedProviderError++;
-        }
+      if (!claimed) {
         continue;
       }
 
-      // Atomic transition from 'created' -> 'cancelled' prevents duplicate reservation releases
-      const cancelledTx = await PaymentTransaction.findOneAndUpdate(
-        { _id: tx._id, status: 'created' },
-        {
-          $set: {
-            status: 'cancelled',
-            cancelledAt: new Date(),
-            failureCode: 'STALE_ORDER_EXPIRED',
-            failureReason: 'Expired stale pending order after provider reconciliation.',
-          },
-        },
-        { new: true }
-      );
-
-      if (cancelledTx) {
-        if (cancelledTx.purpose === 'commission' && cancelledTx.entityId) {
-          const releasePaise = Number(
-            cancelledTx.metadata?.commissionBasePaise || cancelledTx.amountPaise || 0
-          );
-          if (releasePaise > 0) {
-            await releaseCommissionReservationPaise(cancelledTx.entityId, releasePaise).catch(() => null);
+      try {
+        let providerPayments: any[] | null = null;
+        if (!claimed.isSandbox && claimed.gatewayOrderId) {
+          if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
+            skippedProviderError++;
+            continue;
+          }
+          try {
+            const authHeader =
+              'Basic ' + Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString('base64');
+            const res = await fetch(
+              `https://api.razorpay.com/v1/orders/${encodeURIComponent(claimed.gatewayOrderId)}/payments`,
+              {
+                method: 'GET',
+                headers: { Authorization: authHeader },
+                signal: AbortSignal.timeout(15000),
+              }
+            );
+            if (!res.ok) {
+              skippedProviderError++;
+              continue;
+            }
+            const data: any = await res.json().catch(() => ({}));
+            providerPayments = Array.isArray(data?.items) ? data.items : [];
+          } catch {
+            skippedProviderError++;
+            continue;
           }
         }
-        expiredReleased++;
+
+        const captured = providerPayments?.find((p: any) => p && p.status === 'captured');
+        if (captured) {
+          const fulfilled = await this.captureAndFulfill({
+            transactionReference: claimed.transactionReference,
+            gatewayOrderId: claimed.gatewayOrderId || captured.order_id,
+            gatewayPaymentId: captured.id,
+            gatewaySignature: 'reconciled_via_provider_order_check',
+            paymentMethod: captured.method,
+          }).catch(() => null);
+          if (fulfilled) {
+            reconciledPaid++;
+          } else {
+            skippedProviderError++;
+          }
+          continue;
+        }
+
+        const authorized = providerPayments?.find((p: any) => p && p.status === 'authorized');
+        if (authorized) {
+          // Authorized but not yet captured — never release reservation prematurely
+          skippedAuthorized++;
+          skippedProviderError++;
+          continue;
+        }
+
+        // Atomic transition from 'created' -> 'cancelled' prevents duplicate reservation releases
+        const cancelledTx = await PaymentTransaction.findOneAndUpdate(
+          { _id: claimed._id, status: 'created' },
+          {
+            $set: {
+              status: 'cancelled',
+              cancelledAt: new Date(),
+              failureCode: 'STALE_ORDER_EXPIRED',
+              failureReason: 'Expired stale pending order after provider reconciliation.',
+            },
+          },
+          { new: true }
+        );
+
+        if (cancelledTx) {
+          if (cancelledTx.purpose === 'commission' && cancelledTx.entityId) {
+            const releasePaise = Number(
+              cancelledTx.metadata?.commissionBasePaise || cancelledTx.amountPaise || 0
+            );
+            if (releasePaise > 0) {
+              await releaseCommissionReservationPaise(cancelledTx.entityId, releasePaise).catch(() => null);
+            }
+          }
+          expiredReleased++;
+        }
+      } finally {
+        await PaymentTransaction.updateOne(
+          { _id: claimed._id },
+          { $unset: { 'metadata.reconciliationLeaseUntil': '' } }
+        ).catch(() => null);
       }
     }
 
@@ -1947,6 +1983,7 @@ export class PaymentService {
       reconciledPaid,
       expiredReleased,
       skippedProviderError,
+      skippedAuthorized,
     };
   }
 }

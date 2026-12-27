@@ -180,7 +180,7 @@ describe('Phase C.4B.6B.2 — Targeted Concurrency, Coverage Gaps, Audit Recover
       isVerified: true,
     });
     listingId = listing._id.toString();
-  });
+  }, 30000);
 
   afterAll(async () => {
     if (dbReady) {

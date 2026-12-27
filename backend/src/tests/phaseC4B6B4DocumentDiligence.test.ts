@@ -197,9 +197,21 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
     });
     roomId = room._id.toString();
 
+    const otherDeal = await BrokerageDeal.create({
+      dealCode: `FB-6B4-OTHER-${Date.now()}`,
+      dealTitle: 'Other Isolated Room Deal',
+      franchiseListing: listingId,
+      investor: investorId,
+      investorUser: investorId,
+      businessOwner: ownerId,
+      assignedBroker: brokerId,
+      stage: 'DUE_DILIGENCE',
+      dealValue: 2000000,
+    });
+
     const otherRoom = await DealRoom.create({
-      deal: deal._id,
-      brokerageDeal: deal._id,
+      deal: otherDeal._id,
+      brokerageDeal: otherDeal._id,
       franchiseListing: listingId,
       investor: investorId,
       franchisor: ownerId,
@@ -725,9 +737,20 @@ describe('Phase C.4B.6B.4 — Vault Document Review, Evidence Integrity & Due Di
     expect(statuses).toEqual([200, 409]);
 
     // Historical completed room remains intact
+    const histDeal = await BrokerageDeal.create({
+      dealCode: `FB-6B4-HIST-${Date.now()}`,
+      dealTitle: 'Historical Completed Deal',
+      franchiseListing: listingId,
+      investor: investorId,
+      investorUser: investorId,
+      businessOwner: ownerId,
+      assignedBroker: brokerId,
+      stage: 'CLOSED_WON',
+      dealValue: 2000000,
+    });
     const histRoom = await DealRoom.create({
-      deal: dealId,
-      brokerageDeal: dealId,
+      deal: histDeal._id,
+      brokerageDeal: histDeal._id,
       franchiseListing: listingId,
       investor: investorId,
       franchisor: ownerId,

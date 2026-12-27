@@ -72,6 +72,14 @@ const envSchema = z
       .default(false),
     REMINDER_POLL_INTERVAL_MS: z.coerce.number().min(10000).default(60000),
     INTERNAL_CRON_SECRET: z.string().optional(),
+    FINANCIAL_RECONCILIATION_ENABLED: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
+    FINANCIAL_RECONCILIATION_INTERVAL_MS: z.coerce.number().min(60000).default(900000),
+    INVOICE_REMINDERS_ENABLED: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
+    INVOICE_REMINDERS_INTERVAL_MS: z.coerce.number().min(60000).default(3600000),
     EXPO_PUSH_ENABLED: z
       .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
       .default(false),

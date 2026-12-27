@@ -80,7 +80,13 @@ export interface IInvoice extends Document {
   cancelledAt?: Date;
   cancelReason?: string;
   dueReminderSentAt?: Date;
+  dueReminderClaimedAt?: Date;
+  dueReminderInAppSentAt?: Date;
+  dueReminderEmailSentAt?: Date;
   overdueReminderSentAt?: Date;
+  overdueReminderClaimedAt?: Date;
+  overdueReminderInAppSentAt?: Date;
+  overdueReminderEmailSentAt?: Date;
   openCommissionSlot?: string;
   notes?: string;
   createdAt: Date;
@@ -287,7 +293,25 @@ const invoiceSchema = new Schema<IInvoice>(
     dueReminderSentAt: {
       type: Date,
     },
+    dueReminderClaimedAt: {
+      type: Date,
+    },
+    dueReminderInAppSentAt: {
+      type: Date,
+    },
+    dueReminderEmailSentAt: {
+      type: Date,
+    },
     overdueReminderSentAt: {
+      type: Date,
+    },
+    overdueReminderClaimedAt: {
+      type: Date,
+    },
+    overdueReminderInAppSentAt: {
+      type: Date,
+    },
+    overdueReminderEmailSentAt: {
       type: Date,
     },
     openCommissionSlot: {

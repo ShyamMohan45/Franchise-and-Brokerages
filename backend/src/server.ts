@@ -2,6 +2,8 @@ import { app } from './app';
 import { env } from './config/env';
 import { connectDB } from './config/db';
 import { runMeetingReminderSweep } from './services/meetingReminderService';
+import { PaymentService } from './services/paymentService';
+import { InvoiceService } from './services/invoiceService';
 
 async function startServer() {
   try {
@@ -40,11 +42,53 @@ async function startServer() {
       reminderTimer.unref();
     }
 
+    let reconciliationTimer: NodeJS.Timeout | null = null;
+    let reconciliationInFlight = false;
+    if (env.FINANCIAL_RECONCILIATION_ENABLED) {
+      reconciliationTimer = setInterval(() => {
+        if (reconciliationInFlight) return;
+        reconciliationInFlight = true;
+        void PaymentService.reconcileStalePendingOrders({ maxAgeMinutes: 15 })
+          .catch((err) => {
+            console.error('[FinancialReconciliationPoll] Sweep error:', err?.message || err);
+          })
+          .finally(() => {
+            reconciliationInFlight = false;
+          });
+      }, env.FINANCIAL_RECONCILIATION_INTERVAL_MS);
+      reconciliationTimer.unref();
+    }
+
+    let invoiceReminderTimer: NodeJS.Timeout | null = null;
+    let invoiceReminderInFlight = false;
+    if (env.INVOICE_REMINDERS_ENABLED) {
+      invoiceReminderTimer = setInterval(() => {
+        if (invoiceReminderInFlight) return;
+        invoiceReminderInFlight = true;
+        void InvoiceService.checkAndNotifyDueInvoices()
+          .catch((err) => {
+            console.error('[InvoiceReminderPoll] Sweep error:', err?.message || err);
+          })
+          .finally(() => {
+            invoiceReminderInFlight = false;
+          });
+      }, env.INVOICE_REMINDERS_INTERVAL_MS);
+      invoiceReminderTimer.unref();
+    }
+
     const shutdown = async (signal: string) => {
       console.log(`\n[Server] Received ${signal}. Shutting down gracefully...`);
       if (reminderTimer) {
         clearInterval(reminderTimer);
         reminderTimer = null;
+      }
+      if (reconciliationTimer) {
+        clearInterval(reconciliationTimer);
+        reconciliationTimer = null;
+      }
+      if (invoiceReminderTimer) {
+        clearInterval(invoiceReminderTimer);
+        invoiceReminderTimer = null;
       }
       server.close(() => {
         console.log('[Server] HTTP server closed.');

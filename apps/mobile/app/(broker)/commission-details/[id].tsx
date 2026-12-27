@@ -45,6 +45,10 @@ export default function CommissionDetailsScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [onlineModalVisible, setOnlineModalVisible] = useState(false);
   const [onlineAmount, setOnlineAmount] = useState('');
+  const [invoiceModalVisible, setInvoiceModalVisible] = useState(false);
+  const [invoiceAmount, setInvoiceAmount] = useState('');
+  const [invoiceMilestone, setInvoiceMilestone] = useState('');
+  const [issuingInvoice, setIssuingInvoice] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const {
     isProcessing: isCheckoutProcessing,
@@ -135,6 +139,33 @@ export default function CommissionDetailsScreen() {
       Alert.alert('Verification Error', err?.message || 'Failed to update payment status');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleIssueInvoice = async () => {
+    if (!agreement) return;
+    const amt = Number(invoiceAmount);
+    if (!amt || amt <= 0) {
+      Alert.alert('Invalid Amount', 'Please enter a valid principal amount greater than ₹0.');
+      return;
+    }
+    try {
+      setIssuingInvoice(true);
+      const res: any = await PaymentService.issueAgreementInvoice(agreement._id, {
+        amountINR: amt,
+        milestoneTitle: invoiceMilestone.trim() || undefined,
+      });
+      Alert.alert(
+        'Invoice Issued',
+        `Invoice ${res?.invoiceNumber || ''} has been generated and sent to the payer.`
+      );
+      setInvoiceModalVisible(false);
+      setInvoiceMilestone('');
+      fetchDetails(true);
+    } catch (err: any) {
+      Alert.alert('Invoice Error', err?.message || 'Could not issue commission invoice');
+    } finally {
+      setIssuingInvoice(false);
     }
   };
 
@@ -420,6 +451,24 @@ export default function CommissionDetailsScreen() {
               )}
             </View>
           )}
+          {canManagePayments &&
+            (agreement.status === 'ACTIVE' || (agreement.status as string) === 'PARTIALLY_PAID') &&
+            ((agreement as any).paymentSummary?.outstandingPrincipalINR ?? agreement.pendingCommission) > 0 && (
+              <View style={{ marginTop: spacing.sm }}>
+                <Button
+                  title="Issue Tax Invoice"
+                  variant="outline"
+                  size="sm"
+                  onPress={() => {
+                    const defaultPrincipal =
+                      (agreement as any).paymentSummary?.outstandingPrincipalINR ?? agreement.pendingCommission;
+                    setInvoiceAmount(String(defaultPrincipal));
+                    setInvoiceMilestone('');
+                    setInvoiceModalVisible(true);
+                  }}
+                />
+              </View>
+            )}
         </Card>
 
         {/* Milestones Schedule */}
@@ -569,6 +618,77 @@ export default function CommissionDetailsScreen() {
                 title="Proceed"
                 variant="primary"
                 onPress={handlePayOnlineCommission}
+                style={{ flex: 1 }}
+              />
+            </View>
+          </Card>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={invoiceModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setInvoiceModalVisible(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 20 }}>
+          <Card padding="lg">
+            <Text style={{ fontSize: 16, fontWeight: '700', color: colors.textPrimary, marginBottom: 6 }}>
+              Issue Commission Tax Invoice
+            </Text>
+            <Text style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 12 }}>
+              Agreement {agreement.agreementNumber} · Configured GST will be calculated server-side.
+            </Text>
+            <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textSecondary, marginBottom: 6 }}>
+              Principal Amount (₹)
+            </Text>
+            <TextInput
+              value={invoiceAmount}
+              onChangeText={setInvoiceAmount}
+              keyboardType="numeric"
+              style={{
+                borderWidth: 1,
+                borderColor: colors.border,
+                borderRadius: 10,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                fontSize: 15,
+                marginBottom: 12,
+              }}
+              placeholder="Enter principal INR"
+              placeholderTextColor={colors.textMuted}
+            />
+            <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textSecondary, marginBottom: 6 }}>
+              Milestone / Description (Optional)
+            </Text>
+            <TextInput
+              value={invoiceMilestone}
+              onChangeText={setInvoiceMilestone}
+              style={{
+                borderWidth: 1,
+                borderColor: colors.border,
+                borderRadius: 10,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                fontSize: 15,
+                marginBottom: 14,
+              }}
+              placeholder="e.g. Full Commission / Tranche 1"
+              placeholderTextColor={colors.textMuted}
+            />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Button
+                title="Cancel"
+                variant="outline"
+                onPress={() => setInvoiceModalVisible(false)}
+                disabled={issuingInvoice}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title={issuingInvoice ? 'Issuing...' : 'Issue Invoice'}
+                variant="primary"
+                onPress={handleIssueInvoice}
+                disabled={issuingInvoice}
                 style={{ flex: 1 }}
               />
             </View>
