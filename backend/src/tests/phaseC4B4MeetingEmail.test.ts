@@ -12,6 +12,14 @@ import { dispatchMeetingInvitations } from '../services/meetingNotificationServi
 import { Logger } from '../utils/logger';
 import { hashPassword } from '../utils/password';
 
+// Keep fixtures in the future while retaining the IST time-of-day assertions.
+function meetingTime(days:number,hour:number) {
+  const date=new Date();
+  date.setUTCDate(date.getUTCDate()+days);
+  date.setUTCHours(hour,0,0,0);
+  return date.toISOString();
+}
+
 describe('Phase C.4B.4 — Meeting Email Notification & Idempotency Suite', () => {
   let dbReady = false;
   let investorToken = '';
@@ -212,8 +220,8 @@ describe('Phase C.4B.4 — Meeting Email Notification & Idempotency Suite', () =
       .send({
         title: 'Commercial Territory & Royalty Review',
         meetingType: 'negotiation',
-        scheduledStartTime: '2026-12-28T09:00:00.000Z', // 02:30 PM IST
-        scheduledEndTime: '2026-12-28T10:00:00.000Z',   // 03:30 PM IST
+        scheduledStartTime: meetingTime(3,9), // 02:30 PM IST
+        scheduledEndTime: meetingTime(3,10),   // 03:30 PM IST
         meetingUrl: 'https://meet.google.com/abc-defg-hij',
         agenda: 'Review territory boundaries and royalty schedule.',
       });
@@ -265,7 +273,7 @@ describe('Phase C.4B.4 — Meeting Email Notification & Idempotency Suite', () =
     expect(sanitizeHttpsUrl('http://insecure.example.com')).toBeNull();
     expect(sanitizeHttpsUrl('https://zoom.us/j/123456')).toBe('https://zoom.us/j/123456');
 
-    const ist = formatIstDateRange('2026-12-28T09:00:00.000Z', '2026-12-28T10:00:00.000Z');
+    const ist = formatIstDateRange(meetingTime(3,9), meetingTime(3,10));
     expect(ist.startTimeLabel).toContain('IST');
     expect(ist.endTimeLabel).toContain('IST');
 
@@ -281,8 +289,8 @@ describe('Phase C.4B.4 — Meeting Email Notification & Idempotency Suite', () =
       .send({
         title: '<script>alert("xss")</script> Discussion',
         meetingType: 'fdd_review',
-        scheduledStartTime: '2026-12-29T09:00:00.000Z',
-        scheduledEndTime: '2026-12-29T10:00:00.000Z',
+        scheduledStartTime: meetingTime(4,9),
+        scheduledEndTime: meetingTime(4,10),
         meetingUrl: '',
         agenda: 'Agenda with <b>HTML</b> & script <script>bad()</script>',
       });
@@ -312,8 +320,8 @@ describe('Phase C.4B.4 — Meeting Email Notification & Idempotency Suite', () =
       brandOrRoomName: 'BrewNest',
       title: 'Unsafe URL Check',
       meetingType: 'negotiation',
-      scheduledStartTime: '2026-12-29T09:00:00.000Z',
-      scheduledEndTime: '2026-12-29T10:00:00.000Z',
+      scheduledStartTime: meetingTime(4,9),
+      scheduledEndTime: meetingTime(4,10),
       meetingUrl: 'javascript:alert(1)',
       agenda: 'Check unsafe URL stripping',
     });
@@ -366,8 +374,8 @@ describe('Phase C.4B.4 — Meeting Email Notification & Idempotency Suite', () =
       .set('Authorization', `Bearer ${outsiderToken}`)
       .send({
         title: 'Unauthorized Meeting',
-        scheduledStartTime: '2026-12-30T09:00:00.000Z',
-        scheduledEndTime: '2026-12-30T10:00:00.000Z',
+        scheduledStartTime: meetingTime(5,9),
+        scheduledEndTime: meetingTime(5,10),
         agenda: 'Should fail',
       });
     expect(unauthRes.status).toBe(403);
@@ -381,8 +389,8 @@ describe('Phase C.4B.4 — Meeting Email Notification & Idempotency Suite', () =
       .set('Authorization', `Bearer ${brokerToken}`)
       .send({
         title: 'Resilient Meeting When Email Fails',
-        scheduledStartTime: '2026-12-30T11:00:00.000Z',
-        scheduledEndTime: '2026-12-30T12:00:00.000Z',
+        scheduledStartTime: meetingTime(5,11),
+        scheduledEndTime: meetingTime(5,12),
         agenda: 'Verify meeting persists even if Resend fails.',
       });
     failSpy.mockRestore();
@@ -405,8 +413,8 @@ describe('Phase C.4B.4 — Meeting Email Notification & Idempotency Suite', () =
       .send({
         title: 'Application Discovery Call',
         meetingType: 'franchise_intro',
-        scheduledStartTime: '2026-12-31T09:00:00.000Z',
-        scheduledEndTime: '2026-12-31T10:00:00.000Z',
+        scheduledStartTime: meetingTime(6,9),
+        scheduledEndTime: meetingTime(6,10),
         meetingUrl: 'https://meet.google.com/app-call-123',
         agenda: 'Initial discovery call',
       });
@@ -421,8 +429,8 @@ describe('Phase C.4B.4 — Meeting Email Notification & Idempotency Suite', () =
         title: 'Standalone Advisory Sync',
         meetingType: 'negotiation',
         participantIds: [investorId, ownerId, investorId], // duplicate investorId
-        scheduledStartTime: '2027-01-02T09:00:00.000Z',
-        scheduledEndTime: '2027-01-02T10:00:00.000Z',
+        scheduledStartTime: meetingTime(8,9),
+        scheduledEndTime: meetingTime(8,10),
         agenda: 'Standalone sync check',
       });
     sendSpy.mockRestore();

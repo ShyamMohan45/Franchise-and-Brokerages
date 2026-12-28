@@ -32,6 +32,8 @@ export function AdminBrokerPayoutsSection({
   const [policies, setPolicies] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [page,setPage] = useState(1);
+  const [pages,setPages] = useState(1);
   const [search, setSearch] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -40,8 +42,8 @@ export function AdminBrokerPayoutsSection({
   const [targetBrokerId, setTargetBrokerId] = useState("");
   const [targetDealId, setTargetDealId] = useState("");
   const [compType, setCompType] = useState<"percentage" | "fixed">("percentage");
-  const [percentageRate, setPercentageRate] = useState("30");
-  const [fixedAmountINR, setFixedAmountINR] = useState("5000");
+  const [percentageRate, setPercentageRate] = useState("");
+  const [fixedAmountINR, setFixedAmountINR] = useState("");
   const [minWithdrawalINR, setMinWithdrawalINR] = useState("500");
   const [effectiveFrom, setEffectiveFrom] = useState(() => new Date().toISOString().split("T")[0]);
   const [policyNotes, setPolicyNotes] = useState("");
@@ -59,6 +61,7 @@ export function AdminBrokerPayoutsSection({
     setLoading(true);
     try {
       const qs = new URLSearchParams();
+      qs.set("page", String(page));
       if (statusFilter !== "ALL") qs.set("status", statusFilter);
       if (search.trim()) qs.set("search", search.trim());
       const [payRes, polRes] = await Promise.all([
@@ -66,6 +69,7 @@ export function AdminBrokerPayoutsSection({
         api.get<any>("/commissions/compensation/policies"),
       ]);
       if (payRes.success) {
+        setPages(payRes.data?.pagination?.totalPages || 1);
         setPayouts(payRes.data?.payouts || []);
         setOverview(payRes.data?.adminOverview || null);
       }
@@ -77,7 +81,7 @@ export function AdminBrokerPayoutsSection({
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, search, onFeedback]);
+  }, [page, statusFilter, search, onFeedback]);
 
   useEffect(() => {
     loadData();
@@ -132,9 +136,11 @@ export function AdminBrokerPayoutsSection({
   };
 
   const handleApprove = async (payout: any) => {
+    const notes = window.prompt("Approval reason for " + payout.payoutNumber)?.trim();
+    if (!notes) return;
     setBusyId(payout._id);
     try {
-      const res = await api.post<any>(`/commissions/payouts/${payout._id}/approve`, {});
+      const res = await api.post<any>(`/commissions/payouts/${payout._id}/approve`, {notes});
       if (res.success) {
         onFeedback?.({ type: "success", text: `Payout ${payout.payoutNumber} approved.` });
         await loadData();
@@ -174,10 +180,11 @@ export function AdminBrokerPayoutsSection({
   const handleSettle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settleTarget || !settleUtr.trim()) return;
+    if (!window.confirm("I verified the completed bank transfer, amount and reference. Record this settlement?")) return;
     setBusyId(settleTarget._id);
     try {
       const res = await api.post<any>(`/commissions/payouts/${settleTarget._id}/settle`, {
-        settlementMethod: settleMethod,
+        verified: true, settlementMethod: settleMethod,
         settlementReference: settleUtr.trim(),
         settlementNotes: settleNotes.trim() || undefined,
       });
@@ -438,6 +445,26 @@ export function AdminBrokerPayoutsSection({
         </div>
       </div>
 
+      <section className="bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-sm">
+        <h3 className="text-base font-extrabold text-navy-900">Broker statements &amp; adjustments</h3>
+        {!overview?.brokerWallets?.length && <p className="text-sm">No broker balances yet.</p>}
+        <div className="max-h-96 overflow-auto divide-y divide-slate-100">
+          {overview?.brokerWallets?.map((w: any) => w.broker && (
+            <div key={w.broker._id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+              <strong>{w.broker.fullName}</strong>
+              <span>Earned {formatCurrency(w.totalEarnedINR)}</span>
+              <span>Available {formatCurrency(w.availableBalanceINR)}</span>
+              <span>Refund adjustments {formatCurrency(w.refundAdjustmentINR)}</span>
+              <span>Settled {formatCurrency(w.settledPayoutINR)}</span>
+              <button type="button" className="font-bold text-blue-700"
+                onClick={() => handleDownloadBlob("/commissions/broker/earnings/statement/csv?brokerId=" + w.broker._id, w.broker._id + "-statement.csv")}>
+                Statement CSV
+              </button>
+            </div>
+          ))}
+        </div>
+      </section>
+
       {/* Payout Requests Queue & Settlement */}
       <div className="bg-white rounded-3xl border border-slate-200 p-6 space-y-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -445,17 +472,22 @@ export function AdminBrokerPayoutsSection({
             <Banknote className="w-4 h-4 text-emerald-600" />
             Broker Payout Queue &amp; Manual Settlement
           </h3>
+          <nav aria-label="Payout pages" className="flex gap-3 text-sm">
+            <button disabled={loading || page <= 1} onClick={() => setPage(page-1)}>Previous</button>
+            {page} / {pages}
+            <button disabled={loading || page >= pages} onClick={() => setPage(page+1)}>Next</button>
+          </nav>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <input
               type="text"
               placeholder="Search Payout # or UTR..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {setPage(1);setSearch(e.target.value)}}
               className="border border-slate-200 rounded-xl px-3 py-1.5"
             />
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              onChange={(e) => {setPage(1);setStatusFilter(e.target.value)}}
               className="border border-slate-200 rounded-xl px-3 py-1.5 bg-white"
             >
               <option value="ALL">All Statuses</option>

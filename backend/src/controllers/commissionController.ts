@@ -829,7 +829,7 @@ export const verifyCommissionPayment = async (req: Request, res: Response): Prom
       await BrokerCompensationService.creditEarningsForVerifiedPayment({
         commissionPaymentId: payment._id,
         actorId: user._id,
-      }).catch(() => null);
+      }).catch(() => console.error('[BrokerCompensation] Posting failed. Reconciliation required.'));
 
       await Notification.create({
         recipient: agreement.assignedBroker,
@@ -989,7 +989,7 @@ export const refundCommissionPayment = async (req: Request, res: Response): Prom
       refundPrincipalPaise: requestedPaise,
       reason: reason.trim(),
       actorId: user._id,
-    }).catch(() => null);
+    }).catch(() => console.error('[BrokerCompensation] Posting failed. Reconciliation required.'));
 
     const agForNotif = await CommissionAgreement.findById(payment.agreement)
       .populate('brand', 'email fullName')

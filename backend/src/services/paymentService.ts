@@ -852,7 +852,7 @@ export class PaymentService {
           await BrokerCompensationService.creditEarningsForVerifiedPayment({
             commissionPaymentId: verifiedPaymentId,
             actorId: transaction.user,
-          }).catch(() => null);
+          }).catch(() => console.error('[BrokerCompensation] Posting failed. Reconciliation required.'));
         }
         commissionAgreementRef = agreement._id as Types.ObjectId;
       }
@@ -1566,7 +1566,7 @@ export class PaymentService {
           refundPrincipalPaise: refPrincipalPaise,
           reason: reason || 'Gateway refund processed',
           actorId: adminUserId,
-        }).catch(() => null);
+        }).catch(() => console.error('[BrokerCompensation] Posting failed. Reconciliation required.'));
       }
     } else if (isFullRefund) {
       if (transaction.purpose === 'subscription' || transaction.purpose === 'investor_premium') {

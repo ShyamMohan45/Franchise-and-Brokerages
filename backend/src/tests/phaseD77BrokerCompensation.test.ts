@@ -38,17 +38,19 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
 
   beforeAll(async () => {
     const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/franchisebridge_d77_test';
-    try {
-      if (mongoose.connection.readyState === 0) {
-        await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
-      }
-      dbReady = true;
-    } catch {
-      dbReady = false;
-      return;
-    }
+    if (!/^mongodb:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/[^?]*test/i.test(uri))
+      throw new Error('D77 requires an isolated local test database');
+    if (mongoose.connection.readyState !== 0) throw new Error('Expected a fresh test connection');
+    await mongoose.connect(uri, {
+      dbName: 'd77_test_' + new mongoose.Types.ObjectId(),
+      serverSelectionTimeoutMS: 5000,
+    });
+    dbReady = true;
 
-    vi.spyOn(EmailService, 'sendEmail' as any).mockResolvedValue({ success: true, messageId: 'mock-d77' } as any);
+    vi.spyOn(EmailService, 'sendEmail' as any).mockResolvedValue({
+      success: true,
+      messageId: 'mock-d77',
+    } as any);
     vi.spyOn(EmailService, 'sendFinancialEventEmail' as any).mockResolvedValue(true);
 
     await Promise.all([
@@ -134,7 +136,11 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
     ownerId = own._id.toString();
     investorId = inv._id.toString();
 
-    superAdminToken = generateToken({ userId: superAdminId, role: 'super_admin', tokenVersion: sadm.tokenVersion ?? 0 });
+    superAdminToken = generateToken({
+      userId: superAdminId,
+      role: 'super_admin',
+      tokenVersion: sadm.tokenVersion ?? 0,
+    });
     adminToken = generateToken({ userId: adminId, role: 'admin', tokenVersion: 0 });
     broker1Token = generateToken({ userId: broker1Id, role: 'broker', tokenVersion: 0 });
     broker2Token = generateToken({ userId: broker2Id, role: 'broker', tokenVersion: 0 });
@@ -144,7 +150,7 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
     await PlatformSettings.findOneAndUpdate(
       {},
       { $set: { defaultGstRate: 0.18, 'billingConfig.taxEnabled': true } },
-      { upsert: true }
+      { upsert: true },
     );
 
     const bp = await BusinessProfile.create({
@@ -193,11 +199,15 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
   afterAll(async () => {
     vi.restoreAllMocks();
     if (!dbReady) return;
-    await BrokerEarningLedger.deleteMany({ broker: { $in: [broker1Id, broker2Id] } });
+    await BrokerEarningLedger.collection.deleteMany({
+      broker: { $in: [broker1Id, broker2Id].map((id) => new mongoose.Types.ObjectId(id)) },
+    });
     await BrokerPayoutRequest.deleteMany({ broker: { $in: [broker1Id, broker2Id] } });
     await BrokerWallet.deleteMany({ broker: { $in: [broker1Id, broker2Id] } });
-    await BrokerCompensationPolicy.deleteMany({});
-    await CommissionPayment.deleteMany({ deal: { $exists: true } });
+    await BrokerCompensationPolicy.deleteMany({ createdBy: superAdminId });
+    await CommissionPayment.deleteMany({
+      deal: { $in: await BrokerageDeal.distinct('_id', { businessOwner: ownerId }) },
+    });
     await CommissionAgreement.deleteMany({ brand: ownerId });
     await BrokerageDeal.deleteMany({ businessOwner: ownerId });
     await FranchiseListing.deleteMany({ _id: listingId });
@@ -209,7 +219,7 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
   });
 
   it('requires explicit Super Admin policy before accruing, enforces RBAC, and applies Deal > Broker > Global precedence', async () => {
-    if (!dbReady) return;
+    expect(dbReady).toBe(true);
 
     // 1. No arbitrary default rate: verified payment before policy accrues ₹0
     const dealNoPol = await BrokerageDeal.create({
@@ -329,7 +339,7 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
   });
 
   it('credits 30% on ₹15,000 principal (excluding ₹2,700 GST -> ₹4,500), handles fixed partial/split, and preserves historical snapshots', async () => {
-    if (!dbReady) return;
+    expect(dbReady).toBe(true);
 
     // Deal 2 uses Broker1 policy (30%). Order is ₹17,700 (₹15,000 principal + ₹2,700 GST).
     const dealPct = await BrokerageDeal.create({
@@ -412,7 +422,10 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
         compensationType: 'percentage',
         percentageRate: 40,
       });
-    const histEntry = await BrokerEarningLedger.findOne({ commissionPayment: payId, entryType: 'EARNING_CREDIT' }).lean();
+    const histEntry = await BrokerEarningLedger.findOne({
+      commissionPayment: payId,
+      entryType: 'EARNING_CREDIT',
+    }).lean();
     expect(histEntry?.amountINR).toBe(4500);
     expect(histEntry?.policySnapshot?.percentageRate).toBe(30);
 
@@ -446,7 +459,12 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
       investor: investorId,
       assignedBroker: broker2Id,
       payer: 'split',
-      splitAllocation: { brandPercent: 50, investorPercent: 50, brandSharePaise: 500000, investorSharePaise: 500000 },
+      splitAllocation: {
+        brandPercent: 50,
+        investorPercent: 50,
+        brandSharePaise: 500000,
+        investorSharePaise: 500000,
+      },
       commissionType: 'percentage',
       calculationBasis: 'deal_value',
       baseAmount: 200000,
@@ -473,7 +491,9 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
       verifiedBy: adminId,
       verifiedAt: new Date(),
     });
-    const c1 = await BrokerCompensationService.creditEarningsForVerifiedPayment({ commissionPaymentId: splitPay1._id });
+    const c1 = await BrokerCompensationService.creditEarningsForVerifiedPayment({
+      commissionPaymentId: splitPay1._id,
+    });
     expect(c1.amountPaise).toBe(100000); // 50% collected -> ₹1,000 of ₹2,000 fixed
 
     const splitPay2 = await CommissionPayment.create({
@@ -490,7 +510,9 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
       verifiedBy: adminId,
       verifiedAt: new Date(),
     });
-    const c2 = await BrokerCompensationService.creditEarningsForVerifiedPayment({ commissionPaymentId: splitPay2._id });
+    const c2 = await BrokerCompensationService.creditEarningsForVerifiedPayment({
+      commissionPaymentId: splitPay2._id,
+    });
     expect(c2.amountPaise).toBe(100000); // Remaining 50% -> ₹1,000 (total ₹2,000)
 
     // Broker isolation: Broker2 cannot view Broker1 earnings
@@ -501,7 +523,7 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
   });
 
   it('enforces atomic concurrent payouts, cancel/reject/approve/settle, duplicate UTR protection, receipt PDF, and refund clawbacks', async () => {
-    if (!dbReady) return;
+    expect(dbReady).toBe(true);
 
     // Broker1 currently has ₹4,500 available. Concurrent ₹3,000 x 2 -> exactly 1 succeeds (201), 1 rejected (400)
     const [p1, p2] = await Promise.all([
@@ -509,6 +531,7 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
         .post('/api/v1/commissions/payouts/request')
         .set('Authorization', `Bearer ${broker1Token}`)
         .send({
+          idempotencyKey: 'request-' + new mongoose.Types.ObjectId(),
           amountINR: 3000,
           accountHolderName: 'D77 Broker One',
           bankName: 'HDFC Bank',
@@ -519,6 +542,7 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
         .post('/api/v1/commissions/payouts/request')
         .set('Authorization', `Bearer ${broker1Token}`)
         .send({
+          idempotencyKey: 'request-' + new mongoose.Types.ObjectId(),
           amountINR: 3000,
           accountHolderName: 'D77 Broker One',
           bankName: 'HDFC Bank',
@@ -526,12 +550,20 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
           ifscCode: 'HDFC0001234',
         }),
     ]);
-    expect([p1.status, p2.status].sort(), `p1=${JSON.stringify(p1.body)} p2=${JSON.stringify(p2.body)}`).toEqual([201, 400]);
+    expect(
+      [p1.status, p2.status].sort(),
+      `p1=${JSON.stringify(p1.body)} p2=${JSON.stringify(p2.body)}`,
+    ).toEqual([201, 400]);
     const createdPayout = p1.status === 201 ? p1.body.data : p2.body.data;
     // Sensitive bank details masked
     expect(createdPayout.bankDetailsSnapshot.accountNumberMasked).toBe('****9012');
     expect(JSON.stringify(createdPayout)).not.toContain('123456789012');
 
+    await request(app)
+      .post(`/api/v1/commissions/payouts/${createdPayout._id}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(400);
     // Approve and Settle ₹3,000 payout
     const appRes = await request(app)
       .post(`/api/v1/commissions/payouts/${createdPayout._id}/approve`)
@@ -543,7 +575,7 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
     const settleRes = await request(app)
       .post(`/api/v1/commissions/payouts/${createdPayout._id}/settle`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ settlementMethod: 'NEFT', settlementReference: utr });
+      .send({ verified: true, settlementMethod: 'NEFT', settlementReference: utr });
     expect(settleRes.status).toBe(200);
     expect(settleRes.body.data.status).toBe('SETTLED');
 
@@ -559,20 +591,34 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
       .set('Authorization', `Bearer ${broker2Token}`);
     expect(pdfDenied.status).toBe(403);
 
+    await request(app)
+      .post(`/api/v1/commissions/payouts/${createdPayout._id}/settle`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ verified: true, settlementMethod: 'NEFT', settlementReference: utr })
+      .expect(409);
+    await expect(BrokerEarningLedger.updateOne({ broker: broker1Id }, { amountPaise: 0 })).rejects.toThrow(
+      'append-only',
+    );
+
     // Duplicate UTR rejected (409) on Broker2's payout
     const b2Req = await request(app)
       .post('/api/v1/commissions/payouts/request')
       .set('Authorization', `Bearer ${broker2Token}`)
-      .send({ amountINR: 1000, accountHolderName: 'Broker Two', upiId: 'broker2@okhdfcbank' });
+      .send({
+        idempotencyKey: 'broker-2-request',
+        amountINR: 1000,
+        accountHolderName: 'Broker Two',
+        upiId: 'broker2@okhdfcbank',
+      });
     expect(b2Req.status).toBe(201);
     await request(app)
       .post(`/api/v1/commissions/payouts/${b2Req.body.data._id}/approve`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({});
+      .send({ notes: 'Verified request' });
     const dupUtrRes = await request(app)
       .post(`/api/v1/commissions/payouts/${b2Req.body.data._id}/settle`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ settlementMethod: 'UPI', settlementReference: utr });
+      .send({ verified: true, settlementMethod: 'UPI', settlementReference: utr });
     expect(dupUtrRes.status).toBe(409);
 
     // Reject Broker2 payout requires mandatory reason and restores balance
@@ -587,9 +633,46 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
       .send({ reason: 'UTR verification mismatch' });
     expect(rejOk.status).toBe(200);
 
+    const submit = () =>
+      request(app)
+        .post('/api/v1/commissions/payouts/request')
+        .set('Authorization', `Bearer ${broker2Token}`)
+        .send({
+          idempotencyKey: 'cancel-test-77',
+          amountINR: 500,
+          accountHolderName: 'Test',
+          upiId: 'test@local',
+        });
+    const before = await BrokerWallet.findOne({ broker: broker2Id }).lean();
+    const writeFailure = vi
+      .spyOn(BrokerEarningLedger, 'create')
+      .mockRejectedValueOnce(new Error('Injected ledger failure'));
+    try {
+      expect((await submit()).status).toBeGreaterThanOrEqual(400);
+      expect(
+        await BrokerPayoutRequest.countDocuments({ broker: broker2Id, idempotencyKey: 'cancel-test-77' }),
+      ).toBe(0);
+      expect((await BrokerWallet.findOne({ broker: broker2Id }))?.availableBalancePaise).toBe(
+        before?.availableBalancePaise,
+      );
+    } finally {
+      writeFailure.mockRestore();
+    }
+    const first = await submit();
+    expect(first.status).toBe(201);
+    expect((await submit()).body.data._id).toBe(first.body.data._id);
+    await request(app)
+      .post(`/api/v1/commissions/payouts/${first.body.data._id}/cancel`)
+      .set('Authorization', `Bearer ${broker2Token}`)
+      .send({})
+      .expect(200);
     // Refund after payout on Broker1 (₹15,000 full refund -> ₹4,500 reversal; ₹3,000 was already settled -> -₹3,000 clawback deficit!)
-    const payPct = await CommissionPayment.findOne({ amountPaise: 1500000, status: 'VERIFIED', agreement: { $exists: true } })
-      .sort({ createdAt: -1 });
+    const payPct = await CommissionPayment.findOne({
+      amountPaise: 1500000,
+      status: 'VERIFIED',
+      agreement: { $exists: true },
+    }).sort({ createdAt: -1 });
+    expect(payPct).toBeTruthy();
     if (payPct) {
       const refRes = await request(app)
         .post(`/api/v1/commissions/payments/${payPct._id}/refund`)
@@ -608,12 +691,51 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
 
     // CSV exports work for authorized roles
     const [brokerCsv, adminCsv] = await Promise.all([
-      request(app).get('/api/v1/commissions/broker/earnings/statement/csv').set('Authorization', `Bearer ${broker1Token}`),
+      request(app)
+        .get('/api/v1/commissions/broker/earnings/statement/csv')
+        .set('Authorization', `Bearer ${broker1Token}`),
       request(app).get('/api/v1/commissions/payouts/export/csv').set('Authorization', `Bearer ${adminToken}`),
     ]);
     expect(brokerCsv.status).toBe(200);
     expect(brokerCsv.headers['content-type']).toContain('text/csv');
     expect(adminCsv.status).toBe(200);
     expect(adminCsv.headers['content-type']).toContain('text/csv');
+  });
+
+  it('blocks approval during a refund deficit and handles cumulative partial refunds exactly once', async () => {
+    const credit = await BrokerEarningLedger.findOne({ broker: broker2Id, entryType: 'EARNING_CREDIT' });
+    const refund = (refundId: string, refundPrincipalPaise: number) =>
+      BrokerCompensationService.reverseEarningsForRefund({
+        commissionPaymentId: credit!.commissionPayment!,
+        refundId,
+        refundPrincipalPaise,
+        reason: 'Test adjustment',
+      });
+    expect((await refund('before', 100001)).amountPaise).toBe(20000);
+    expect((await refund('before', 100001)).reversed).toBe(false);
+    const pending = await request(app)
+      .post('/api/v1/commissions/payouts/request')
+      .set('Authorization', 'Bearer ' + broker2Token)
+      .send({
+        idempotencyKey: 'refund-during-77',
+        amountINR: 1800,
+        accountHolderName: 'Test',
+        upiId: 'test@local',
+      })
+      .expect(201);
+    expect((await refund('pending', 399999)).amountPaise).toBe(80000);
+    await expect(refund('excess', 1)).rejects.toThrow();
+    const path = '/api/v1/commissions/payouts/' + pending.body.data._id;
+    const review = await request(app)
+      .post(path + '/approve')
+      .set('Authorization', 'Bearer ' + adminToken)
+      .send({ notes: 'Reviewed' });
+    expect(review.status).toBeGreaterThanOrEqual(400);
+    await request(app)
+      .post(path + '/cancel')
+      .set('Authorization', 'Bearer ' + broker2Token)
+      .send({})
+      .expect(200);
+    expect((await BrokerWallet.findOne({ broker: broker2Id }))?.availableBalancePaise).toBe(100000);
   });
 });

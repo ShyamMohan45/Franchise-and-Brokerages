@@ -25,12 +25,19 @@ export function BrokerEarningsSection({ onFeedback }: BrokerEarningsSectionProps
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [status,setStatus] = useState("ALL");
+  const [ledgerPage,setLedgerPage] = useState(1);
+  const [ledgerPages,setLedgerPages] = useState(1);
+  const [payoutPage,setPayoutPage] = useState(1);
+  const [payoutPages,setPayoutPages] = useState(1);
+  const sequence = React.useRef(0);
   // Filters
   const [entryTypeFilter, setEntryTypeFilter] = useState<string>("");
   const [startDate, setStartDate] = useState<string>("");
   const [endDate, setEndDate] = useState<string>("");
 
   // Request Payout Modal
+  const requestKey = React.useRef("");
   const [payoutModalOpen, setPayoutModalOpen] = useState(false);
   const [amountINR, setAmountINR] = useState("");
   const [accountHolderName, setAccountHolderName] = useState("");
@@ -43,10 +50,12 @@ export function BrokerEarningsSection({ onFeedback }: BrokerEarningsSectionProps
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
+    const request = ++sequence.current;
     setLoading(true);
     setError(null);
     try {
       const ledgerParams = new URLSearchParams();
+      ledgerParams.set("page", String(ledgerPage));
       if (entryTypeFilter) ledgerParams.set("entryType", entryTypeFilter);
       if (startDate) ledgerParams.set("startDate", startDate);
       if (endDate) ledgerParams.set("endDate", endDate);
@@ -55,17 +64,21 @@ export function BrokerEarningsSection({ onFeedback }: BrokerEarningsSectionProps
       const [sumRes, ledRes, payRes] = await Promise.all([
         api.get<any>("/commissions/broker/earnings/summary"),
         api.get<any>(`/commissions/broker/earnings/ledger${qs}`),
-        api.get<any>("/commissions/payouts"),
+        api.get<any>(`/commissions/payouts?status=${status}&page=${payoutPage}`),
       ]);
+      if(request !== sequence.current) return;
+      setLedgerPages(ledRes.data?.pagination?.totalPages || 1);
+      setPayoutPages(payRes.data?.pagination?.totalPages || 1);
       if (sumRes.success) setSummary(sumRes.data);
       if (ledRes.success) setLedger(ledRes.data?.entries || []);
       if (payRes.success) setPayouts(payRes.data?.payouts || []);
     } catch (err: any) {
+      if(request !== sequence.current) return;
       setError(err?.message || "Failed to load broker earnings.");
     } finally {
-      setLoading(false);
+      if(request === sequence.current) setLoading(false);
     }
-  }, [entryTypeFilter, startDate, endDate]);
+  }, [entryTypeFilter, startDate, endDate, ledgerPage, payoutPage, status]);
 
   useEffect(() => {
     loadAll();
@@ -90,7 +103,7 @@ export function BrokerEarningsSection({ onFeedback }: BrokerEarningsSectionProps
     setSubmittingPayout(true);
     try {
       const res = await api.post<any>("/commissions/payouts/request", {
-        amountINR: numericAmt,
+        amountINR: numericAmt, idempotencyKey: requestKey.current,
         accountHolderName: accountHolderName.trim(),
         bankName: bankName.trim() || undefined,
         accountNumber: accountNumber.trim() || undefined,
@@ -194,6 +207,7 @@ export function BrokerEarningsSection({ onFeedback }: BrokerEarningsSectionProps
               disabled={availableINR < minWithdrawalINR || hasDeficit}
               onClick={() => {
                 setAmountINR(String(Math.max(0, availableINR)));
+                requestKey.current = crypto.randomUUID();
                 setPayoutModalOpen(true);
               }}
               className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center gap-1.5"
@@ -312,6 +326,14 @@ export function BrokerEarningsSection({ onFeedback }: BrokerEarningsSectionProps
       {/* Payout Requests & Settlement History */}
       <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
         <h4 className="text-base font-extrabold text-navy-900">Payout Requests &amp; Settlement History</h4>
+        <select aria-label="Payout status" className="rounded border p-2 text-xs" value={status} onChange={e=>{setPayoutPage(1); setStatus(e.target.value)}}>
+          {["ALL","REQUESTED","APPROVED","REJECTED","SETTLED","CANCELLED"].map(v=><option key={v}>{v}</option>)}
+        </select>
+        {payoutPages>1 && <nav aria-label="Payout pages" className="flex gap-3 text-sm">
+          <button disabled={payoutPage<=1} onClick={()=>setPayoutPage(payoutPage-1)}>Previous</button>
+          {payoutPage} / {payoutPages}
+          <button disabled={payoutPage>=payoutPages} onClick={()=>setPayoutPage(payoutPage+1)}>Next</button>
+        </nav>}
         {payouts.length === 0 ? (
           <p className="text-xs text-slate-400 italic py-6 text-center">No payout requests submitted yet.</p>
         ) : (
@@ -390,11 +412,16 @@ export function BrokerEarningsSection({ onFeedback }: BrokerEarningsSectionProps
       {/* Immutable Ledger Table */}
       <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
+        {ledgerPages>1 && <nav aria-label="Ledger pages" className="flex gap-3 text-sm">
+          <button disabled={ledgerPage<=1} onClick={()=>setLedgerPage(ledgerPage-1)}>Previous</button>
+          {ledgerPage} / {ledgerPages}
+          <button disabled={ledgerPage>=ledgerPages} onClick={()=>setLedgerPage(ledgerPage+1)}>Next</button>
+        </nav>}
           <h4 className="text-base font-extrabold text-navy-900">Immutable Earnings Ledger</h4>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <select
               value={entryTypeFilter}
-              onChange={(e) => setEntryTypeFilter(e.target.value)}
+              onChange={(e) => {setLedgerPage(1); setEntryTypeFilter(e.target.value)}}
               className="border border-slate-200 rounded-xl px-2.5 py-1.5 bg-white"
             >
               <option value="">All Entry Types</option>
@@ -407,13 +434,13 @@ export function BrokerEarningsSection({ onFeedback }: BrokerEarningsSectionProps
             <input
               type="date"
               value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
+              onChange={(e) => {setLedgerPage(1); setStartDate(e.target.value)}}
               className="border border-slate-200 rounded-xl px-2.5 py-1.5 bg-white"
             />
             <input
               type="date"
               value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
+              onChange={(e) => {setLedgerPage(1); setEndDate(e.target.value)}}
               className="border border-slate-200 rounded-xl px-2.5 py-1.5 bg-white"
             />
           </div>

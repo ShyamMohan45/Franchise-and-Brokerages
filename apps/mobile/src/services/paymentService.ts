@@ -184,13 +184,13 @@ export class PaymentService {
     });
 
     if (result.status < 200 || result.status >= 300) {
-      throw new Error(`Unable to download PDF (HTTP ${result.status})`);
+      throw new Error(`Unable to download file (HTTP ${result.status})`);
     }
 
     const canShare = await Sharing.isAvailableAsync();
     if (canShare) {
       await Sharing.shareAsync(result.uri, {
-        mimeType: 'application/pdf',
+        mimeType: safeName.endsWith('.csv') ? 'text/csv' : 'application/pdf',
         dialogTitle: safeName,
       });
     }

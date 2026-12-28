@@ -1,3 +1,4 @@
+import { BrokerageDeal } from '../models/BrokerageDeal';
 import { Request, Response } from 'express';
 import { Types } from 'mongoose';
 import { BrokerCompensationPolicy } from '../models/BrokerCompensationPolicy';
@@ -19,10 +20,23 @@ function isSuperAdmin(user: any): boolean {
   return user?.role === 'super_admin';
 }
 
+function csvCell(value: unknown) {
+  const text = String(value ?? '');
+  return '"' + (/^\s*[=+@-]/.test(text) ? "'" : '') + text.replace(/"/g, '""') + '"';
+}
+
 export const getCompensationPolicies = async (req: Request, res: Response): Promise<void> => {
   try {
     const user = req.user!;
     if (user.role === 'broker') {
+      if (
+        req.query.dealId &&
+        (!Types.ObjectId.isValid(String(req.query.dealId)) ||
+          !(await BrokerageDeal.exists({ _id: String(req.query.dealId), assignedBroker: user._id })))
+      ) {
+        res.status(403).json({ success: false, message: 'Deal is not assigned to you.' });
+        return;
+      }
       const effective = await BrokerCompensationService.resolveEffectivePolicy({
         brokerId: user._id,
         dealId: typeof req.query.dealId === 'string' ? req.query.dealId : undefined,
@@ -155,26 +169,33 @@ export const toggleCompensationPolicy = async (req: Request, res: Response): Pro
       return;
     }
 
-    const nextEnabled =
-      req.body.isEnabled !== undefined ? Boolean(req.body.isEnabled) : !policy.isEnabled;
-    policy.isEnabled = nextEnabled;
-    policy.updatedBy = user._id;
-    await policy.save();
-
-    await AuditLog.create({
-      actor: user._id,
-      actorRole: user.role,
+    if (!policy.isActive || typeof req.body.isEnabled !== 'boolean') {
+      res.status(409).json({ success: false, message: 'Select the latest policy and an explicit state.' });
+      return;
+    }
+    const nextEnabled = req.body.isEnabled;
+    const version = await BrokerCompensationService.upsertPolicy({
+      actorId: user._id,
       actorEmail: user.email,
-      action: 'BROKER_COMPENSATION_POLICY_TOGGLED',
-      entityType: 'BrokerCompensationPolicy',
-      entityId: policy._id.toString(),
-      details: { scope: policy.scope, version: policy.version, isEnabled: nextEnabled },
+      actorRole: user.role,
+      expectedPolicyId: String(policy._id),
+      scope: policy.scope,
+      brokerId: policy.broker?.toString(),
+      dealId: policy.deal?.toString(),
+      compensationType: policy.compensationType,
+      percentageRate: policy.percentageRate,
+      fixedAmountINR: fromPaise(policy.fixedAmountPaise || 0),
+      minWithdrawalINR: fromPaise(policy.minWithdrawalPaise),
+      effectiveFrom: new Date(Math.max(Date.now(), policy.effectiveFrom.getTime())),
+      effectiveTo: policy.effectiveTo,
+      isEnabled: nextEnabled,
+      notes: nextEnabled ? 'Enabled by Super Admin' : 'Disabled by Super Admin',
     });
 
     res.json({
       success: true,
       message: `Compensation policy ${nextEnabled ? 'enabled' : 'disabled'}.`,
-      data: policy,
+      data: version,
     });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message });
@@ -193,8 +214,8 @@ export const getBrokerEarningsSummary = async (req: Request, res: Response): Pro
       user.role === 'broker'
         ? user._id.toString()
         : typeof req.query.brokerId === 'string' && req.query.brokerId
-        ? req.query.brokerId
-        : user._id.toString();
+          ? req.query.brokerId
+          : user._id.toString();
 
     if (user.role === 'broker' && req.query.brokerId && req.query.brokerId !== user._id.toString()) {
       res.status(403).json({ success: false, message: 'Brokers can only view their own earnings.' });
@@ -211,23 +232,23 @@ export const getBrokerEarningsSummary = async (req: Request, res: Response): Pro
       assignedBroker: brokerObjId,
       status: { $in: ['ACTIVE', 'PARTIALLY_PAID', 'APPROVED'] },
     })
-      .select('pendingCommissionPaise pendingCommission')
+      .select('deal pendingCommissionPaise pendingCommission expectedCommissionPaise expectedCommission')
       .lean();
-    const pendingCollectedCommissionPaise = agreements.reduce(
-      (s, a: any) => s + Number(a.pendingCommissionPaise || Math.round((a.pendingCommission || 0) * 100)),
-      0
-    );
-
     let pendingEligibilityPaise = 0;
-    if (effectivePolicy && effectivePolicy.compensationType === 'percentage') {
-      pendingEligibilityPaise = Math.round(
-        (pendingCollectedCommissionPaise * Number(effectivePolicy.percentageRate || 0)) / 100
-      );
-    } else if (effectivePolicy && effectivePolicy.compensationType === 'fixed') {
-      pendingEligibilityPaise = pendingCollectedCommissionPaise > 0 ? Number(effectivePolicy.fixedAmountPaise || 0) : 0;
+    for (const agreement of agreements) {
+      const policy = await BrokerCompensationService.resolveEffectivePolicy({
+        brokerId: brokerObjId,
+        dealId: agreement.deal,
+      });
+      if (!policy) continue;
+      const pending = agreement.pendingCommissionPaise ?? Math.round(agreement.pendingCommission * 100);
+      const expected = agreement.expectedCommissionPaise || Math.round(agreement.expectedCommission * 100);
+      pendingEligibilityPaise +=
+        policy.compensationType === 'fixed'
+          ? Math.round((Math.min(expected, policy.fixedAmountPaise || 0) * pending) / Math.max(1, expected))
+          : Math.round((pending * (policy.percentageRate || 0)) / 100);
     }
 
-    // Monthly & deal-wise analytics from immutable ledger
     const creditAndReversalEntries = await BrokerEarningLedger.find({
       broker: brokerObjId,
       entryType: { $in: ['EARNING_CREDIT', 'REFUND_REVERSAL'] },
@@ -237,7 +258,10 @@ export const getBrokerEarningsSummary = async (req: Request, res: Response): Pro
       .sort({ createdAt: -1 })
       .lean();
 
-    const monthlyMap = new Map<string, { month: string; earnedPaise: number; reversedPaise: number; netPaise: number }>();
+    const monthlyMap = new Map<
+      string,
+      { month: string; earnedPaise: number; reversedPaise: number; netPaise: number }
+    >();
     const dealMap = new Map<
       string,
       {
@@ -285,6 +309,8 @@ export const getBrokerEarningsSummary = async (req: Request, res: Response): Pro
         const rev = Math.abs(Number(entry.amountPaise || 0));
         d.reversedPaise += rev;
         d.netPaise -= rev;
+        d.collectedPrincipalPaise -= Number(entry.collectedPrincipalPaise || 0);
+        d.platformRetainedPaise -= Number(entry.collectedPrincipalPaise || 0) - rev;
       }
       dealMap.set(dKey, d);
     }
@@ -360,7 +386,9 @@ export const getBrokerEarningsLedger = async (req: Request, res: Response): Prom
         filter.createdAt.$gte = new Date(req.query.startDate);
       }
       if (typeof req.query.endDate === 'string' && req.query.endDate) {
-        filter.createdAt.$lte = new Date(req.query.endDate);
+        filter.createdAt.$lte = new Date(
+          req.query.endDate.length === 10 ? req.query.endDate + 'T23:59:59.999Z' : req.query.endDate,
+        );
       }
     }
 
@@ -428,16 +456,16 @@ export const exportBrokerEarningsCsv = async (req: Request, res: Response): Prom
     ];
 
     const rows = entries.map((e: any) => [
-      `"${new Date(e.createdAt).toISOString().split('T')[0]}"`,
-      `"${(e.broker?.fullName || '').replace(/"/g, '""')}"`,
-      `"${e.entryType}"`,
-      `"${(e.deal?.dealTitle || '').replace(/"/g, '""')}"`,
-      `"${e.commissionAgreement?.agreementNumber || ''}"`,
+      csvCell(new Date(e.createdAt).toISOString().split('T')[0]),
+      csvCell(e.broker?.fullName || ''),
+      csvCell(e.entryType),
+      csvCell(e.deal?.dealTitle || ''),
+      csvCell(e.commissionAgreement?.agreementNumber || ''),
       fromPaise(e.collectedPrincipalPaise || 0),
       fromPaise(e.gstExcludedPaise || 0),
       e.amountINR || 0,
       fromPaise(e.platformRetainedPaise || 0),
-      `"${(e.description || '').replace(/"/g, '""')}"`,
+      csvCell(e.description || ''),
     ]);
 
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -491,23 +519,27 @@ export const listPayoutRequests = async (req: Request, res: Response): Promise<v
     if (isAdminOrSuperAdmin(user)) {
       const [wallets, ledgerCredits] = await Promise.all([
         BrokerWallet.find().populate('broker', 'fullName email status').lean(),
-        BrokerEarningLedger.find({ entryType: 'EARNING_CREDIT' })
-          .select('platformRetainedPaise collectedPrincipalPaise amountPaise')
+        BrokerEarningLedger.find({ entryType: { $in: ['EARNING_CREDIT', 'REFUND_REVERSAL'] } })
+          .select('entryType platformRetainedPaise collectedPrincipalPaise amountPaise')
           .lean(),
       ]);
       const totalBrokerEarnedPaise = wallets.reduce((s, w) => s + Number(w.totalEarnedPaise || 0), 0);
       const pendingPayoutsPaise = wallets.reduce(
         (s, w) => s + Number(w.pendingPayoutPaise || 0) + Number(w.approvedPayoutPaise || 0),
-        0
+        0,
       );
       const totalSettledPaise = wallets.reduce((s, w) => s + Number(w.settledPayoutPaise || 0), 0);
       const refundLiabilitiesPaise = wallets.reduce(
         (s, w) => s + Math.max(0, -Number(w.availableBalancePaise || 0)),
-        0
+        0,
       );
       const platformRetainedPaise = ledgerCredits.reduce(
-        (s, e) => s + Number(e.platformRetainedPaise || 0),
-        0
+        (s, e) =>
+          s +
+          (e.entryType === 'REFUND_REVERSAL'
+            ? -Number(e.collectedPrincipalPaise || 0) - e.amountPaise
+            : Number(e.platformRetainedPaise || 0)),
+        0,
       );
 
       adminOverview = {
@@ -560,11 +592,22 @@ export const requestBrokerPayout = async (req: Request, res: Response): Promise<
       res.status(400).json({ success: false, message: 'Account holder name is required.' });
       return;
     }
+    if (
+      (accountNumber && !/^\d{6,24}$/.test(String(accountNumber).replace(/\s/g, ''))) ||
+      (upiId && !/^[a-zA-Z0-9._-]{2,128}@[a-zA-Z0-9.-]{2,64}$/.test(String(upiId)))
+    ) {
+      res.status(400).json({ success: false, message: 'Invalid bank account number or UPI ID.' });
+      return;
+    }
     if (!accountNumber && !upiId) {
       res.status(400).json({ success: false, message: 'Bank account number or UPI ID is required.' });
       return;
     }
 
+    if (!/^[a-zA-Z0-9_-]{8,100}$/.test(String(idempotencyKey || ''))) {
+      res.status(400).json({ success: false, message: 'A valid payout request key is required.' });
+      return;
+    }
     const payout = await BrokerCompensationService.requestPayout({
       brokerId: user._id,
       actorEmail: user.email,
@@ -660,6 +703,10 @@ export const settleBrokerPayout = async (req: Request, res: Response): Promise<v
       res.status(403).json({ success: false, message: 'Admin authorization required.' });
       return;
     }
+    if (req.body.verified !== true) {
+      res.status(400).json({ success: false, message: 'Verify the manual transfer before recording it.' });
+      return;
+    }
     const { settlementMethod = 'NEFT', settlementReference, settlementNotes } = req.body;
     const payout = await BrokerCompensationService.settlePayoutRequest({
       payoutId: req.params.id,
@@ -670,7 +717,7 @@ export const settleBrokerPayout = async (req: Request, res: Response): Promise<v
       settlementReference,
       settlementNotes,
     });
-    res.json({ success: true, message: 'Payout settled and receipt generated.', data: payout });
+    res.json({ success: true, message: 'Manual settlement recorded.', data: payout });
   } catch (err: any) {
     res.status(err?.statusCode || 400).json({ success: false, code: err?.code, message: err.message });
   }
@@ -742,16 +789,16 @@ export const exportPayoutsCsv = async (req: Request, res: Response): Promise<voi
       'Settled Date',
     ];
     const rows = payouts.map((p: any) => [
-      `"${p.payoutNumber}"`,
-      `"${(p.broker?.fullName || '').replace(/"/g, '""')}"`,
+      csvCell(p.payoutNumber),
+      csvCell(p.broker?.fullName || ''),
       p.requestedAmountINR || 0,
-      `"${p.status}"`,
-      `"${(p.bankDetailsSnapshot?.accountHolderName || '').replace(/"/g, '""')}"`,
-      `"${p.bankDetailsSnapshot?.accountNumberMasked || p.bankDetailsSnapshot?.upiIdMasked || ''}"`,
-      `"${p.settlementMethod || ''}"`,
-      `"${p.settlementReference || ''}"`,
-      `"${new Date(p.createdAt).toISOString().split('T')[0]}"`,
-      `"${p.settledAt ? new Date(p.settledAt).toISOString().split('T')[0] : ''}"`,
+      csvCell(p.status),
+      csvCell(p.bankDetailsSnapshot?.accountHolderName || ''),
+      csvCell(p.bankDetailsSnapshot?.accountNumberMasked || p.bankDetailsSnapshot?.upiIdMasked || ''),
+      csvCell(p.settlementMethod || ''),
+      csvCell(p.settlementReference || ''),
+      csvCell(new Date(p.createdAt).toISOString().split('T')[0]),
+      csvCell(p.settledAt ? new Date(p.settledAt).toISOString().split('T')[0] : ''),
     ]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     res.setHeader('Content-Type', 'text/csv');

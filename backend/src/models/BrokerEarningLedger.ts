@@ -124,13 +124,39 @@ const brokerEarningLedgerSchema = new Schema<IBrokerEarningLedger>(
   },
   {
     timestamps: { createdAt: true, updatedAt: false },
-  }
+  },
 );
+
+// Corrections are compensating entries. Never rewrite financial history.
+brokerEarningLedgerSchema.pre('save', function () {
+  if (!this.isNew) throw new Error('Broker ledger is append-only');
+});
+brokerEarningLedgerSchema.pre(
+  [
+    'updateOne',
+    'updateMany',
+    'replaceOne',
+    'findOneAndReplace',
+    'findOneAndUpdate',
+    'findOneAndDelete',
+    'deleteOne',
+    'deleteMany',
+  ],
+  function () {
+    throw new Error('Broker ledger is append-only');
+  },
+);
+brokerEarningLedgerSchema.pre('deleteOne', { document: true, query: false }, function () {
+  throw new Error('Broker ledger is append-only');
+});
+brokerEarningLedgerSchema.pre('bulkWrite', function () {
+  throw new Error('Broker ledger is append-only');
+});
 
 brokerEarningLedgerSchema.index({ broker: 1, createdAt: -1 });
 brokerEarningLedgerSchema.index({ commissionPayment: 1, entryType: 1 });
 
 export const BrokerEarningLedger = model<IBrokerEarningLedger>(
   'BrokerEarningLedger',
-  brokerEarningLedgerSchema
+  brokerEarningLedgerSchema,
 );

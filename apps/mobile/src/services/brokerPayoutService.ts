@@ -23,13 +23,14 @@ export class BrokerPayoutService {
     return res.data || { entries: [] };
   }
 
-  public static async listPayouts(status?: string) {
-    const q = status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : '';
+  public static async listPayouts(status?: string, page = 1) {
+    const q = '?page=' + page + (status && status !== 'ALL' ? `&status=${encodeURIComponent(status)}` : '');
     const res = await apiClient.get<any>(`/commissions/payouts${q}`);
     return res.data || { payouts: [] };
   }
 
   public static async requestPayout(payload: {
+    idempotencyKey: string;
     amountINR: number;
     accountHolderName: string;
     bankName?: string;
@@ -52,7 +53,7 @@ export class BrokerPayoutService {
   public static async downloadReceiptPdf(payoutId: string, payoutNumber: string) {
     return PaymentService.downloadPdfToDevice(
       `/commissions/payouts/${encodeURIComponent(payoutId)}/receipt/pdf`,
-      `${payoutNumber}-receipt.pdf`
+      `${payoutNumber}-receipt.pdf`,
     );
   }
 }

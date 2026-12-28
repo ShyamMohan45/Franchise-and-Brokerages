@@ -1,4 +1,4 @@
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import {
   BrokerCompensationPolicy,
@@ -28,7 +28,7 @@ export function maskBankAccountNumber(raw?: string): string | undefined {
   if (!raw) return undefined;
   const cleaned = raw.replace(/\s+/g, '');
   if (!cleaned) return undefined;
-  if (cleaned.length <= 4) return `****${cleaned}`;
+  if (cleaned.length <= 4) return '****';
   return `****${cleaned.slice(-4)}`;
 }
 
@@ -43,6 +43,26 @@ export function maskUpiId(raw?: string): string | undefined {
   return `${prefix}***@${domain}`;
 }
 
+// Every balance change commits with its ledger, audit and payout records.
+// The driver may replay the callback. Run external side effects once after commit.
+mongoose.set('transactionAsyncLocalStorage', true);
+type AfterCommit = (effect: () => Promise<void>) => void;
+async function atomic<T>(work: (afterCommit: AfterCommit) => Promise<T>): Promise<T> {
+  const effects: Array<() => Promise<void>> = [];
+  const result = await mongoose.connection.transaction(async () => {
+    effects.length = 0;
+    return work((effect) => effects.push(effect));
+  });
+  for (const effect of effects) await effect();
+  return result;
+}
+
+function fraction(value: number, numerator: number, denominator: number) {
+  if (![value, numerator, denominator].every(Number.isSafeInteger) || denominator <= 0)
+    throw new Error('Invalid financial amount');
+  return Number((BigInt(value) * BigInt(numerator) + BigInt(denominator) / 2n) / BigInt(denominator));
+}
+
 export class BrokerCompensationService {
   /**
    * Ensure a BrokerWallet document exists for a broker without fabricating balances.
@@ -51,7 +71,7 @@ export class BrokerCompensationService {
     const wallet = await BrokerWallet.findOneAndUpdate(
       { broker: new Types.ObjectId(brokerId.toString()) },
       { $setOnInsert: { broker: new Types.ObjectId(brokerId.toString()), currency: 'INR' } },
-      { upsert: true, new: true }
+      { upsert: true, new: true },
     );
     return wallet!;
   }
@@ -76,7 +96,6 @@ export class BrokerCompensationService {
       const dealPolicy = await BrokerCompensationPolicy.findOne({
         scope: 'deal',
         deal: new Types.ObjectId(params.dealId.toString()),
-        isActive: true,
         ...dateFilter,
       }).sort({ version: -1 });
       if (dealPolicy) {
@@ -87,7 +106,6 @@ export class BrokerCompensationService {
     const brokerPolicy = await BrokerCompensationPolicy.findOne({
       scope: 'broker',
       broker: new Types.ObjectId(params.brokerId.toString()),
-      isActive: true,
       ...dateFilter,
     }).sort({ version: -1 });
     if (brokerPolicy) {
@@ -96,7 +114,6 @@ export class BrokerCompensationService {
 
     const globalPolicy = await BrokerCompensationPolicy.findOne({
       scope: 'global',
-      isActive: true,
       ...dateFilter,
     }).sort({ version: -1 });
     if (globalPolicy) {
@@ -110,23 +127,28 @@ export class BrokerCompensationService {
    * Resolve configured minimum withdrawal threshold (in paise) from active global/broker policy.
    */
   public static async getMinWithdrawalPaise(brokerId?: Types.ObjectId | string): Promise<number> {
+    const at = new Date();
+    const valid = {
+      effectiveFrom: { $lte: at },
+      $or: [{ effectiveTo: null }, { effectiveTo: { $gte: at } }],
+    };
     if (brokerId) {
       const brokerPolicy = await BrokerCompensationPolicy.findOne({
         scope: 'broker',
-        broker: new Types.ObjectId(brokerId.toString()),
-        isActive: true,
-      }).lean();
-      if (brokerPolicy && typeof brokerPolicy.minWithdrawalPaise === 'number') {
-        return brokerPolicy.minWithdrawalPaise;
-      }
+        broker: brokerId,
+        ...valid,
+      })
+        .sort({ version: -1 })
+        .lean();
+      if (brokerPolicy) return brokerPolicy.minWithdrawalPaise;
     }
     const globalPolicy = await BrokerCompensationPolicy.findOne({
       scope: 'global',
-      isActive: true,
-    }).lean();
-    if (globalPolicy && typeof globalPolicy.minWithdrawalPaise === 'number') {
-      return globalPolicy.minWithdrawalPaise;
-    }
+      ...valid,
+    })
+      .sort({ version: -1 })
+      .lean();
+    if (globalPolicy) return globalPolicy.minWithdrawalPaise;
     return 50000; // ₹500 fallback once earnings exist
   }
 
@@ -137,6 +159,7 @@ export class BrokerCompensationService {
     actorId: Types.ObjectId | string;
     actorRole: string;
     actorEmail?: string;
+    expectedPolicyId?: string;
     scope: CompensationScope;
     brokerId?: string;
     dealId?: string;
@@ -150,75 +173,108 @@ export class BrokerCompensationService {
     effectiveTo?: Date;
     notes?: string;
   }): Promise<IBrokerCompensationPolicy> {
-    const scopeFilter: any = { scope: params.scope };
-    if (params.scope === 'broker') {
-      if (!params.brokerId) throw new Error('Broker ID is required for broker-scoped policy.');
-      scopeFilter.broker = new Types.ObjectId(params.brokerId);
-    } else if (params.scope === 'deal') {
-      if (!params.dealId) throw new Error('Deal ID is required for deal-scoped policy override.');
-      scopeFilter.deal = new Types.ObjectId(params.dealId);
-    } else {
-      scopeFilter.broker = { $exists: false };
-      scopeFilter.deal = { $exists: false };
-    }
+    return atomic(async (afterCommit) => {
+      if (params.actorRole !== 'super_admin') throw new Error('Super Admin required.');
+      if (
+        params.compensationType === 'percentage' &&
+        (!Number.isFinite(params.percentageRate) ||
+          params.percentageRate! < 0 ||
+          params.percentageRate! > 100 ||
+          !/^\d+(\.\d{1,6})?$/.test(String(params.percentageRate)))
+      )
+        throw new Error('Enter 0 to 100 percent, at most six decimals.');
+      if (
+        params.compensationType === 'fixed' &&
+        (!Number.isSafeInteger(toPaise(params.fixedAmountINR!)) || !(params.fixedAmountINR! > 0))
+      )
+        throw new Error('Invalid fixed compensation.');
+      if (
+        params.minWithdrawalINR !== undefined &&
+        (!Number.isSafeInteger(toPaise(params.minWithdrawalINR)) || !(params.minWithdrawalINR >= 0))
+      )
+        throw new Error('Invalid minimum withdrawal.');
+      if (params.effectiveTo && params.effectiveTo <= (params.effectiveFrom || new Date()))
+        throw new Error('End date must be after the start date.');
+      const scopeFilter: any = { scope: params.scope };
+      if (params.scope === 'broker') {
+        if (!params.brokerId) throw new Error('Broker ID is required for broker-scoped policy.');
+        scopeFilter.broker = new Types.ObjectId(params.brokerId);
+      } else if (params.scope === 'deal') {
+        if (!params.dealId) throw new Error('Deal ID is required for deal-scoped policy override.');
+        scopeFilter.deal = new Types.ObjectId(params.dealId);
+      } else {
+        scopeFilter.broker = { $exists: false };
+        scopeFilter.deal = { $exists: false };
+      }
 
-    const latest = await BrokerCompensationPolicy.findOne(scopeFilter).sort({ version: -1 }).lean();
-    const nextVersion = latest ? Number(latest.version || 1) + 1 : 1;
+      const latest = await BrokerCompensationPolicy.findOne(scopeFilter).sort({ version: -1 }).lean();
+      if (params.expectedPolicyId && String(latest?._id) !== params.expectedPolicyId)
+        throw new Error('Policy changed. Refresh before editing.');
+      const nextVersion = latest ? Number(latest.version || 1) + 1 : 1;
 
-    await BrokerCompensationPolicy.updateMany(
-      { ...scopeFilter, isActive: true },
-      { $set: { isActive: false, updatedBy: new Types.ObjectId(params.actorId.toString()) } }
-    );
+      const start = params.effectiveFrom || new Date();
+      if (latest && (!latest.effectiveTo || latest.effectiveTo >= start)) {
+        await BrokerCompensationPolicy.updateOne(
+          { _id: latest._id },
+          { $set: { effectiveTo: new Date(start.getTime() - 1) } },
+        );
+      }
+      await BrokerCompensationPolicy.updateMany(
+        { ...scopeFilter, isActive: true },
+        { $set: { isActive: false, updatedBy: new Types.ObjectId(params.actorId.toString()) } },
+      );
 
-    const fixedAmountPaise =
-      params.compensationType === 'fixed' ? toPaise(Number(params.fixedAmountINR || 0)) : 0;
-    const minWithdrawalPaise =
-      params.minWithdrawalINR !== undefined ? toPaise(Number(params.minWithdrawalINR)) : 50000;
+      const fixedAmountPaise =
+        params.compensationType === 'fixed' ? toPaise(Number(params.fixedAmountINR || 0)) : 0;
+      const minWithdrawalPaise =
+        params.minWithdrawalINR !== undefined ? toPaise(Number(params.minWithdrawalINR)) : 50000;
 
-    const policy = await BrokerCompensationPolicy.create({
-      scope: params.scope,
-      ...(params.scope === 'broker' && params.brokerId
-        ? { broker: new Types.ObjectId(params.brokerId) }
-        : {}),
-      ...(params.scope === 'deal' && params.dealId ? { deal: new Types.ObjectId(params.dealId) } : {}),
-      ...(params.commissionAgreementId
-        ? { commissionAgreement: new Types.ObjectId(params.commissionAgreementId) }
-        : {}),
-      compensationType: params.compensationType,
-      percentageRate: params.compensationType === 'percentage' ? Number(params.percentageRate || 0) : undefined,
-      fixedAmountPaise: params.compensationType === 'fixed' ? fixedAmountPaise : undefined,
-      fixedAmountINR: params.compensationType === 'fixed' ? fromPaise(fixedAmountPaise) : undefined,
-      minWithdrawalPaise,
-      minWithdrawalINR: fromPaise(minWithdrawalPaise),
-      isEnabled: params.isEnabled !== undefined ? Boolean(params.isEnabled) : true,
-      isActive: true,
-      version: nextVersion,
-      effectiveFrom: params.effectiveFrom || new Date(),
-      ...(params.effectiveTo ? { effectiveTo: params.effectiveTo } : {}),
-      notes: params.notes,
-      createdBy: new Types.ObjectId(params.actorId.toString()),
-      updatedBy: new Types.ObjectId(params.actorId.toString()),
+      const policy = await BrokerCompensationPolicy.create({
+        scope: params.scope,
+        ...(params.scope === 'broker' && params.brokerId
+          ? { broker: new Types.ObjectId(params.brokerId) }
+          : {}),
+        ...(params.scope === 'deal' && params.dealId ? { deal: new Types.ObjectId(params.dealId) } : {}),
+        ...(params.commissionAgreementId
+          ? { commissionAgreement: new Types.ObjectId(params.commissionAgreementId) }
+          : {}),
+        compensationType: params.compensationType,
+        percentageRate:
+          params.compensationType === 'percentage' ? Number(params.percentageRate || 0) : undefined,
+        fixedAmountPaise: params.compensationType === 'fixed' ? fixedAmountPaise : undefined,
+        fixedAmountINR: params.compensationType === 'fixed' ? fromPaise(fixedAmountPaise) : undefined,
+        minWithdrawalPaise,
+        minWithdrawalINR: fromPaise(minWithdrawalPaise),
+        isEnabled: params.isEnabled !== undefined ? Boolean(params.isEnabled) : true,
+        isActive: true,
+        version: nextVersion,
+        effectiveFrom: start,
+        ...(params.effectiveTo ? { effectiveTo: params.effectiveTo } : {}),
+        notes: params.notes,
+        createdBy: new Types.ObjectId(params.actorId.toString()),
+        updatedBy: new Types.ObjectId(params.actorId.toString()),
+      });
+
+      await AuditLog.create({
+        actor: new Types.ObjectId(params.actorId.toString()),
+        actorRole: params.actorRole,
+        actorEmail: params.actorEmail,
+        action: 'BROKER_COMPENSATION_POLICY_UPSERTED',
+        entityType: 'BrokerCompensationPolicy',
+        entityId: policy._id.toString(),
+        details: {
+          scope: policy.scope,
+          version: policy.version,
+          compensationType: policy.compensationType,
+          percentageRate: policy.percentageRate,
+          fixedAmountPaise: policy.fixedAmountPaise,
+          isEnabled: policy.isEnabled,
+          effectiveFrom: policy.effectiveFrom,
+        },
+      });
+
+      return policy;
     });
-
-    await AuditLog.create({
-      actor: new Types.ObjectId(params.actorId.toString()),
-      actorRole: params.actorRole,
-      actorEmail: params.actorEmail,
-      action: 'BROKER_COMPENSATION_POLICY_UPSERTED',
-      entityType: 'BrokerCompensationPolicy',
-      entityId: policy._id.toString(),
-      details: {
-        scope: policy.scope,
-        version: policy.version,
-        compensationType: policy.compensationType,
-        percentageRate: policy.percentageRate,
-        fixedAmountPaise: policy.fixedAmountPaise,
-        isEnabled: policy.isEnabled,
-        effectiveFrom: policy.effectiveFrom,
-      },
-    });
-
-    return policy;
   }
 
   /**
@@ -229,78 +285,82 @@ export class BrokerCompensationService {
     commissionPaymentId: Types.ObjectId | string;
     actorId?: Types.ObjectId | string;
   }): Promise<{ credited: boolean; amountPaise: number; reason?: string }> {
-    const payment = await CommissionPayment.findById(params.commissionPaymentId);
-    if (!payment || !['VERIFIED', 'PARTIALLY_REFUNDED'].includes(payment.status)) {
-      return { credited: false, amountPaise: 0, reason: 'PAYMENT_NOT_VERIFIED' };
-    }
-
-    const agreement = await CommissionAgreement.findById(payment.agreement);
-    if (!agreement || !agreement.assignedBroker) {
-      return { credited: false, amountPaise: 0, reason: 'NO_ASSIGNED_BROKER' };
-    }
-
-    const brokerId = agreement.assignedBroker;
-    const collectedPrincipalPaise = payment.amountPaise || toPaise(payment.amount || 0);
-    if (collectedPrincipalPaise <= 0) {
-      return { credited: false, amountPaise: 0, reason: 'ZERO_PRINCIPAL' };
-    }
-
-    let gstExcludedPaise = 0;
-    if (payment.paymentTransactionRef) {
-      const tx = await PaymentTransaction.findById(payment.paymentTransactionRef)
-        .select('amountPaise')
-        .lean();
-      if (tx && tx.amountPaise > collectedPrincipalPaise) {
-        gstExcludedPaise = tx.amountPaise - collectedPrincipalPaise;
+    return atomic(async (afterCommit) => {
+      const idempotencyKey = `credit:${params.commissionPaymentId.toString()}`;
+      if (await BrokerEarningLedger.exists({ idempotencyKey }))
+        return { credited: false, amountPaise: 0, reason: 'DUPLICATE_IDEMPOTENT' };
+      const payment = await CommissionPayment.findById(params.commissionPaymentId);
+      if (!payment || !['VERIFIED', 'PARTIALLY_REFUNDED'].includes(payment.status)) {
+        return { credited: false, amountPaise: 0, reason: 'PAYMENT_NOT_VERIFIED' };
       }
-    }
 
-    const policy = await this.resolveEffectivePolicy({
-      brokerId,
-      dealId: agreement.deal,
-      atDate: payment.paymentDate || new Date(),
-    });
-    if (!policy) {
-      return { credited: false, amountPaise: 0, reason: 'NO_ACTIVE_POLICY' };
-    }
+      const agreement = await CommissionAgreement.findById(payment.agreement);
+      if (!agreement || !agreement.assignedBroker) {
+        return { credited: false, amountPaise: 0, reason: 'NO_ASSIGNED_BROKER' };
+      }
 
-    let earnedPaise = 0;
-    if (policy.compensationType === 'percentage') {
-      const rate = Number(policy.percentageRate || 0);
-      earnedPaise = Math.round((collectedPrincipalPaise * rate) / 100);
-    } else if (policy.compensationType === 'fixed') {
-      const fixedCapPaise = Number(policy.fixedAmountPaise || 0);
-      const expectedPaise = Math.max(
-        1,
-        agreement.expectedCommissionPaise || toPaise(agreement.expectedCommission || 0)
-      );
-      const priorCredits = await BrokerEarningLedger.find({
-        commissionAgreement: agreement._id,
-        entryType: 'EARNING_CREDIT',
-      })
-        .select('amountPaise collectedPrincipalPaise')
-        .lean();
-      const priorEarnedPaise = priorCredits.reduce((s, e) => s + Number(e.amountPaise || 0), 0);
-      const priorCollectedPaise = priorCredits.reduce(
-        (s, e) => s + Number(e.collectedPrincipalPaise || 0),
-        0
-      );
-      const cumulativeCollectedPaise = priorCollectedPaise + collectedPrincipalPaise;
-      const targetTotalPaise = Math.min(
-        fixedCapPaise,
-        Math.round((fixedCapPaise * cumulativeCollectedPaise) / expectedPaise)
-      );
-      earnedPaise = Math.max(0, targetTotalPaise - priorEarnedPaise);
-    }
+      const brokerId = agreement.assignedBroker;
+      const collectedPrincipalPaise = payment.amountPaise || toPaise(payment.amount || 0);
+      if (collectedPrincipalPaise <= 0) {
+        return { credited: false, amountPaise: 0, reason: 'ZERO_PRINCIPAL' };
+      }
 
-    if (earnedPaise <= 0) {
-      return { credited: false, amountPaise: 0, reason: 'ZERO_EARNED' };
-    }
+      let gstExcludedPaise = 0;
+      if (payment.paymentTransactionRef) {
+        const tx = await PaymentTransaction.findById(payment.paymentTransactionRef)
+          .select('amountPaise')
+          .lean();
+        if (tx && tx.amountPaise > collectedPrincipalPaise) {
+          gstExcludedPaise = tx.amountPaise - collectedPrincipalPaise;
+        }
+      }
 
-    const platformRetainedPaise = Math.max(0, collectedPrincipalPaise - earnedPaise);
-    const idempotencyKey = `credit:${payment._id.toString()}`;
+      const policy = await this.resolveEffectivePolicy({
+        brokerId,
+        dealId: agreement.deal,
+        atDate: payment.verifiedAt || payment.paymentDate || new Date(),
+      });
+      if (!policy) {
+        return { credited: false, amountPaise: 0, reason: 'NO_ACTIVE_POLICY' };
+      }
 
-    try {
+      let earnedPaise = 0;
+      if (policy.compensationType === 'percentage') {
+        const rate = Number(policy.percentageRate || 0);
+        earnedPaise = fraction(collectedPrincipalPaise, Math.round(rate * 1000000), 100000000);
+      } else if (policy.compensationType === 'fixed') {
+        const fixedCapPaise = Number(policy.fixedAmountPaise || 0);
+        const expectedPaise = Math.max(
+          1,
+          agreement.expectedCommissionPaise || toPaise(agreement.expectedCommission || 0),
+        );
+        const priorCredits = await BrokerEarningLedger.find({
+          commissionAgreement: agreement._id,
+          entryType: 'EARNING_CREDIT',
+        })
+          .select('amountPaise collectedPrincipalPaise')
+          .lean();
+        const priorEarnedPaise = priorCredits.reduce((s, e) => s + Number(e.amountPaise || 0), 0);
+        const priorCollectedPaise = priorCredits.reduce(
+          (s, e) => s + Number(e.collectedPrincipalPaise || 0),
+          0,
+        );
+        const cumulativeCollectedPaise = priorCollectedPaise + collectedPrincipalPaise;
+        const targetTotalPaise = Math.min(
+          fixedCapPaise,
+          fraction(
+            Math.min(fixedCapPaise, expectedPaise),
+            Math.min(cumulativeCollectedPaise, expectedPaise),
+            expectedPaise,
+          ),
+        );
+        earnedPaise = Math.min(collectedPrincipalPaise, Math.max(0, targetTotalPaise - priorEarnedPaise));
+      }
+
+      // Keep zero-share installments in the cumulative fixed-award base.
+
+      const platformRetainedPaise = Math.max(0, collectedPrincipalPaise - earnedPaise);
+
       await BrokerEarningLedger.create({
         broker: brokerId,
         entryType: 'EARNING_CREDIT',
@@ -325,54 +385,57 @@ export class BrokerCompensationService {
         idempotencyKey,
         ...(params.actorId ? { createdBy: new Types.ObjectId(params.actorId.toString()) } : {}),
       });
-    } catch (err: any) {
-      if (err?.code === 11000) {
-        return { credited: false, amountPaise: 0, reason: 'DUPLICATE_IDEMPOTENT' };
-      }
-      throw err;
-    }
 
-    await BrokerWallet.findOneAndUpdate(
-      { broker: brokerId },
-      {
-        $inc: {
-          totalEarnedPaise: earnedPaise,
-          availableBalancePaise: earnedPaise,
+      await BrokerWallet.findOneAndUpdate(
+        { broker: brokerId },
+        {
+          $inc: {
+            totalEarnedPaise: earnedPaise,
+            availableBalancePaise: earnedPaise,
+          },
+          $set: { lastLedgerEntryAt: new Date(), currency: 'INR' },
         },
-        $set: { lastLedgerEntryAt: new Date(), currency: 'INR' },
-      },
-      { upsert: true, new: true }
-    );
+        { upsert: true, new: true },
+      );
 
-    try {
-      const brokerUser = await User.findById(brokerId).select('fullName email').lean();
-      await NotificationService.createNotification({
-        recipient: brokerId,
-        type: 'broker_earning_credited',
-        title: `Earnings Credited: ₹${fromPaise(earnedPaise).toLocaleString('en-IN')}`,
-        message: `Your broker compensation of ₹${fromPaise(earnedPaise).toLocaleString('en-IN')} from ${agreement.agreementNumber} (Principal ₹${fromPaise(collectedPrincipalPaise).toLocaleString('en-IN')}, excl. GST) is now available for payout.`,
-        actionUrl: '/dashboard/brokerage',
+      afterCommit(async () => {
+        try {
+          const brokerUser = await User.findById(brokerId).select('fullName email').lean();
+          await NotificationService.createNotification({
+            recipient: brokerId,
+            type: 'broker_earning_credited',
+            title: `Earnings Credited: ₹${fromPaise(earnedPaise).toLocaleString('en-IN')}`,
+            message: `Your broker compensation of ₹${fromPaise(earnedPaise).toLocaleString('en-IN')} from ${agreement.agreementNumber} (Principal ₹${fromPaise(collectedPrincipalPaise).toLocaleString('en-IN')}, excl. GST) is now available for payout.`,
+            actionUrl: '/dashboard/brokerage',
+          });
+          if (brokerUser?.email) {
+            await EmailService.sendFinancialEventEmail({
+              to: brokerUser.email,
+              subject: `FranchiseBridge Earnings Credited: ₹${fromPaise(earnedPaise).toLocaleString('en-IN')}`,
+              headline: 'Broker Commission Share Credited',
+              summary: `Verified commission collection on ${agreement.agreementNumber} has accrued to your available payout balance.`,
+              details: [
+                { label: 'Agreement', value: agreement.agreementNumber },
+                {
+                  label: 'Collected Principal (Excl. GST)',
+                  value: `INR ${fromPaise(collectedPrincipalPaise).toLocaleString('en-IN')}`,
+                },
+                {
+                  label: 'Broker Earnings Credited',
+                  value: `INR ${fromPaise(earnedPaise).toLocaleString('en-IN')}`,
+                },
+              ],
+              ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
+              ctaLabel: 'View My Earnings',
+            });
+          }
+        } catch {
+          // Never roll back ledger credit on notification failure
+        }
       });
-      if (brokerUser?.email) {
-        await EmailService.sendFinancialEventEmail({
-          to: brokerUser.email,
-          subject: `FranchiseBridge Earnings Credited: ₹${fromPaise(earnedPaise).toLocaleString('en-IN')}`,
-          headline: 'Broker Commission Share Credited',
-          summary: `Verified commission collection on ${agreement.agreementNumber} has accrued to your available payout balance.`,
-          details: [
-            { label: 'Agreement', value: agreement.agreementNumber },
-            { label: 'Collected Principal (Excl. GST)', value: `INR ${fromPaise(collectedPrincipalPaise).toLocaleString('en-IN')}` },
-            { label: 'Broker Earnings Credited', value: `INR ${fromPaise(earnedPaise).toLocaleString('en-IN')}` },
-          ],
-          ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
-          ctaLabel: 'View My Earnings',
-        });
-      }
-    } catch {
-      // Never roll back ledger credit on notification failure
-    }
 
-    return { credited: true, amountPaise: earnedPaise };
+      return { credited: true, amountPaise: earnedPaise };
+    });
   }
 
   /**
@@ -386,41 +449,54 @@ export class BrokerCompensationService {
     reason: string;
     actorId?: Types.ObjectId | string;
   }): Promise<{ reversed: boolean; amountPaise: number; reason?: string }> {
-    const originalCredit = await BrokerEarningLedger.findOne({
-      commissionPayment: new Types.ObjectId(params.commissionPaymentId.toString()),
-      entryType: 'EARNING_CREDIT',
-    }).lean();
+    return atomic(async (afterCommit) => {
+      const idempotencyKey = `reversal:${params.commissionPaymentId.toString()}:${params.refundId}`;
+      if (await BrokerEarningLedger.exists({ idempotencyKey }))
+        return { reversed: false, amountPaise: 0, reason: 'DUPLICATE_IDEMPOTENT' };
+      const originalCredit = await BrokerEarningLedger.findOne({
+        commissionPayment: new Types.ObjectId(params.commissionPaymentId.toString()),
+        entryType: 'EARNING_CREDIT',
+      }).lean();
 
-    if (!originalCredit || originalCredit.amountPaise <= 0) {
-      return { reversed: false, amountPaise: 0, reason: 'NO_PRIOR_EARNING' };
-    }
+      if (!originalCredit || originalCredit.amountPaise < 0) {
+        return { reversed: false, amountPaise: 0, reason: 'NO_PRIOR_EARNING' };
+      }
 
-    const priorReversals = await BrokerEarningLedger.find({
-      commissionPayment: new Types.ObjectId(params.commissionPaymentId.toString()),
-      entryType: 'REFUND_REVERSAL',
-    })
-      .select('amountPaise')
-      .lean();
-    const alreadyReversedPaise = priorReversals.reduce(
-      (s, e) => s + Math.abs(Number(e.amountPaise || 0)),
-      0
-    );
-    const maxReversiblePaise = Math.max(0, originalCredit.amountPaise - alreadyReversedPaise);
-    if (maxReversiblePaise <= 0) {
-      return { reversed: false, amountPaise: 0, reason: 'ALREADY_FULLY_REVERSED' };
-    }
+      const priorReversals = await BrokerEarningLedger.find({
+        commissionPayment: new Types.ObjectId(params.commissionPaymentId.toString()),
+        entryType: 'REFUND_REVERSAL',
+      })
+        .select('amountPaise collectedPrincipalPaise')
+        .lean();
+      const alreadyReversedPaise = priorReversals.reduce(
+        (s, e) => s + Math.abs(Number(e.amountPaise || 0)),
+        0,
+      );
+      const maxReversiblePaise = Math.max(0, originalCredit.amountPaise - alreadyReversedPaise);
+      if (maxReversiblePaise < 0) {
+        return { reversed: false, amountPaise: 0, reason: 'ALREADY_FULLY_REVERSED' };
+      }
 
-    const basePrincipal = Math.max(1, Number(originalCredit.collectedPrincipalPaise || params.refundPrincipalPaise));
-    const proportional = Math.round(
-      (originalCredit.amountPaise * Math.max(0, params.refundPrincipalPaise)) / basePrincipal
-    );
-    const reversalPaise = Math.min(maxReversiblePaise, proportional);
-    if (reversalPaise <= 0) {
-      return { reversed: false, amountPaise: 0, reason: 'ZERO_REVERSAL' };
-    }
+      const basePrincipal = Math.max(
+        1,
+        Number(originalCredit.collectedPrincipalPaise || params.refundPrincipalPaise),
+      );
+      const previousPrincipal = priorReversals.reduce(
+        (sum, row) => sum + (row.collectedPrincipalPaise || 0),
+        0,
+      );
+      const refunded = previousPrincipal + params.refundPrincipalPaise;
+      if (!Number.isSafeInteger(refunded) || params.refundPrincipalPaise <= 0 || refunded > basePrincipal)
+        throw new Error('Refund exceeds remaining principal or is invalid.');
+      // Cumulative rounding keeps split refunds identical to a single full refund.
+      const reversalPaise = Math.max(
+        0,
+        Math.min(
+          maxReversiblePaise,
+          fraction(originalCredit.amountPaise, refunded, basePrincipal) - alreadyReversedPaise,
+        ),
+      );
 
-    const idempotencyKey = `reversal:${params.commissionPaymentId.toString()}:${params.refundId}`;
-    try {
       await BrokerEarningLedger.create({
         broker: originalCredit.broker,
         entryType: 'REFUND_REVERSAL',
@@ -435,58 +511,58 @@ export class BrokerCompensationService {
         ...(params.actorId ? { createdBy: new Types.ObjectId(params.actorId.toString()) } : {}),
         metadata: { refundId: params.refundId },
       });
-    } catch (err: any) {
-      if (err?.code === 11000) {
-        return { reversed: false, amountPaise: 0, reason: 'DUPLICATE_IDEMPOTENT' };
-      }
-      throw err;
-    }
 
-    const updatedWallet = await BrokerWallet.findOneAndUpdate(
-      { broker: originalCredit.broker },
-      {
-        $inc: {
-          refundAdjustmentPaise: reversalPaise,
-          availableBalancePaise: -reversalPaise,
+      const updatedWallet = await BrokerWallet.findOneAndUpdate(
+        { broker: originalCredit.broker },
+        {
+          $inc: {
+            refundAdjustmentPaise: reversalPaise,
+            availableBalancePaise: -reversalPaise,
+          },
+          $set: { lastLedgerEntryAt: new Date() },
         },
-        $set: { lastLedgerEntryAt: new Date() },
-      },
-      { upsert: true, new: true }
-    );
+        { upsert: true, new: true },
+      );
 
-    try {
-      const brokerUser = await User.findById(originalCredit.broker).select('fullName email').lean();
-      const hasDeficit = (updatedWallet?.availableBalancePaise || 0) < 0;
-      await NotificationService.createNotification({
-        recipient: originalCredit.broker,
-        type: 'broker_refund_adjustment',
-        title: `Refund Adjustment: -₹${fromPaise(reversalPaise).toLocaleString('en-IN')}`,
-        message: `A proportional reversal of ₹${fromPaise(reversalPaise).toLocaleString('en-IN')} was recorded due to a customer commission refund (${params.refundId}).${hasDeficit ? ' Your wallet currently carries a negative clawback balance.' : ''}`,
-        actionUrl: '/dashboard/brokerage',
+      afterCommit(async () => {
+        try {
+          const brokerUser = await User.findById(originalCredit.broker).select('fullName email').lean();
+          const hasDeficit = (updatedWallet?.availableBalancePaise || 0) < 0;
+          await NotificationService.createNotification({
+            recipient: originalCredit.broker,
+            type: 'broker_refund_adjustment',
+            title: `Refund Adjustment: -₹${fromPaise(reversalPaise).toLocaleString('en-IN')}`,
+            message: `A proportional reversal of ₹${fromPaise(reversalPaise).toLocaleString('en-IN')} was recorded due to a customer commission refund (${params.refundId}).${hasDeficit ? ' Your wallet currently carries a negative clawback balance.' : ''}`,
+            actionUrl: '/dashboard/brokerage',
+          });
+          if (brokerUser?.email) {
+            await EmailService.sendFinancialEventEmail({
+              to: brokerUser.email,
+              subject: `FranchiseBridge Refund Adjustment: -₹${fromPaise(reversalPaise).toLocaleString('en-IN')}`,
+              headline: 'Broker Earnings Reversal Recorded',
+              summary: `A customer refund (${params.refundId}) triggered a proportional broker share adjustment.`,
+              details: [
+                { label: 'Refund Reference', value: params.refundId },
+                {
+                  label: 'Adjustment Amount',
+                  value: `-INR ${fromPaise(reversalPaise).toLocaleString('en-IN')}`,
+                },
+                {
+                  label: 'Updated Available Balance',
+                  value: `INR ${fromPaise(updatedWallet?.availableBalancePaise || 0).toLocaleString('en-IN')}`,
+                },
+              ],
+              ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
+              ctaLabel: 'Review Earnings Ledger',
+            });
+          }
+        } catch {
+          // Do not fail reversal on notification error
+        }
       });
-      if (brokerUser?.email) {
-        await EmailService.sendFinancialEventEmail({
-          to: brokerUser.email,
-          subject: `FranchiseBridge Refund Adjustment: -₹${fromPaise(reversalPaise).toLocaleString('en-IN')}`,
-          headline: 'Broker Earnings Reversal Recorded',
-          summary: `A customer refund (${params.refundId}) triggered a proportional broker share adjustment.`,
-          details: [
-            { label: 'Refund Reference', value: params.refundId },
-            { label: 'Adjustment Amount', value: `-INR ${fromPaise(reversalPaise).toLocaleString('en-IN')}` },
-            {
-              label: 'Updated Available Balance',
-              value: `INR ${fromPaise(updatedWallet?.availableBalancePaise || 0).toLocaleString('en-IN')}`,
-            },
-          ],
-          ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
-          ctaLabel: 'Review Earnings Ledger',
-        });
-      }
-    } catch {
-      // Do not fail reversal on notification error
-    }
 
-    return { reversed: true, amountPaise: reversalPaise };
+      return { reversed: true, amountPaise: reversalPaise };
+    });
   }
 
   /**
@@ -506,62 +582,69 @@ export class BrokerCompensationService {
     notes?: string;
     idempotencyKey?: string;
   }): Promise<IBrokerPayoutRequest> {
-    const brokerObjId = new Types.ObjectId(params.brokerId.toString());
-    const requestedAmountPaise = toPaise(Number(params.amountINR || 0));
-    if (requestedAmountPaise <= 0) {
-      const err: any = new Error('Payout request amount must be greater than ₹0.');
-      err.statusCode = 400;
-      throw err;
-    }
+    return atomic(async (afterCommit) => {
+      const brokerObjId = new Types.ObjectId(params.brokerId.toString());
+      const requestedAmountPaise = toPaise(Number(params.amountINR || 0));
+      if (!Number.isSafeInteger(requestedAmountPaise) || requestedAmountPaise <= 0) {
+        const err: any = new Error('Payout request amount must be greater than ₹0.');
+        err.statusCode = 400;
+        throw err;
+      }
 
-    const minWithdrawalPaise = await this.getMinWithdrawalPaise(brokerObjId);
-    if (requestedAmountPaise < minWithdrawalPaise) {
-      const err: any = new Error(
-        `Minimum withdrawal amount is ₹${fromPaise(minWithdrawalPaise).toLocaleString('en-IN')}.`
-      );
-      err.statusCode = 400;
-      err.code = 'BELOW_MIN_WITHDRAWAL';
-      throw err;
-    }
+      const minWithdrawalPaise = await this.getMinWithdrawalPaise(brokerObjId);
+      if (requestedAmountPaise < minWithdrawalPaise) {
+        const err: any = new Error(
+          `Minimum withdrawal amount is ₹${fromPaise(minWithdrawalPaise).toLocaleString('en-IN')}.`,
+        );
+        err.statusCode = 400;
+        err.code = 'BELOW_MIN_WITHDRAWAL';
+        throw err;
+      }
 
-    if (params.idempotencyKey) {
-      const existing = await BrokerPayoutRequest.findOne({
-        broker: brokerObjId,
-        idempotencyKey: params.idempotencyKey.trim(),
-      });
-      if (existing) return existing;
-    }
+      if (params.idempotencyKey) {
+        const existing = await BrokerPayoutRequest.findOne({
+          broker: brokerObjId,
+          idempotencyKey: params.idempotencyKey.trim(),
+        });
+        if (existing) {
+          if (
+            existing.requestedAmountPaise !== requestedAmountPaise ||
+            existing.bankDetailsSnapshot.accountNumberMasked !==
+              maskBankAccountNumber(params.bankDetails.accountNumber) ||
+            existing.bankDetailsSnapshot.upiIdMasked !== maskUpiId(params.bankDetails.upiId)
+          )
+            throw Object.assign(new Error('Request key already used with another amount.'), {
+              statusCode: 409,
+            });
+          return existing;
+        }
+      }
 
-    // Atomic balance check & reservation: prevents concurrent requests from exceeding available balance
-    const reservedWallet = await BrokerWallet.findOneAndUpdate(
-      {
-        broker: brokerObjId,
-        availableBalancePaise: { $gte: requestedAmountPaise },
-      },
-      {
-        $inc: {
-          availableBalancePaise: -requestedAmountPaise,
-          pendingPayoutPaise: requestedAmountPaise,
+      // Atomic balance check & reservation: prevents concurrent requests from exceeding available balance
+      const reservedWallet = await BrokerWallet.findOneAndUpdate(
+        {
+          broker: brokerObjId,
+          availableBalancePaise: { $gte: requestedAmountPaise },
         },
-        $set: { lastLedgerEntryAt: new Date() },
-      },
-      { new: true }
-    );
+        {
+          $inc: {
+            availableBalancePaise: -requestedAmountPaise,
+            pendingPayoutPaise: requestedAmountPaise,
+          },
+          $set: { lastLedgerEntryAt: new Date() },
+        },
+        { new: true },
+      );
 
-    if (!reservedWallet) {
-      const err: any = new Error('Insufficient available broker balance for this payout request.');
-      err.statusCode = 400;
-      err.code = 'INSUFFICIENT_AVAILABLE_BALANCE';
-      throw err;
-    }
+      if (!reservedWallet) {
+        const err: any = new Error('Insufficient available broker balance for this payout request.');
+        err.statusCode = 400;
+        err.code = 'INSUFFICIENT_AVAILABLE_BALANCE';
+        throw err;
+      }
 
-    const payoutNumber = `PO-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(
-      1000 + Math.random() * 9000
-    )}`;
-
-    let payout: IBrokerPayoutRequest;
-    try {
-      payout = await BrokerPayoutRequest.create({
+      const payoutNumber = 'PO-' + new Types.ObjectId().toHexString().toUpperCase();
+      const payout = await BrokerPayoutRequest.create({
         payoutNumber,
         broker: brokerObjId,
         requestedAmountPaise,
@@ -578,73 +661,65 @@ export class BrokerCompensationService {
         notes: params.notes?.trim(),
         ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey.trim() } : {}),
       });
-    } catch (createErr) {
-      // Roll back reservation if insert fails (e.g. duplicate idempotencyKey)
-      await BrokerWallet.updateOne(
-        { broker: brokerObjId },
-        {
-          $inc: {
-            availableBalancePaise: requestedAmountPaise,
-            pendingPayoutPaise: -requestedAmountPaise,
-          },
-        }
-      ).catch(() => null);
-      throw createErr;
-    }
-
-    await BrokerEarningLedger.create({
-      broker: brokerObjId,
-      entryType: 'PAYOUT_RESERVE',
-      payoutRequest: payout._id,
-      amountPaise: -requestedAmountPaise,
-      amountINR: -fromPaise(requestedAmountPaise),
-      description: `Payout balance reserved (${payout.payoutNumber})`,
-      idempotencyKey: `payout_reserve:${payout._id.toString()}`,
-      createdBy: brokerObjId,
-    }).catch(() => null);
-
-    const brokerUser = await User.findById(brokerObjId).select('fullName email').lean();
-    await AuditLog.create({
-      actor: brokerObjId,
-      actorRole: 'broker',
-      actorEmail: params.actorEmail || brokerUser?.email || 'broker@franchisebridge.com',
-      action: 'BROKER_PAYOUT_REQUESTED',
-      entityType: 'BrokerPayoutRequest',
-      entityId: payout._id.toString(),
-      details: {
-        payoutNumber: payout.payoutNumber,
-        requestedAmountPaise,
-        accountNumberMasked: payout.bankDetailsSnapshot.accountNumberMasked,
-      },
-    });
-
-    try {
-      await NotificationService.createNotification({
-        recipient: brokerObjId,
-        type: 'payout_requested',
-        title: `Payout Requested: ${payout.payoutNumber}`,
-        message: `Your withdrawal request of ₹${fromPaise(requestedAmountPaise).toLocaleString('en-IN')} has been submitted for administrative review.`,
-        actionUrl: '/dashboard/brokerage',
+      await BrokerEarningLedger.create({
+        broker: brokerObjId,
+        entryType: 'PAYOUT_RESERVE',
+        payoutRequest: payout._id,
+        amountPaise: -requestedAmountPaise,
+        amountINR: -fromPaise(requestedAmountPaise),
+        description: `Payout balance reserved (${payout.payoutNumber})`,
+        idempotencyKey: `payout_reserve:${payout._id.toString()}`,
+        createdBy: brokerObjId,
       });
-      if (brokerUser?.email) {
-        await EmailService.sendFinancialEventEmail({
-          to: brokerUser.email,
-          subject: `Payout Request Received: ${payout.payoutNumber}`,
-          headline: `Payout Request ${payout.payoutNumber} Submitted`,
-          summary: 'Your broker payout request is queued for admin review.',
-          details: [
-            { label: 'Payout Number', value: payout.payoutNumber },
-            { label: 'Amount Requested', value: `INR ${fromPaise(requestedAmountPaise).toLocaleString('en-IN')}` },
-          ],
-          ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
-          ctaLabel: 'Track Payout',
-        });
-      }
-    } catch {
-      // Non-fatal
-    }
 
-    return payout;
+      const brokerUser = await User.findById(brokerObjId).select('fullName email').lean();
+      await AuditLog.create({
+        actor: brokerObjId,
+        actorRole: 'broker',
+        actorEmail: params.actorEmail || brokerUser?.email || 'broker@franchisebridge.com',
+        action: 'BROKER_PAYOUT_REQUESTED',
+        entityType: 'BrokerPayoutRequest',
+        entityId: payout._id.toString(),
+        details: {
+          payoutNumber: payout.payoutNumber,
+          requestedAmountPaise,
+          accountNumberMasked: payout.bankDetailsSnapshot.accountNumberMasked,
+        },
+      });
+
+      afterCommit(async () => {
+        try {
+          await NotificationService.createNotification({
+            recipient: brokerObjId,
+            type: 'payout_requested',
+            title: `Payout Requested: ${payout.payoutNumber}`,
+            message: `Your withdrawal request of ₹${fromPaise(requestedAmountPaise).toLocaleString('en-IN')} has been submitted for administrative review.`,
+            actionUrl: '/dashboard/brokerage',
+          });
+          if (brokerUser?.email) {
+            await EmailService.sendFinancialEventEmail({
+              to: brokerUser.email,
+              subject: `Payout Request Received: ${payout.payoutNumber}`,
+              headline: `Payout Request ${payout.payoutNumber} Submitted`,
+              summary: 'Your broker payout request is queued for admin review.',
+              details: [
+                { label: 'Payout Number', value: payout.payoutNumber },
+                {
+                  label: 'Amount Requested',
+                  value: `INR ${fromPaise(requestedAmountPaise).toLocaleString('en-IN')}`,
+                },
+              ],
+              ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
+              ctaLabel: 'Track Payout',
+            });
+          }
+        } catch {
+          // Non-fatal
+        }
+      });
+
+      return payout;
+    });
   }
 
   /**
@@ -656,61 +731,64 @@ export class BrokerCompensationService {
     actorEmail?: string;
     reason?: string;
   }): Promise<IBrokerPayoutRequest> {
-    const updated = await BrokerPayoutRequest.findOneAndUpdate(
-      {
-        _id: new Types.ObjectId(params.payoutId),
-        broker: new Types.ObjectId(params.brokerId.toString()),
-        status: 'REQUESTED',
-      },
-      {
-        $set: {
-          status: 'CANCELLED',
-          cancelledAt: new Date(),
-          cancelReason: params.reason?.trim() || 'Cancelled by broker before approval',
+    return atomic(async (afterCommit) => {
+      const updated = await BrokerPayoutRequest.findOneAndUpdate(
+        {
+          _id: new Types.ObjectId(params.payoutId),
+          broker: new Types.ObjectId(params.brokerId.toString()),
+          status: 'REQUESTED',
         },
-      },
-      { new: true }
-    );
-    if (!updated) {
-      const err: any = new Error('Payout request not found or can no longer be cancelled.');
-      err.statusCode = 409;
-      throw err;
-    }
-
-    await BrokerWallet.updateOne(
-      { broker: updated.broker },
-      {
-        $inc: {
-          pendingPayoutPaise: -updated.requestedAmountPaise,
-          availableBalancePaise: updated.requestedAmountPaise,
+        {
+          $set: {
+            status: 'CANCELLED',
+            cancelledAt: new Date(),
+            cancelReason: params.reason?.trim() || 'Cancelled by broker before approval',
+          },
         },
-        $set: { lastLedgerEntryAt: new Date() },
+        { new: true },
+      );
+      if (!updated) {
+        const err: any = new Error('Payout request not found or can no longer be cancelled.');
+        err.statusCode = 409;
+        throw err;
       }
-    );
 
-    await BrokerEarningLedger.create({
-      broker: updated.broker,
-      entryType: 'PAYOUT_RELEASE',
-      payoutRequest: updated._id,
-      amountPaise: updated.requestedAmountPaise,
-      amountINR: fromPaise(updated.requestedAmountPaise),
-      description: `Payout reservation released on cancellation (${updated.payoutNumber})`,
-      idempotencyKey: `payout_release:${updated._id.toString()}`,
-      createdBy: new Types.ObjectId(params.brokerId.toString()),
-    }).catch(() => null);
+      const movement = await BrokerWallet.updateOne(
+        { broker: updated.broker, pendingPayoutPaise: { $gte: updated.requestedAmountPaise } },
+        {
+          $inc: {
+            pendingPayoutPaise: -updated.requestedAmountPaise,
+            availableBalancePaise: updated.requestedAmountPaise,
+          },
+          $set: { lastLedgerEntryAt: new Date() },
+        },
+      );
+      if (movement.matchedCount !== 1) throw new Error('Insufficient reserved payout balance.');
 
-    const brokerUser = await User.findById(params.brokerId).select('email').lean();
-    await AuditLog.create({
-      actor: new Types.ObjectId(params.brokerId.toString()),
-      actorRole: 'broker',
-      actorEmail: params.actorEmail || brokerUser?.email || 'broker@franchisebridge.com',
-      action: 'BROKER_PAYOUT_CANCELLED',
-      entityType: 'BrokerPayoutRequest',
-      entityId: updated._id.toString(),
-      details: { payoutNumber: updated.payoutNumber, reason: updated.cancelReason },
+      await BrokerEarningLedger.create({
+        broker: updated.broker,
+        entryType: 'PAYOUT_RELEASE',
+        payoutRequest: updated._id,
+        amountPaise: updated.requestedAmountPaise,
+        amountINR: fromPaise(updated.requestedAmountPaise),
+        description: `Payout reservation released on cancellation (${updated.payoutNumber})`,
+        idempotencyKey: `payout_release:${updated._id.toString()}`,
+        createdBy: new Types.ObjectId(params.brokerId.toString()),
+      });
+
+      const brokerUser = await User.findById(params.brokerId).select('email').lean();
+      await AuditLog.create({
+        actor: new Types.ObjectId(params.brokerId.toString()),
+        actorRole: 'broker',
+        actorEmail: params.actorEmail || brokerUser?.email || 'broker@franchisebridge.com',
+        action: 'BROKER_PAYOUT_CANCELLED',
+        entityType: 'BrokerPayoutRequest',
+        entityId: updated._id.toString(),
+        details: { payoutNumber: updated.payoutNumber, reason: updated.cancelReason },
+      });
+
+      return updated;
     });
-
-    return updated;
   }
 
   /**
@@ -723,91 +801,100 @@ export class BrokerCompensationService {
     actorEmail?: string;
     notes?: string;
   }): Promise<IBrokerPayoutRequest> {
-    const existing = await BrokerPayoutRequest.findById(params.payoutId);
-    if (!existing || existing.status !== 'REQUESTED') {
-      const err: any = new Error('Payout request is not in REQUESTED status.');
-      err.statusCode = 409;
-      throw err;
-    }
+    return atomic(async (afterCommit) => {
+      if (!params.notes?.trim()) throw new Error('Approval reason is required.');
+      const existing = await BrokerPayoutRequest.findById(params.payoutId);
+      if (!existing || existing.status !== 'REQUESTED') {
+        const err: any = new Error('Payout request is not in REQUESTED status.');
+        err.statusCode = 409;
+        throw err;
+      }
 
-    const wallet = await this.ensureWallet(existing.broker);
-    if (wallet.availableBalancePaise < 0) {
-      const err: any = new Error(
-        `Cannot approve payout while broker has a refund clawback deficit of ₹${fromPaise(
-          Math.abs(wallet.availableBalancePaise)
-        ).toLocaleString('en-IN')}. Reject the request to release funds against the deficit.`
+      const wallet = await this.ensureWallet(existing.broker);
+      if (wallet.availableBalancePaise < 0) {
+        const err: any = new Error(
+          `Cannot approve payout while broker has a refund clawback deficit of ₹${fromPaise(
+            Math.abs(wallet.availableBalancePaise),
+          ).toLocaleString('en-IN')}. Reject the request to release funds against the deficit.`,
+        );
+        err.statusCode = 409;
+        err.code = 'REFUND_CLAWBACK_DEFICIT';
+        throw err;
+      }
+
+      const approved = await BrokerPayoutRequest.findOneAndUpdate(
+        { _id: existing._id, status: 'REQUESTED' },
+        {
+          $set: {
+            status: 'APPROVED',
+            reviewedBy: new Types.ObjectId(params.actorId.toString()),
+            reviewedAt: new Date(),
+            ...(params.notes ? { approvalNotes: params.notes.trim() } : {}),
+          },
+        },
+        { new: true },
       );
-      err.statusCode = 409;
-      err.code = 'REFUND_CLAWBACK_DEFICIT';
-      throw err;
-    }
-
-    const approved = await BrokerPayoutRequest.findOneAndUpdate(
-      { _id: existing._id, status: 'REQUESTED' },
-      {
-        $set: {
-          status: 'APPROVED',
-          reviewedBy: new Types.ObjectId(params.actorId.toString()),
-          reviewedAt: new Date(),
-          ...(params.notes ? { approvalNotes: params.notes.trim() } : {}),
-        },
-      },
-      { new: true }
-    );
-    if (!approved) {
-      const err: any = new Error('Payout request was already processed concurrently.');
-      err.statusCode = 409;
-      throw err;
-    }
-
-    await BrokerWallet.updateOne(
-      { broker: approved.broker },
-      {
-        $inc: {
-          pendingPayoutPaise: -approved.requestedAmountPaise,
-          approvedPayoutPaise: approved.requestedAmountPaise,
-        },
+      if (!approved) {
+        const err: any = new Error('Payout request was already processed concurrently.');
+        err.statusCode = 409;
+        throw err;
       }
-    );
 
-    await AuditLog.create({
-      actor: new Types.ObjectId(params.actorId.toString()),
-      actorRole: params.actorRole,
-      actorEmail: params.actorEmail,
-      action: 'BROKER_PAYOUT_APPROVED',
-      entityType: 'BrokerPayoutRequest',
-      entityId: approved._id.toString(),
-      details: { payoutNumber: approved.payoutNumber, amountPaise: approved.requestedAmountPaise },
-    });
+      const movement = await BrokerWallet.updateOne(
+        { broker: approved.broker, pendingPayoutPaise: { $gte: approved.requestedAmountPaise } },
+        {
+          $inc: {
+            pendingPayoutPaise: -approved.requestedAmountPaise,
+            approvedPayoutPaise: approved.requestedAmountPaise,
+          },
+        },
+      );
+      if (movement.matchedCount !== 1) throw new Error('Insufficient reserved payout balance.');
 
-    try {
-      const brokerUser = await User.findById(approved.broker).select('fullName email').lean();
-      await NotificationService.createNotification({
-        recipient: approved.broker,
-        type: 'payout_approved',
-        title: `Payout Approved: ${approved.payoutNumber}`,
-        message: `Your payout request of ₹${fromPaise(approved.requestedAmountPaise).toLocaleString('en-IN')} has been approved and is queued for bank settlement.`,
-        actionUrl: '/dashboard/brokerage',
+      await AuditLog.create({
+        actor: new Types.ObjectId(params.actorId.toString()),
+        actorRole: params.actorRole,
+        actorEmail: params.actorEmail,
+        action: 'BROKER_PAYOUT_APPROVED',
+        entityType: 'BrokerPayoutRequest',
+        entityId: approved._id.toString(),
+        details: { payoutNumber: approved.payoutNumber, amountPaise: approved.requestedAmountPaise },
       });
-      if (brokerUser?.email) {
-        await EmailService.sendFinancialEventEmail({
-          to: brokerUser.email,
-          subject: `Payout Approved: ${approved.payoutNumber}`,
-          headline: `Payout Request ${approved.payoutNumber} Approved`,
-          summary: 'Your withdrawal request has been approved for manual bank settlement.',
-          details: [
-            { label: 'Payout Number', value: approved.payoutNumber },
-            { label: 'Approved Amount', value: `INR ${fromPaise(approved.requestedAmountPaise).toLocaleString('en-IN')}` },
-          ],
-          ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
-          ctaLabel: 'View Payout Status',
-        });
-      }
-    } catch {
-      // Non-fatal
-    }
 
-    return approved;
+      afterCommit(async () => {
+        try {
+          const brokerUser = await User.findById(approved.broker).select('fullName email').lean();
+          await NotificationService.createNotification({
+            recipient: approved.broker,
+            type: 'payout_approved',
+            title: `Payout Approved: ${approved.payoutNumber}`,
+            message: `Your payout request of ₹${fromPaise(approved.requestedAmountPaise).toLocaleString('en-IN')} has been approved and is queued for bank settlement.`,
+            actionUrl: '/dashboard/brokerage',
+          });
+          if (brokerUser?.email) {
+            await EmailService.sendFinancialEventEmail({
+              to: brokerUser.email,
+              subject: `Payout Approved: ${approved.payoutNumber}`,
+              headline: `Payout Request ${approved.payoutNumber} Approved`,
+              summary: 'Your withdrawal request has been approved for manual bank settlement.',
+              details: [
+                { label: 'Payout Number', value: approved.payoutNumber },
+                {
+                  label: 'Approved Amount',
+                  value: `INR ${fromPaise(approved.requestedAmountPaise).toLocaleString('en-IN')}`,
+                },
+              ],
+              ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
+              ctaLabel: 'View Payout Status',
+            });
+          }
+        } catch {
+          // Non-fatal
+        }
+      });
+
+      return approved;
+    });
   }
 
   /**
@@ -820,92 +907,100 @@ export class BrokerCompensationService {
     actorEmail?: string;
     reason: string;
   }): Promise<IBrokerPayoutRequest> {
-    if (!params.reason || !params.reason.trim()) {
-      const err: any = new Error('Rejection reason is mandatory.');
-      err.statusCode = 400;
-      throw err;
-    }
-
-    const prev = await BrokerPayoutRequest.findOneAndUpdate(
-      { _id: new Types.ObjectId(params.payoutId), status: { $in: ['REQUESTED', 'APPROVED'] } },
-      {
-        $set: {
-          status: 'REJECTED',
-          reviewedBy: new Types.ObjectId(params.actorId.toString()),
-          reviewedAt: new Date(),
-          rejectionReason: params.reason.trim(),
-        },
-      },
-      { new: false }
-    );
-    if (!prev) {
-      const err: any = new Error('Payout request not found or already finalized.');
-      err.statusCode = 409;
-      throw err;
-    }
-
-    const decField = prev.status === 'APPROVED' ? 'approvedPayoutPaise' : 'pendingPayoutPaise';
-    await BrokerWallet.updateOne(
-      { broker: prev.broker },
-      {
-        $inc: {
-          [decField]: -prev.requestedAmountPaise,
-          availableBalancePaise: prev.requestedAmountPaise,
-        },
-        $set: { lastLedgerEntryAt: new Date() },
+    return atomic(async (afterCommit) => {
+      if (!params.reason || !params.reason.trim()) {
+        const err: any = new Error('Rejection reason is mandatory.');
+        err.statusCode = 400;
+        throw err;
       }
-    );
 
-    await BrokerEarningLedger.create({
-      broker: prev.broker,
-      entryType: 'PAYOUT_RELEASE',
-      payoutRequest: prev._id,
-      amountPaise: prev.requestedAmountPaise,
-      amountINR: fromPaise(prev.requestedAmountPaise),
-      description: `Payout reservation released on rejection (${prev.payoutNumber}): ${params.reason.trim()}`,
-      idempotencyKey: `payout_release:${prev._id.toString()}`,
-      createdBy: new Types.ObjectId(params.actorId.toString()),
-    }).catch(() => null);
+      const prev = await BrokerPayoutRequest.findOneAndUpdate(
+        { _id: new Types.ObjectId(params.payoutId), status: { $in: ['REQUESTED', 'APPROVED'] } },
+        {
+          $set: {
+            status: 'REJECTED',
+            reviewedBy: new Types.ObjectId(params.actorId.toString()),
+            reviewedAt: new Date(),
+            rejectionReason: params.reason.trim(),
+          },
+        },
+        { new: false },
+      );
+      if (!prev) {
+        const err: any = new Error('Payout request not found or already finalized.');
+        err.statusCode = 409;
+        throw err;
+      }
 
-    await AuditLog.create({
-      actor: new Types.ObjectId(params.actorId.toString()),
-      actorRole: params.actorRole,
-      actorEmail: params.actorEmail,
-      action: 'BROKER_PAYOUT_REJECTED',
-      entityType: 'BrokerPayoutRequest',
-      entityId: prev._id.toString(),
-      details: { payoutNumber: prev.payoutNumber, reason: params.reason.trim() },
-    });
+      const decField = prev.status === 'APPROVED' ? 'approvedPayoutPaise' : 'pendingPayoutPaise';
+      const movement = await BrokerWallet.updateOne(
+        { broker: prev.broker, [decField]: { $gte: prev.requestedAmountPaise } },
+        {
+          $inc: {
+            [decField]: -prev.requestedAmountPaise,
+            availableBalancePaise: prev.requestedAmountPaise,
+          },
+          $set: { lastLedgerEntryAt: new Date() },
+        },
+      );
+      if (movement.matchedCount !== 1) throw new Error('Insufficient reserved payout balance.');
 
-    const updated = (await BrokerPayoutRequest.findById(prev._id))!;
-    try {
-      const brokerUser = await User.findById(prev.broker).select('fullName email').lean();
-      await NotificationService.createNotification({
-        recipient: prev.broker,
-        type: 'payout_rejected',
-        title: `Payout Rejected: ${prev.payoutNumber}`,
-        message: `Your payout request of ₹${fromPaise(prev.requestedAmountPaise).toLocaleString('en-IN')} was rejected: ${params.reason.trim()}`,
-        actionUrl: '/dashboard/brokerage',
+      await BrokerEarningLedger.create({
+        broker: prev.broker,
+        entryType: 'PAYOUT_RELEASE',
+        payoutRequest: prev._id,
+        amountPaise: prev.requestedAmountPaise,
+        amountINR: fromPaise(prev.requestedAmountPaise),
+        description: `Payout reservation released on rejection (${prev.payoutNumber}): ${params.reason.trim()}`,
+        idempotencyKey: `payout_release:${prev._id.toString()}`,
+        createdBy: new Types.ObjectId(params.actorId.toString()),
       });
-      if (brokerUser?.email) {
-        await EmailService.sendFinancialEventEmail({
-          to: brokerUser.email,
-          subject: `Payout Rejected: ${prev.payoutNumber}`,
-          headline: `Payout Request ${prev.payoutNumber} Rejected`,
-          summary: `Reason: ${params.reason.trim()}`,
-          details: [
-            { label: 'Payout Number', value: prev.payoutNumber },
-            { label: 'Amount Returned to Available Balance', value: `INR ${fromPaise(prev.requestedAmountPaise).toLocaleString('en-IN')}` },
-          ],
-          ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
-          ctaLabel: 'View My Earnings',
-        });
-      }
-    } catch {
-      // Non-fatal
-    }
 
-    return updated;
+      await AuditLog.create({
+        actor: new Types.ObjectId(params.actorId.toString()),
+        actorRole: params.actorRole,
+        actorEmail: params.actorEmail,
+        action: 'BROKER_PAYOUT_REJECTED',
+        entityType: 'BrokerPayoutRequest',
+        entityId: prev._id.toString(),
+        details: { payoutNumber: prev.payoutNumber, reason: params.reason.trim() },
+      });
+
+      const updated = (await BrokerPayoutRequest.findById(prev._id))!;
+      afterCommit(async () => {
+        try {
+          const brokerUser = await User.findById(prev.broker).select('fullName email').lean();
+          await NotificationService.createNotification({
+            recipient: prev.broker,
+            type: 'payout_rejected',
+            title: `Payout Rejected: ${prev.payoutNumber}`,
+            message: `Your payout request of ₹${fromPaise(prev.requestedAmountPaise).toLocaleString('en-IN')} was rejected: ${params.reason.trim()}`,
+            actionUrl: '/dashboard/brokerage',
+          });
+          if (brokerUser?.email) {
+            await EmailService.sendFinancialEventEmail({
+              to: brokerUser.email,
+              subject: `Payout Rejected: ${prev.payoutNumber}`,
+              headline: `Payout Request ${prev.payoutNumber} Rejected`,
+              summary: `Reason: ${params.reason.trim()}`,
+              details: [
+                { label: 'Payout Number', value: prev.payoutNumber },
+                {
+                  label: 'Amount Returned to Available Balance',
+                  value: `INR ${fromPaise(prev.requestedAmountPaise).toLocaleString('en-IN')}`,
+                },
+              ],
+              ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
+              ctaLabel: 'View My Earnings',
+            });
+          }
+        } catch {
+          // Non-fatal
+        }
+      });
+
+      return updated;
+    });
   }
 
   /**
@@ -921,162 +1016,182 @@ export class BrokerCompensationService {
     settlementReference: string;
     settlementNotes?: string;
   }): Promise<IBrokerPayoutRequest> {
-    const normalizedUtr = (params.settlementReference || '').trim().toUpperCase();
-    if (!normalizedUtr || normalizedUtr.length < 4) {
-      const err: any = new Error('A valid bank reference / UTR (min 4 characters) is required.');
-      err.statusCode = 400;
-      throw err;
-    }
+    return atomic(async (afterCommit) => {
+      if (!['NEFT', 'RTGS', 'IMPS', 'UPI', 'BANK_TRANSFER'].includes(params.settlementMethod))
+        throw new Error('Invalid settlement method.');
+      const normalizedUtr = (params.settlementReference || '').trim().toUpperCase();
+      if (!/^[A-Z0-9][A-Z0-9_-]{3,63}$/.test(normalizedUtr)) {
+        const err: any = new Error('A valid bank reference / UTR (min 4 characters) is required.');
+        err.statusCode = 400;
+        throw err;
+      }
 
-    const existingPayout = await BrokerPayoutRequest.findById(params.payoutId);
-    if (!existingPayout || existingPayout.status !== 'APPROVED') {
-      const err: any = new Error('Only APPROVED payout requests can be settled.');
-      err.statusCode = 409;
-      throw err;
-    }
+      const existingPayout = await BrokerPayoutRequest.findById(params.payoutId);
+      if (!existingPayout || existingPayout.status !== 'APPROVED') {
+        const err: any = new Error('Only APPROVED payout requests can be settled.');
+        err.statusCode = 409;
+        throw err;
+      }
 
-    const wallet = await this.ensureWallet(existingPayout.broker);
-    if (wallet.availableBalancePaise < 0) {
-      const err: any = new Error(
-        'Cannot settle payout while broker wallet has an unresolved refund clawback deficit.'
-      );
-      err.statusCode = 409;
-      err.code = 'REFUND_CLAWBACK_DEFICIT';
-      throw err;
-    }
+      const wallet = await this.ensureWallet(existingPayout.broker);
+      if (wallet.availableBalancePaise < 0) {
+        const err: any = new Error(
+          'Cannot settle payout while broker wallet has an unresolved refund clawback deficit.',
+        );
+        err.statusCode = 409;
+        err.code = 'REFUND_CLAWBACK_DEFICIT';
+        throw err;
+      }
 
-    const dupUtr = await BrokerPayoutRequest.findOne({
-      status: 'SETTLED',
-      settlementReference: normalizedUtr,
-    }).lean();
-    if (dupUtr) {
-      const err: any = new Error(`Settlement UTR ${normalizedUtr} has already been used for ${dupUtr.payoutNumber}.`);
-      err.statusCode = 409;
-      err.code = 'DUPLICATE_SETTLEMENT_UTR';
-      throw err;
-    }
+      const dupUtr = await BrokerPayoutRequest.findOne({
+        status: 'SETTLED',
+        settlementReference: normalizedUtr,
+      }).lean();
+      if (dupUtr) {
+        const err: any = new Error(
+          `Settlement UTR ${normalizedUtr} has already been used for ${dupUtr.payoutNumber}.`,
+        );
+        err.statusCode = 409;
+        err.code = 'DUPLICATE_SETTLEMENT_UTR';
+        throw err;
+      }
 
-    const receiptNumber = `PR-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(
-      1000 + Math.random() * 9000
-    )}`;
+      const receiptNumber = `PR-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(
+        1000 + Math.random() * 9000,
+      )}`;
 
-    let settled: IBrokerPayoutRequest | null = null;
-    try {
-      settled = await BrokerPayoutRequest.findOneAndUpdate(
-        { _id: existingPayout._id, status: 'APPROVED' },
-        {
-          $set: {
-            status: 'SETTLED',
-            settledBy: new Types.ObjectId(params.actorId.toString()),
-            settledAt: new Date(),
-            settlementMethod: params.settlementMethod,
-            settlementReference: normalizedUtr,
-            ...(params.settlementNotes ? { settlementNotes: params.settlementNotes.trim() } : {}),
-            receiptNumber,
+      let settled: IBrokerPayoutRequest | null = null;
+      try {
+        settled = await BrokerPayoutRequest.findOneAndUpdate(
+          { _id: existingPayout._id, status: 'APPROVED' },
+          {
+            $set: {
+              status: 'SETTLED',
+              settledBy: new Types.ObjectId(params.actorId.toString()),
+              settledAt: new Date(),
+              settlementMethod: params.settlementMethod,
+              settlementReference: normalizedUtr,
+              ...(params.settlementNotes ? { settlementNotes: params.settlementNotes.trim() } : {}),
+              receiptNumber,
+            },
           },
+          { new: true },
+        );
+      } catch (err: any) {
+        if (err?.code === 11000) {
+          const dupErr: any = new Error(
+            `Settlement UTR ${normalizedUtr} is already recorded on another payout.`,
+          );
+          dupErr.statusCode = 409;
+          dupErr.code = 'DUPLICATE_SETTLEMENT_UTR';
+          throw dupErr;
+        }
+        throw err;
+      }
+
+      if (!settled) {
+        const err: any = new Error('Payout request was already settled or modified concurrently.');
+        err.statusCode = 409;
+        throw err;
+      }
+
+      const movement = await BrokerWallet.updateOne(
+        { broker: settled.broker, approvedPayoutPaise: { $gte: settled.requestedAmountPaise } },
+        {
+          $inc: {
+            approvedPayoutPaise: -settled.requestedAmountPaise,
+            settledPayoutPaise: settled.requestedAmountPaise,
+          },
+          $set: { lastLedgerEntryAt: new Date() },
         },
-        { new: true }
       );
-    } catch (err: any) {
-      if (err?.code === 11000) {
-        const dupErr: any = new Error(`Settlement UTR ${normalizedUtr} is already recorded on another payout.`);
-        dupErr.statusCode = 409;
-        dupErr.code = 'DUPLICATE_SETTLEMENT_UTR';
-        throw dupErr;
-      }
-      throw err;
-    }
+      if (movement.matchedCount !== 1) throw new Error('Insufficient reserved payout balance.');
 
-    if (!settled) {
-      const err: any = new Error('Payout request was already settled or modified concurrently.');
-      err.statusCode = 409;
-      throw err;
-    }
-
-    await BrokerWallet.updateOne(
-      { broker: settled.broker },
-      {
-        $inc: {
-          approvedPayoutPaise: -settled.requestedAmountPaise,
-          settledPayoutPaise: settled.requestedAmountPaise,
+      await BrokerEarningLedger.create({
+        broker: settled.broker,
+        entryType: 'PAYOUT_SETTLED',
+        payoutRequest: settled._id,
+        amountPaise: 0, // Reservation already deducted from availableBalancePaise
+        amountINR: fromPaise(settled.requestedAmountPaise),
+        description: `Payout settled (${settled.payoutNumber} via ${params.settlementMethod}, UTR: ${normalizedUtr})`,
+        idempotencyKey: `payout_settled:${settled._id.toString()}`,
+        createdBy: new Types.ObjectId(params.actorId.toString()),
+        metadata: {
+          settledAmountPaise: settled.requestedAmountPaise,
+          settlementMethod: params.settlementMethod,
+          settlementReference: normalizedUtr,
         },
-        $set: { lastLedgerEntryAt: new Date() },
-      }
-    );
-
-    await BrokerEarningLedger.create({
-      broker: settled.broker,
-      entryType: 'PAYOUT_SETTLED',
-      payoutRequest: settled._id,
-      amountPaise: 0, // Reservation already deducted from availableBalancePaise
-      amountINR: fromPaise(settled.requestedAmountPaise),
-      description: `Payout settled (${settled.payoutNumber} via ${params.settlementMethod}, UTR: ${normalizedUtr})`,
-      idempotencyKey: `payout_settled:${settled._id.toString()}`,
-      createdBy: new Types.ObjectId(params.actorId.toString()),
-      metadata: {
-        settledAmountPaise: settled.requestedAmountPaise,
-        settlementMethod: params.settlementMethod,
-        settlementReference: normalizedUtr,
-      },
-    }).catch(() => null);
-
-    // Generate private PDF receipt
-    try {
-      const storageKey = await this.generateAndStorePayoutReceiptPdf(settled);
-      if (storageKey) {
-        settled.receiptStorageKey = storageKey;
-        await settled.save();
-      }
-    } catch {
-      // Do not fail settlement if PDF rendering fails; PDF can be regenerated on demand
-    }
-
-    await AuditLog.create({
-      actor: new Types.ObjectId(params.actorId.toString()),
-      actorRole: params.actorRole,
-      actorEmail: params.actorEmail,
-      action: 'BROKER_PAYOUT_SETTLED',
-      entityType: 'BrokerPayoutRequest',
-      entityId: settled._id.toString(),
-      details: {
-        payoutNumber: settled.payoutNumber,
-        amountPaise: settled.requestedAmountPaise,
-        settlementMethod: params.settlementMethod,
-        settlementReference: normalizedUtr,
-        receiptNumber,
-      },
-    });
-
-    try {
-      const brokerUser = await User.findById(settled.broker).select('fullName email').lean();
-      await NotificationService.createNotification({
-        recipient: settled.broker,
-        type: 'payout_settled',
-        title: `Payout Settled: ${settled.payoutNumber}`,
-        message: `₹${fromPaise(settled.requestedAmountPaise).toLocaleString('en-IN')} has been settled via ${params.settlementMethod} (Ref: ${normalizedUtr}).`,
-        actionUrl: '/dashboard/brokerage',
       });
-      if (brokerUser?.email) {
-        await EmailService.sendFinancialEventEmail({
-          to: brokerUser.email,
-          subject: `Payout Settled: ${settled.payoutNumber} (${normalizedUtr})`,
-          headline: `Payout ${settled.payoutNumber} Settled`,
-          summary: 'Your manual bank settlement has been recorded.',
-          details: [
-            { label: 'Payout Number', value: settled.payoutNumber },
-            { label: 'Amount Settled', value: `INR ${fromPaise(settled.requestedAmountPaise).toLocaleString('en-IN')}` },
-            { label: 'Method', value: params.settlementMethod },
-            { label: 'UTR / Bank Reference', value: normalizedUtr },
-          ],
-          ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
-          ctaLabel: 'Download Payout Receipt',
-        });
-      }
-    } catch {
-      // Non-fatal
-    }
 
-    return settled;
+      // Generate private PDF receipt
+      afterCommit(async () => {
+        try {
+          const storageKey = await this.generateAndStorePayoutReceiptPdf(settled);
+          if (storageKey) {
+            settled.receiptStorageKey = storageKey;
+            await BrokerPayoutRequest.updateOne(
+              { _id: settled._id },
+              { $set: { receiptStorageKey: storageKey } },
+            );
+          }
+        } catch {
+          // Do not fail settlement if PDF rendering fails; PDF can be regenerated on demand
+        }
+      });
+
+      await AuditLog.create({
+        actor: new Types.ObjectId(params.actorId.toString()),
+        actorRole: params.actorRole,
+        actorEmail: params.actorEmail,
+        action: 'BROKER_PAYOUT_SETTLED',
+        entityType: 'BrokerPayoutRequest',
+        entityId: settled._id.toString(),
+        details: {
+          payoutNumber: settled.payoutNumber,
+          amountPaise: settled.requestedAmountPaise,
+          settlementMethod: params.settlementMethod,
+          settlementReference: normalizedUtr,
+          manuallyVerified: true,
+          receiptNumber,
+        },
+      });
+
+      afterCommit(async () => {
+        try {
+          const brokerUser = await User.findById(settled.broker).select('fullName email').lean();
+          await NotificationService.createNotification({
+            recipient: settled.broker,
+            type: 'payout_settled',
+            title: `Payout Settled: ${settled.payoutNumber}`,
+            message: `₹${fromPaise(settled.requestedAmountPaise).toLocaleString('en-IN')} has been settled via ${params.settlementMethod} (Ref: ${normalizedUtr}).`,
+            actionUrl: '/dashboard/brokerage',
+          });
+          if (brokerUser?.email) {
+            await EmailService.sendFinancialEventEmail({
+              to: brokerUser.email,
+              subject: `Payout Settled: ${settled.payoutNumber} (${normalizedUtr})`,
+              headline: `Payout ${settled.payoutNumber} Settled`,
+              summary: 'Your manual bank settlement has been recorded.',
+              details: [
+                { label: 'Payout Number', value: settled.payoutNumber },
+                {
+                  label: 'Amount Settled',
+                  value: `INR ${fromPaise(settled.requestedAmountPaise).toLocaleString('en-IN')}`,
+                },
+                { label: 'Method', value: params.settlementMethod },
+                { label: 'UTR / Bank Reference', value: normalizedUtr },
+              ],
+              ctaUrl: `${env.CLIENT_URL}/dashboard/brokerage`,
+              ctaLabel: 'Download Payout Receipt',
+            });
+          }
+        } catch {
+          // Non-fatal
+        }
+      });
+
+      return settled;
+    });
   }
 
   /**
@@ -1120,7 +1235,12 @@ export class BrokerCompensationService {
     drawLine(`Status: ${payout.status}`);
     if (payout.settlementNotes) drawLine(`Notes: ${payout.settlementNotes}`);
     y -= 16;
-    drawLine('System-generated payout settlement receipt from FranchiseBridge.', false, 9, rgb(0.4, 0.45, 0.52));
+    drawLine(
+      'System-generated payout settlement receipt from FranchiseBridge.',
+      false,
+      9,
+      rgb(0.4, 0.45, 0.52),
+    );
 
     const pdfBytes = await pdfDoc.save();
     const pdfBuffer = Buffer.from(pdfBytes);

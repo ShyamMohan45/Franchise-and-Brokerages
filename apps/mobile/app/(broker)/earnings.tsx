@@ -1,14 +1,6 @@
+import { PaymentService } from '../../src/services/paymentService';
 import React, { useState, useEffect, useCallback } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  RefreshControl,
-  Alert,
-  Modal,
-  TextInput,
-} from 'react-native';
+import { View, Text, StyleSheet, ScrollView, RefreshControl, Alert, Modal, TextInput } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Header } from '../../src/components/Header';
@@ -29,6 +21,12 @@ export default function BrokerEarningsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
+  const requestKey = React.useRef('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [filter, setFilter] = useState({ startDate: '', endDate: '', status: 'ALL' });
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [amountINR, setAmountINR] = useState('');
   const [accountHolderName, setAccountHolderName] = useState('');
@@ -39,25 +37,29 @@ export default function BrokerEarningsScreen() {
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const loadAll = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    try {
-      const [sumData, payData, ledData] = await Promise.all([
-        BrokerPayoutService.getEarningsSummary(),
-        BrokerPayoutService.listPayouts(),
-        BrokerPayoutService.getEarningsLedger(),
-      ]);
-      setSummary(sumData);
-      setPayouts(payData?.payouts || []);
-      setLedger(ledData?.entries || []);
-    } catch (err: any) {
-      Alert.alert('Error', err?.message || 'Failed to load broker earnings');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+  const loadAll = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      try {
+        const [sumData, payData, ledData] = await Promise.all([
+          BrokerPayoutService.getEarningsSummary(),
+          BrokerPayoutService.listPayouts(filter.status, page),
+          BrokerPayoutService.getEarningsLedger({ ...filter, page }),
+        ]);
+        setPages(Math.max(payData?.pagination?.totalPages || 1, ledData?.pagination?.totalPages || 1));
+        setSummary(sumData);
+        setPayouts(payData?.payouts || []);
+        setLedger(ledData?.entries || []);
+      } catch (err: any) {
+        Alert.alert('Error', err?.message || 'Failed to load broker earnings');
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [filter, page],
+  );
 
   useEffect(() => {
     loadAll();
@@ -81,6 +83,7 @@ export default function BrokerEarningsScreen() {
     try {
       await BrokerPayoutService.requestPayout({
         amountINR: amt,
+        idempotencyKey: requestKey.current,
         accountHolderName: accountHolderName.trim(),
         bankName: bankName.trim() || undefined,
         accountNumber: accountNumber.trim() || undefined,
@@ -142,14 +145,21 @@ export default function BrokerEarningsScreen() {
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={() => loadAll(true)} colors={[colors.primary.DEFAULT]} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => loadAll(true)}
+            colors={[colors.primary.DEFAULT]}
+          />
         }
       >
         {hasDeficit && (
           <Card style={styles.alertCard}>
-            <Text style={styles.alertTitle}>Refund Clawback Deficit: {formatCurrency(wallet.negativeCarryoverINR)}</Text>
+            <Text style={styles.alertTitle}>
+              Refund Clawback Deficit: {formatCurrency(wallet.negativeCarryoverINR)}
+            </Text>
             <Text style={styles.alertBody}>
-              A customer commission refund exceeded your available balance. Future earnings will automatically offset this deficit.
+              A customer commission refund exceeded your available balance. Future earnings will automatically
+              offset this deficit.
             </Text>
           </Card>
         )}
@@ -178,12 +188,71 @@ export default function BrokerEarningsScreen() {
             disabled={availableINR < minWithdrawalINR || hasDeficit}
             onPress={() => {
               setAmountINR(String(Math.max(0, availableINR)));
+              requestKey.current = 'request-' + Date.now() + '-' + Math.random().toString(36).slice(2);
               setModalOpen(true);
             }}
             style={{ marginTop: spacing.md }}
           />
         </Card>
 
+        <Card style={styles.sectionCard}>
+          <Text style={styles.sectionTitle}>Net earnings by deal</Text>
+          {!summary?.dealBreakdown?.length && <Text>No earnings yet</Text>}
+          {summary?.dealBreakdown?.map((d: any) => (
+            <Text key={d.dealId}>
+              {d.dealTitle} · {d.agreementNumber} · {formatCurrency(d.netINR)}
+            </Text>
+          ))}
+          <Text style={styles.sectionTitle}>Monthly net earnings</Text>
+          {summary?.monthlyAnalytics?.map((m: any) => (
+            <Text key={m.month}>
+              {m.month} · {formatCurrency(m.netINR)}
+            </Text>
+          ))}
+          <Button
+            title="Download statement CSV"
+            onPress={() =>
+              PaymentService.downloadPdfToDevice(
+                '/commissions/broker/earnings/statement/csv',
+                'earnings.csv',
+              ).catch(() => Alert.alert('Download failed'))
+            }
+          />
+        </Card>
+        <Card style={styles.sectionCard}>
+          <Text style={styles.sectionTitle}>Ledger dates and payout status</Text>
+          <TextInput style={styles.input} placeholder="From YYYY-MM-DD" value={from} onChangeText={setFrom} />
+          <TextInput style={styles.input} placeholder="To YYYY-MM-DD" value={to} onChangeText={setTo} />
+          <ScrollView horizontal>
+            {['ALL', 'REQUESTED', 'APPROVED', 'REJECTED', 'SETTLED', 'CANCELLED'].map((status) => (
+              <Button
+                key={status}
+                variant={status === filter.status ? 'primary' : 'outline'}
+                title={status}
+                onPress={() => {
+                  setPage(1);
+                  setFilter({ startDate: from, endDate: to, status });
+                }}
+              />
+            ))}
+          </ScrollView>
+          <Button
+            title="Apply dates"
+            onPress={() => {
+              setPage(1);
+              setFilter({ ...filter, startDate: from, endDate: to });
+            }}
+          />
+          {pages > 1 && (
+            <View style={styles.rowTop}>
+              <Button title="Previous" disabled={page <= 1} onPress={() => setPage(page - 1)} />
+              <Text>
+                {page}/{pages}
+              </Text>
+              <Button title="Next" disabled={page >= pages} onPress={() => setPage(page + 1)} />
+            </View>
+          )}
+        </Card>
         <Card style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>Payout History</Text>
           {payouts.length === 0 ? (
@@ -193,17 +262,37 @@ export default function BrokerEarningsScreen() {
               <View key={p._id} style={styles.rowItem}>
                 <View style={styles.rowTop}>
                   <Text style={styles.rowTitle}>{p.payoutNumber}</Text>
-                  <Badge label={p.status} variant={p.status === 'SETTLED' ? 'success' : p.status === 'REJECTED' ? 'danger' : 'warning'} size="sm" />
+                  <Badge
+                    label={p.status}
+                    variant={
+                      p.status === 'SETTLED' ? 'success' : p.status === 'REJECTED' ? 'danger' : 'warning'
+                    }
+                    size="sm"
+                  />
                 </View>
                 <Text style={styles.rowAmount}>{formatCurrency(p.requestedAmountINR)}</Text>
-                {p.settlementReference ? <Text style={styles.utrText}>UTR: {p.settlementReference}</Text> : null}
-                {p.rejectionReason ? <Text style={styles.rejectText}>Reason: {p.rejectionReason}</Text> : null}
+                {p.settlementReference ? (
+                  <Text style={styles.utrText}>UTR: {p.settlementReference}</Text>
+                ) : null}
+                {p.rejectionReason ? (
+                  <Text style={styles.rejectText}>Reason: {p.rejectionReason}</Text>
+                ) : null}
                 <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
                   {p.status === 'REQUESTED' && (
-                    <Button title="Cancel Request" variant="outline" size="sm" onPress={() => handleCancel(p._id, p.payoutNumber)} />
+                    <Button
+                      title="Cancel Request"
+                      variant="outline"
+                      size="sm"
+                      onPress={() => handleCancel(p._id, p.payoutNumber)}
+                    />
                   )}
                   {p.status === 'SETTLED' && (
-                    <Button title="Receipt PDF" variant="outline" size="sm" onPress={() => handleDownloadReceipt(p._id, p.payoutNumber)} />
+                    <Button
+                      title="Receipt PDF"
+                      variant="outline"
+                      size="sm"
+                      onPress={() => handleDownloadReceipt(p._id, p.payoutNumber)}
+                    />
                   )}
                 </View>
               </View>
@@ -220,8 +309,14 @@ export default function BrokerEarningsScreen() {
               <View key={e._id} style={styles.rowItem}>
                 <View style={styles.rowTop}>
                   <Text style={styles.rowTitle}>{e.entryType}</Text>
-                  <Text style={[styles.rowAmount, { color: e.amountPaise < 0 ? colors.danger.DEFAULT : colors.success.DEFAULT }]}>
-                    {e.amountPaise < 0 ? '-' : '+'}{formatCurrency(Math.abs(e.amountINR || 0))}
+                  <Text
+                    style={[
+                      styles.rowAmount,
+                      { color: e.amountPaise < 0 ? colors.danger.DEFAULT : colors.success.DEFAULT },
+                    ]}
+                  >
+                    {e.amountPaise < 0 ? '-' : '+'}
+                    {formatCurrency(Math.abs(e.amountINR || 0))}
                   </Text>
                 </View>
                 <Text style={styles.metaText}>{e.description}</Text>
@@ -236,16 +331,65 @@ export default function BrokerEarningsScreen() {
           <Card padding="lg">
             <Text style={styles.modalTitle}>Request Broker Payout</Text>
             <Text style={styles.metaText}>Available: {formatCurrency(availableINR)}</Text>
-            <TextInput value={amountINR} onChangeText={setAmountINR} keyboardType="numeric" placeholder="Amount (INR)" style={styles.input} />
-            <TextInput value={accountHolderName} onChangeText={setAccountHolderName} placeholder="Account Holder Name *" style={styles.input} />
-            <TextInput value={bankName} onChangeText={setBankName} placeholder="Bank Name" style={styles.input} />
-            <TextInput value={accountNumber} onChangeText={setAccountNumber} placeholder="Account Number (stored masked)" style={styles.input} />
-            <TextInput value={ifscCode} onChangeText={setIfscCode} placeholder="IFSC Code" autoCapitalize="characters" style={styles.input} />
-            <TextInput value={upiId} onChangeText={setUpiId} placeholder="UPI ID (optional)" style={styles.input} />
-            <TextInput value={notes} onChangeText={setNotes} placeholder="Notes (optional)" style={styles.input} />
+            <TextInput
+              value={amountINR}
+              onChangeText={setAmountINR}
+              keyboardType="numeric"
+              placeholder="Amount (INR)"
+              style={styles.input}
+            />
+            <TextInput
+              value={accountHolderName}
+              onChangeText={setAccountHolderName}
+              placeholder="Account Holder Name *"
+              style={styles.input}
+            />
+            <TextInput
+              value={bankName}
+              onChangeText={setBankName}
+              placeholder="Bank Name"
+              style={styles.input}
+            />
+            <TextInput
+              value={accountNumber}
+              onChangeText={setAccountNumber}
+              placeholder="Account Number (stored masked)"
+              style={styles.input}
+            />
+            <TextInput
+              value={ifscCode}
+              onChangeText={setIfscCode}
+              placeholder="IFSC Code"
+              autoCapitalize="characters"
+              style={styles.input}
+            />
+            <TextInput
+              value={upiId}
+              onChangeText={setUpiId}
+              placeholder="UPI ID (optional)"
+              style={styles.input}
+            />
+            <TextInput
+              value={notes}
+              onChangeText={setNotes}
+              placeholder="Notes (optional)"
+              style={styles.input}
+            />
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Button title="Cancel" variant="outline" onPress={() => setModalOpen(false)} disabled={submitting} style={{ flex: 1 }} />
-              <Button title={submitting ? 'Submitting...' : 'Submit'} variant="primary" onPress={handleRequestPayout} disabled={submitting} style={{ flex: 1 }} />
+              <Button
+                title="Cancel"
+                variant="outline"
+                onPress={() => setModalOpen(false)}
+                disabled={submitting}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title={submitting ? 'Submitting...' : 'Submit'}
+                variant="primary"
+                onPress={handleRequestPayout}
+                disabled={submitting}
+                style={{ flex: 1 }}
+              />
             </View>
           </Card>
         </View>
@@ -259,11 +403,24 @@ const styles = StyleSheet.create({
   scrollContent: { padding: spacing.md, paddingBottom: spacing.xxl },
   sectionCard: { padding: spacing.md, marginBottom: spacing.md },
   sectionTitle: { ...typography.h3, color: colors.textPrimary, marginBottom: spacing.sm },
-  alertCard: { padding: spacing.md, marginBottom: spacing.md, backgroundColor: '#fff1f2', borderColor: '#fecdd3', borderWidth: 1 },
+  alertCard: {
+    padding: spacing.md,
+    marginBottom: spacing.md,
+    backgroundColor: '#fff1f2',
+    borderColor: '#fecdd3',
+    borderWidth: 1,
+  },
   alertTitle: { ...typography.body2, fontWeight: '700', color: '#be123c' },
   alertBody: { ...typography.caption, color: '#9f1239', marginTop: 4 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs },
-  kpiBox: { width: '48%', padding: spacing.sm, backgroundColor: colors.surface, borderRadius: 10, borderWidth: 1, borderColor: colors.border },
+  kpiBox: {
+    width: '48%',
+    padding: spacing.sm,
+    backgroundColor: colors.surface,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
   kpiLabel: { ...typography.caption, color: colors.textSecondary },
   kpiValue: { ...typography.body1, fontWeight: '700', color: colors.textPrimary, marginTop: 2 },
   rowItem: { paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: colors.border },
@@ -273,8 +430,21 @@ const styles = StyleSheet.create({
   utrText: { ...typography.caption, color: colors.success.DEFAULT, marginTop: 2 },
   rejectText: { ...typography.caption, color: colors.danger.DEFAULT, marginTop: 2 },
   metaText: { ...typography.caption, color: colors.textSecondary, marginTop: 2 },
-  emptyText: { ...typography.body2, color: colors.textSecondary, textAlign: 'center', paddingVertical: spacing.md },
+  emptyText: {
+    ...typography.body2,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    paddingVertical: spacing.md,
+  },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 20 },
   modalTitle: { fontSize: 16, fontWeight: '700', color: colors.textPrimary, marginBottom: 6 },
-  input: { borderWidth: 1, borderColor: colors.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, fontSize: 14, marginBottom: 10 },
+  input: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 14,
+    marginBottom: 10,
+  },
 });
