@@ -1,3 +1,4 @@
+import { BrokerCompensationService } from './services/brokerCompensationService';
 import { app } from './app';
 import { env } from './config/env';
 import { connectDB } from './config/db';
@@ -31,6 +32,16 @@ async function startServer() {
     };
 
     void connectWithRetry();
+
+    let recovering = false;
+    const postingTimer = setInterval(async () => {
+      if (recovering) return;
+      recovering = true;
+      try { await BrokerCompensationService.recoverPostings(); }
+      catch { console.error('[BrokerCompensation] Retry sweep unavailable'); }
+      finally { recovering = false; }
+    }, 60000);
+    postingTimer.unref();
 
     let reminderTimer: NodeJS.Timeout | null = null;
     if (env.MEETING_REMINDERS_ENABLED && env.ENABLE_REMINDER_POLL) {
@@ -78,6 +89,7 @@ async function startServer() {
 
     const shutdown = async (signal: string) => {
       console.log(`\n[Server] Received ${signal}. Shutting down gracefully...`);
+      clearInterval(postingTimer);
       if (reminderTimer) {
         clearInterval(reminderTimer);
         reminderTimer = null;

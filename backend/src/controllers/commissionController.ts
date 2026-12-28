@@ -821,15 +821,13 @@ export const verifyCommissionPayment = async (req: Request, res: Response): Prom
       payment.status = 'VERIFIED';
       payment.verifiedBy = user._id;
       payment.verifiedAt = new Date();
+      Object.assign(payment, await BrokerCompensationService.verificationFields(agreement, payment.verifiedAt));
       if (notes) payment.notes = notes;
       await payment.save();
 
       const snapshot = await recalculateAgreementLedger(agreement._id);
 
-      await BrokerCompensationService.creditEarningsForVerifiedPayment({
-        commissionPaymentId: payment._id,
-        actorId: user._id,
-      }).catch(() => console.error('[BrokerCompensation] Posting failed. Reconciliation required.'));
+      await BrokerCompensationService.postPending(payment._id);
 
       await Notification.create({
         recipient: agreement.assignedBroker,
@@ -978,18 +976,12 @@ export const refundCommissionPayment = async (req: Request, res: Response): Prom
       payment.status = 'PARTIALLY_REFUNDED';
     }
 
+    payment.postingDue = new Date();
+    payment.pendingRefunds ??= [];
+    payment.pendingRefunds.push(payment.refunds[payment.refunds.length-1].refundId);
     await payment.save();
-
     const snapshot = await recalculateAgreementLedger(payment.agreement);
-
-    const lastRefund = payment.refunds[payment.refunds.length - 1];
-    await BrokerCompensationService.reverseEarningsForRefund({
-      commissionPaymentId: payment._id,
-      refundId: lastRefund?.refundId || `REF-${Date.now()}`,
-      refundPrincipalPaise: requestedPaise,
-      reason: reason.trim(),
-      actorId: user._id,
-    }).catch(() => console.error('[BrokerCompensation] Posting failed. Reconciliation required.'));
+    await BrokerCompensationService.postPending(payment._id);
 
     const agForNotif = await CommissionAgreement.findById(payment.agreement)
       .populate('brand', 'email fullName')

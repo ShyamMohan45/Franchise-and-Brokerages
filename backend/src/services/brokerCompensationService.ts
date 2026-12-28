@@ -64,6 +64,76 @@ function fraction(value: number, numerator: number, denominator: number) {
 }
 
 export class BrokerCompensationService {
+  // Persist work on the same document write as verification. A missing policy
+  // deliberately creates no job. Never infer work from historical records.
+  static async verificationFields(agreement: {assignedBroker?: Types.ObjectId; deal: Types.ObjectId}, at: Date) {
+    if (!agreement.assignedBroker) return {};
+    const policy = await this.resolveEffectivePolicy({
+      brokerId: agreement.assignedBroker, dealId: agreement.deal, atDate: at,
+    });
+    return policy ? { postingBroker: agreement.assignedBroker, postingPolicy: policy._id,
+      creditPending: true, postingDue: at } : {};
+  }
+
+  static async postPending(id: Types.ObjectId | string) {
+    try {
+      const payment = await CommissionPayment.findOne({_id:id, postingDue:{$exists:true}}).lean();
+      if (!payment) return true;
+      if (payment.creditPending) {
+        if (!payment.postingPolicy || !payment.postingBroker) throw new Error('Incomplete posting metadata');
+        const credit = await this.creditEarningsForVerifiedPayment({
+          commissionPaymentId:id, actorId:payment.verifiedBy,
+        });
+        if (!credit.credited && credit.reason !== 'DUPLICATE_IDEMPOTENT') throw new Error('Credit pending');
+        await CommissionPayment.updateOne({_id:id}, {$unset:{creditPending:1}});
+      }
+      for (const refundId of payment.pendingRefunds || []) {
+        const refund = payment.refunds.find(r=>r.refundId===refundId);
+        if (!refund) throw new Error('Refund missing');
+        if (refund.amountPaise > 0) {
+          const result = await this.reverseEarningsForRefund({
+            commissionPaymentId:id, refundId, refundPrincipalPaise:refund.amountPaise,
+            actorId:refund.processedBy, reason:refund.reason,
+          });
+          if (!result.reversed && result.reason !== 'DUPLICATE_IDEMPOTENT' &&
+              !(result.reason === 'NO_PRIOR_EARNING' && !payment.postingPolicy))
+            throw new Error('Reversal pending');
+        }
+        await CommissionPayment.updateOne({_id:id}, {$pull:{pendingRefunds:refundId}});
+      }
+      // A concurrent refund may have appended more work while we were posting.
+      await CommissionPayment.updateOne({_id:id, creditPending:{$ne:true}, 'pendingRefunds.0':{$exists:false}},
+        {$unset:{postingDue:1}});
+      return true;
+    } catch {
+      console.error('[BrokerCompensation] Posting deferred for automatic retry');
+      return false;
+    }
+  }
+
+  static async recoverPostings() {
+    const due = await CommissionPayment.find({postingDue:{$lte:new Date()}})
+      .sort({postingDue:1}).limit(50).select('_id').lean();
+    let deferred = 0;
+    for (const item of due) {
+      if (!(await this.postPending(item._id))) {
+        deferred++;
+        await CommissionPayment.updateOne({_id:item._id, postingDue:{$lte:new Date()}},
+          {$set:{postingDue:new Date(Date.now()+60000)}});
+      }
+    }
+    return { scanned:due.length, deferred };
+  }
+
+  private static async checkPendingRefunds(broker: Types.ObjectId) {
+    const pending = await CommissionPayment.find({postingDue:{$exists:true},'pendingRefunds.0':{$exists:true}})
+      .select('_id postingBroker').lean();
+    if (pending.some(p=>String(p.postingBroker)===String(broker)) ||
+      (pending.length && await BrokerEarningLedger.exists({broker,entryType:'EARNING_CREDIT',
+        commissionPayment:{$in:pending.map(p=>p._id)}})))
+      throw Object.assign(new Error('Refund reconciliation pending. Retry after reconciliation.'),{statusCode:409});
+  }
+
   /**
    * Ensure a BrokerWallet document exists for a broker without fabricating balances.
    */
@@ -290,16 +360,17 @@ export class BrokerCompensationService {
       if (await BrokerEarningLedger.exists({ idempotencyKey }))
         return { credited: false, amountPaise: 0, reason: 'DUPLICATE_IDEMPOTENT' };
       const payment = await CommissionPayment.findById(params.commissionPaymentId);
-      if (!payment || !['VERIFIED', 'PARTIALLY_REFUNDED'].includes(payment.status)) {
+      if (!payment || (!['VERIFIED', 'PARTIALLY_REFUNDED'].includes(payment.status) &&
+          !(payment.creditPending && payment.verifiedAt && ['REFUNDED','REVERSED'].includes(payment.status)))) {
         return { credited: false, amountPaise: 0, reason: 'PAYMENT_NOT_VERIFIED' };
       }
 
       const agreement = await CommissionAgreement.findById(payment.agreement);
-      if (!agreement || !agreement.assignedBroker) {
+      if (!agreement || !(payment.postingBroker || agreement.assignedBroker)) {
         return { credited: false, amountPaise: 0, reason: 'NO_ASSIGNED_BROKER' };
       }
 
-      const brokerId = agreement.assignedBroker;
+      const brokerId = payment.postingBroker || agreement.assignedBroker!;
       const collectedPrincipalPaise = payment.amountPaise || toPaise(payment.amount || 0);
       if (collectedPrincipalPaise <= 0) {
         return { credited: false, amountPaise: 0, reason: 'ZERO_PRINCIPAL' };
@@ -315,7 +386,7 @@ export class BrokerCompensationService {
         }
       }
 
-      const policy = await this.resolveEffectivePolicy({
+      const policy = payment.postingPolicy ? await BrokerCompensationPolicy.findById(payment.postingPolicy) : await this.resolveEffectivePolicy({
         brokerId,
         dealId: agreement.deal,
         atDate: payment.verifiedAt || payment.paymentDate || new Date(),
@@ -621,6 +692,7 @@ export class BrokerCompensationService {
       }
 
       // Atomic balance check & reservation: prevents concurrent requests from exceeding available balance
+      await this.checkPendingRefunds(brokerObjId);
       const reservedWallet = await BrokerWallet.findOneAndUpdate(
         {
           broker: brokerObjId,
@@ -810,6 +882,7 @@ export class BrokerCompensationService {
         throw err;
       }
 
+      await this.checkPendingRefunds(existing.broker);
       const wallet = await this.ensureWallet(existing.broker);
       if (wallet.availableBalancePaise < 0) {
         const err: any = new Error(
@@ -1033,6 +1106,7 @@ export class BrokerCompensationService {
         throw err;
       }
 
+      await this.checkPendingRefunds(existingPayout.broker);
       const wallet = await this.ensureWallet(existingPayout.broker);
       if (wallet.availableBalancePaise < 0) {
         const err: any = new Error(

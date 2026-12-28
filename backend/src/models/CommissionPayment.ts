@@ -43,6 +43,11 @@ export interface ICommissionPayment extends Document {
   rejectionReason?: string;
   verifiedBy?: Types.ObjectId;
   verifiedAt?: Date;
+  postingBroker?: Types.ObjectId;
+  postingPolicy?: Types.ObjectId;
+  creditPending?: boolean;
+  postingDue?: Date;
+  pendingRefunds?: string[];
   refundedAmount: number;
   refundedAmountPaise: number;
   refunds: ICommissionPaymentRefund[];
@@ -148,6 +153,11 @@ const commissionPaymentSchema = new Schema<ICommissionPayment>(
       type: Schema.Types.ObjectId,
       ref: 'User',
     },
+    postingBroker: { type: Schema.Types.ObjectId, ref: 'User' },
+    postingPolicy: { type: Schema.Types.ObjectId, ref: 'BrokerCompensationPolicy' },
+    creditPending: Boolean,
+    postingDue: Date,
+    pendingRefunds: { type: [String], default: undefined },
     verifiedAt: {
       type: Date,
     },
@@ -187,6 +197,7 @@ commissionPaymentSchema.pre('save', function (next) {
   next();
 });
 
+commissionPaymentSchema.index({ postingDue: 1 }, { sparse: true, name: 'broker_posting_due' });
 commissionPaymentSchema.index({ agreement: 1, paymentDate: -1 });
 
 export const CommissionPayment = model<ICommissionPayment>(

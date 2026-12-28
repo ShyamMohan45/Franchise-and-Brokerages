@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { formatCurrency } from "@/lib/utils";
+const formatCurrency = (value: number) => "₹" + Number(value ?? 0).toLocaleString("en-IN", {maximumFractionDigits: 2});
 import {
   ShieldCheck,
   Wallet,

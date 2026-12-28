@@ -13,7 +13,8 @@
     "ensure-indexes:staging": "tsx src/scripts/ensureStagingIndexes.ts",
     "ensure-invoice-index:staging": "tsx src/scripts/ensureInvoiceSlotIndex.ts",
     "run-meeting-reminders": "tsx src/scripts/runMeetingReminders.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "broker:preflight": "tsx src/scripts/brokerRelease.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1169.0",

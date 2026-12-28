@@ -390,12 +390,21 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
     expect(recRes.status).toBe(201);
     const payId = recRes.body.data._id;
 
+    const failedCredit = vi.spyOn(BrokerCompensationService,'creditEarningsForVerifiedPayment')
+      .mockRejectedValueOnce(new Error('Simulated interruption'));
     const verRes = await request(app)
       .patch(`/api/v1/commissions/payments/${payId}/verify`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ action: 'VERIFY' });
     expect(verRes.status).toBe(200);
 
+    failedCredit.mockRestore();
+    expect((await CommissionPayment.findById(payId))?.creditPending).toBe(true);
+    expect(await BrokerEarningLedger.countDocuments({commissionPayment:payId})).toBe(0);
+    await Promise.all([BrokerCompensationService.recoverPostings(),BrokerCompensationService.recoverPostings()]);
+    expect(await BrokerEarningLedger.countDocuments({commissionPayment:payId})).toBe(1);
+    expect((await CommissionPayment.findById(payId))?.postingDue).toBeUndefined();
+    expect((await BrokerCompensationService.recoverPostings()).scanned).toBe(0);
     // Duplicate credit attempt -> idempotent
     const dupCredit = await BrokerCompensationService.creditEarningsForVerifiedPayment({
       commissionPaymentId: payId,
@@ -674,12 +683,21 @@ describe('Phase D.7.7 — Broker Compensation Policy, Earnings Ledger, Payouts &
     }).sort({ createdAt: -1 });
     expect(payPct).toBeTruthy();
     if (payPct) {
+      const outage=vi.spyOn(BrokerCompensationService,'reverseEarningsForRefund')
+        .mockRejectedValueOnce(new Error('Simulated refund interruption'));
       const refRes = await request(app)
         .post(`/api/v1/commissions/payments/${payPct._id}/refund`)
         .set('Authorization', `Bearer ${adminToken}`)
         .send({ type: 'refund', reason: 'Full customer refund after payout' });
       expect(refRes.status).toBe(200);
 
+      outage.mockRestore();
+      expect((await CommissionPayment.findById(payPct._id))?.pendingRefunds?.length).toBe(1);
+      await request(app).post('/api/v1/commissions/payouts/request')
+        .set('Authorization','Bearer '+broker1Token)
+        .send({idempotencyKey:'frozen-payout',amountINR:500,accountHolderName:'Test',upiId:'test@local'}).expect(409);
+      expect(await BrokerCompensationService.recoverPostings()).toEqual({scanned:1,deferred:0});
+      expect((await BrokerCompensationService.recoverPostings()).scanned).toBe(0);
       const sumAfterRefund = await request(app)
         .get('/api/v1/commissions/broker/earnings/summary')
         .set('Authorization', `Bearer ${broker1Token}`);

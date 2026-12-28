@@ -826,7 +826,9 @@ export class PaymentService {
 
         let verifiedPaymentId: any = existingRefPayment?._id;
         if (!existingRefPayment) {
+          const verifiedAt = new Date();
           const createdPay = await CommissionPayment.create({
+            ...await BrokerCompensationService.verificationFields(agreement,verifiedAt),
             paymentReference: transaction.transactionReference,
             agreement: agreement._id,
             deal: agreement.deal,
@@ -841,7 +843,7 @@ export class PaymentService {
             status: 'VERIFIED',
             notes: `Settled via digital payment ${transaction.gatewayPaymentId || transaction.transactionReference}`,
             verifiedBy: transaction.user,
-            verifiedAt: new Date(),
+            verifiedAt,
             paymentTransactionRef: transaction._id,
           });
           verifiedPaymentId = createdPay._id;
@@ -849,10 +851,7 @@ export class PaymentService {
 
         await recalculateAgreementLedger(agreement._id);
         if (verifiedPaymentId) {
-          await BrokerCompensationService.creditEarningsForVerifiedPayment({
-            commissionPaymentId: verifiedPaymentId,
-            actorId: transaction.user,
-          }).catch(() => console.error('[BrokerCompensation] Posting failed. Reconciliation required.'));
+          await BrokerCompensationService.postPending(verifiedPaymentId);
         }
         commissionAgreementRef = agreement._id as Types.ObjectId;
       }
@@ -1538,11 +1537,10 @@ export class PaymentService {
       if (linkedPayment) {
         const txGrossPaise = Math.max(1, transaction.amountPaise || toPaise(transaction.amount || 1));
         const paymentPrincipalPaise = linkedPayment.amountPaise || Math.round(linkedPayment.amount * 100);
-        const grossRefundPaise = Math.round(thisRefundAmount * 100);
-        const refPrincipalPaise = Math.min(
-          paymentPrincipalPaise,
-          Math.round((paymentPrincipalPaise * grossRefundPaise) / txGrossPaise)
-        );
+        const target = isFullRefund ? paymentPrincipalPaise : Math.min(paymentPrincipalPaise,
+          Number((BigInt(paymentPrincipalPaise)*BigInt(toPaise(newRefundedAmount))+BigInt(txGrossPaise)/2n)
+            /BigInt(txGrossPaise)));
+        const refPrincipalPaise = Math.max(0,target-(linkedPayment.refundedAmountPaise || 0));
         linkedPayment.refundedAmountPaise = Math.min(
           paymentPrincipalPaise,
           (linkedPayment.refundedAmountPaise || 0) + refPrincipalPaise
@@ -1558,15 +1556,12 @@ export class PaymentService {
           processedAt: new Date(),
         });
         linkedPayment.status = isFullRefund ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
+        linkedPayment.postingDue = new Date();
+        linkedPayment.pendingRefunds ??= [];
+        linkedPayment.pendingRefunds.push(refundId);
         await linkedPayment.save();
         await recalculateAgreementLedger(transaction.entityId);
-        await BrokerCompensationService.reverseEarningsForRefund({
-          commissionPaymentId: linkedPayment._id,
-          refundId,
-          refundPrincipalPaise: refPrincipalPaise,
-          reason: reason || 'Gateway refund processed',
-          actorId: adminUserId,
-        }).catch(() => console.error('[BrokerCompensation] Posting failed. Reconciliation required.'));
+        await BrokerCompensationService.postPending(linkedPayment._id);
       }
     } else if (isFullRefund) {
       if (transaction.purpose === 'subscription' || transaction.purpose === 'investor_premium') {

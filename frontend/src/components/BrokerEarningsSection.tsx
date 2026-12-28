@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { formatCurrency } from "@/lib/utils";
+const formatCurrency = (value: number) => "₹" + Number(value ?? 0).toLocaleString("en-IN", {maximumFractionDigits: 2});
 import {
   Wallet,
   ArrowDownToLine,
@@ -168,7 +168,7 @@ export function BrokerEarningsSection({ onFeedback }: BrokerEarningsSectionProps
 
   const wallet = summary?.wallet || {};
   const availableINR = Number(wallet.availableBalanceINR || 0);
-  const minWithdrawalINR = Number(summary?.minWithdrawalINR || 500);
+  const minWithdrawalINR = Number(summary?.minWithdrawalINR ?? 500);
   const hasDeficit = Number(wallet.negativeCarryoverINR || 0) > 0;
 
   return (
@@ -204,7 +204,7 @@ export function BrokerEarningsSection({ onFeedback }: BrokerEarningsSectionProps
             </button>
             <button
               type="button"
-              disabled={availableINR < minWithdrawalINR || hasDeficit}
+              disabled={availableINR <= 0 || availableINR < minWithdrawalINR || hasDeficit}
               onClick={() => {
                 setAmountINR(String(Math.max(0, availableINR)));
                 requestKey.current = crypto.randomUUID();

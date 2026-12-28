@@ -136,7 +136,7 @@ export default function BrokerEarningsScreen() {
 
   const wallet = summary?.wallet || {};
   const availableINR = Number(wallet.availableBalanceINR || 0);
-  const minWithdrawalINR = Number(summary?.minWithdrawalINR || 500);
+  const minWithdrawalINR = Number(summary?.minWithdrawalINR ?? 500);
   const hasDeficit = Number(wallet.negativeCarryoverINR || 0) > 0;
 
   return (
@@ -185,7 +185,7 @@ export default function BrokerEarningsScreen() {
           <Button
             title={`Request Payout (Min ${formatCurrency(minWithdrawalINR)})`}
             variant="primary"
-            disabled={availableINR < minWithdrawalINR || hasDeficit}
+            disabled={availableINR <= 0 || availableINR < minWithdrawalINR || hasDeficit}
             onPress={() => {
               setAmountINR(String(Math.max(0, availableINR)));
               requestKey.current = 'request-' + Date.now() + '-' + Math.random().toString(36).slice(2);
