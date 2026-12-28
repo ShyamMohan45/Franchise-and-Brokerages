@@ -22,6 +22,7 @@ import {
   toPaise,
 } from './commissionService';
 import { InvoiceService, getConfiguredBillingDetails } from './invoiceService';
+import { BrokerCompensationService } from './brokerCompensationService';
 import { NotificationService } from './notificationService';
 import { EmailService } from './emailService';
 import { WebhookEvent } from '../models/WebhookEvent';
@@ -823,8 +824,9 @@ export class PaymentService {
             ? Number(transaction.metadata?.commissionBasePaise)
             : transaction.amountPaise;
 
+        let verifiedPaymentId: any = existingRefPayment?._id;
         if (!existingRefPayment) {
-          await CommissionPayment.create({
+          const createdPay = await CommissionPayment.create({
             paymentReference: transaction.transactionReference,
             agreement: agreement._id,
             deal: agreement.deal,
@@ -842,9 +844,16 @@ export class PaymentService {
             verifiedAt: new Date(),
             paymentTransactionRef: transaction._id,
           });
+          verifiedPaymentId = createdPay._id;
         }
 
         await recalculateAgreementLedger(agreement._id);
+        if (verifiedPaymentId) {
+          await BrokerCompensationService.creditEarningsForVerifiedPayment({
+            commissionPaymentId: verifiedPaymentId,
+            actorId: transaction.user,
+          }).catch(() => null);
+        }
         commissionAgreementRef = agreement._id as Types.ObjectId;
       }
     }
@@ -1527,16 +1536,22 @@ export class PaymentService {
         ],
       });
       if (linkedPayment) {
-        const refPaise = Math.round(thisRefundAmount * 100);
+        const txGrossPaise = Math.max(1, transaction.amountPaise || toPaise(transaction.amount || 1));
+        const paymentPrincipalPaise = linkedPayment.amountPaise || Math.round(linkedPayment.amount * 100);
+        const grossRefundPaise = Math.round(thisRefundAmount * 100);
+        const refPrincipalPaise = Math.min(
+          paymentPrincipalPaise,
+          Math.round((paymentPrincipalPaise * grossRefundPaise) / txGrossPaise)
+        );
         linkedPayment.refundedAmountPaise = Math.min(
-          linkedPayment.amountPaise || Math.round(linkedPayment.amount * 100),
-          (linkedPayment.refundedAmountPaise || 0) + refPaise
+          paymentPrincipalPaise,
+          (linkedPayment.refundedAmountPaise || 0) + refPrincipalPaise
         );
         linkedPayment.refundedAmount = linkedPayment.refundedAmountPaise / 100;
         linkedPayment.refunds.push({
           refundId,
-          amount: thisRefundAmount,
-          amountPaise: refPaise,
+          amount: fromPaise(refPrincipalPaise),
+          amountPaise: refPrincipalPaise,
           type: 'refund',
           reason: reason || 'Gateway refund processed',
           processedBy: adminUserId ? new Types.ObjectId(adminUserId.toString()) : transaction.user,
@@ -1545,6 +1560,13 @@ export class PaymentService {
         linkedPayment.status = isFullRefund ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
         await linkedPayment.save();
         await recalculateAgreementLedger(transaction.entityId);
+        await BrokerCompensationService.reverseEarningsForRefund({
+          commissionPaymentId: linkedPayment._id,
+          refundId,
+          refundPrincipalPaise: refPrincipalPaise,
+          reason: reason || 'Gateway refund processed',
+          actorId: adminUserId,
+        }).catch(() => null);
       }
     } else if (isFullRefund) {
       if (transaction.purpose === 'subscription' || transaction.purpose === 'investor_premium') {

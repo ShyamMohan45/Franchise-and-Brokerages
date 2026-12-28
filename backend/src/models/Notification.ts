@@ -42,7 +42,14 @@ export type NotificationType =
   | 'payment_verified'
   | 'refund_processed'
   | 'payment_due_upcoming'
-  | 'payment_overdue';
+  | 'payment_overdue'
+  // Phase D.7.7 broker compensation & payout notifications
+  | 'broker_earning_credited'
+  | 'payout_requested'
+  | 'payout_approved'
+  | 'payout_rejected'
+  | 'payout_settled'
+  | 'broker_refund_adjustment';
 
 export interface INotification extends Document {
   recipient: Types.ObjectId;
@@ -109,6 +116,12 @@ const notificationSchema = new Schema<INotification>(
         'refund_processed',
         'payment_due_upcoming',
         'payment_overdue',
+        'broker_earning_credited',
+        'payout_requested',
+        'payout_approved',
+        'payout_rejected',
+        'payout_settled',
+        'broker_refund_adjustment',
       ],
       default: 'system',
       required: true,

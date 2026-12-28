@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { AdminBrokerPayoutsSection } from "@/components/AdminBrokerPayoutsSection";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -41,7 +42,7 @@ export default function AdminDashboardPage() {
   const router = useRouter();
 
   const [activeTab, setActiveTab] = useState<
-    "metrics" | "revenue" | "pipeline" | "applications" | "introductions" | "leads" | "businesses" | "franchises" | "enquiries" | "users" | "audit" | "settings"
+    "metrics" | "revenue" | "payouts" | "pipeline" | "applications" | "introductions" | "leads" | "businesses" | "franchises" | "enquiries" | "users" | "audit" | "settings"
   >("metrics");
   const [adminApplications, setAdminApplications] = useState<any[]>([]);
   const [applicationsMeta, setApplicationsMeta] = useState<{
@@ -688,6 +689,7 @@ export default function AdminDashboardPage() {
         tabs={[
           { id: "metrics", label: "Executive Analytics", icon: TrendingUp },
           { id: "revenue", label: "Monetization & Revenue", icon: DollarSign },
+          { id: "payouts", label: "Broker Payouts", icon: ShieldCheck },
           { id: "pipeline", label: `Deal Pipeline (${deals.length})`, icon: DollarSign },
           {
             id: "applications",
@@ -731,6 +733,16 @@ export default function AdminDashboardPage() {
             Dismiss
           </button>
         </div>
+      )}
+
+      {/* TAB: BROKER PAYOUTS & COMPENSATION */}
+      {activeTab === "payouts" && (
+        <AdminBrokerPayoutsSection
+          isSuperAdmin={user?.role === "super_admin"}
+          brokers={usersList.filter((u: any) => u.role === "broker")}
+          deals={deals}
+          onFeedback={setFeedback}
+        />
       )}
 
       {/* TAB 1: EXECUTIVE ANALYTICS */}

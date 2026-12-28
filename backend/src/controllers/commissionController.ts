@@ -17,6 +17,7 @@ import {
   toPaise,
 } from '../services/commissionService';
 import { getConfiguredBillingDetails } from '../services/invoiceService';
+import { BrokerCompensationService } from '../services/brokerCompensationService';
 import { EmailService } from '../services/emailService';
 import { env } from '../config/env';
 
@@ -825,6 +826,11 @@ export const verifyCommissionPayment = async (req: Request, res: Response): Prom
 
       const snapshot = await recalculateAgreementLedger(agreement._id);
 
+      await BrokerCompensationService.creditEarningsForVerifiedPayment({
+        commissionPaymentId: payment._id,
+        actorId: user._id,
+      }).catch(() => null);
+
       await Notification.create({
         recipient: agreement.assignedBroker,
         type: 'payment_verified',
@@ -975,6 +981,15 @@ export const refundCommissionPayment = async (req: Request, res: Response): Prom
     await payment.save();
 
     const snapshot = await recalculateAgreementLedger(payment.agreement);
+
+    const lastRefund = payment.refunds[payment.refunds.length - 1];
+    await BrokerCompensationService.reverseEarningsForRefund({
+      commissionPaymentId: payment._id,
+      refundId: lastRefund?.refundId || `REF-${Date.now()}`,
+      refundPrincipalPaise: requestedPaise,
+      reason: reason.trim(),
+      actorId: user._id,
+    }).catch(() => null);
 
     const agForNotif = await CommissionAgreement.findById(payment.agreement)
       .populate('brand', 'email fullName')

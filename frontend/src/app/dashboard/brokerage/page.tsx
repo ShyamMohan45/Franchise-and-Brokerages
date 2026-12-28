@@ -56,6 +56,7 @@ import {
 } from "@/lib/meetingLifecycle";
 import { StatusBadge } from "@/components/StatusBadge";
 import { DashboardTabs } from "@/components/ui/DashboardTabs";
+import { BrokerEarningsSection } from "@/components/BrokerEarningsSection";
 
 const STAGES = [
   { key: "NEW_ENQUIRY", label: "New Enquiry", color: "border-l-blue-500 bg-blue-50/30" },
@@ -73,7 +74,7 @@ const STAGES = [
 export default function BrokerageDashboardPage() {
   const router = useRouter();
   const { user, isLoading } = useAuth();
-  const [activeTab, setActiveTab] = useState<"leads" | "pipeline" | "tasks" | "meetings" | "analytics" | "commissions" | "reminders">("leads");
+  const [activeTab, setActiveTab] = useState<"leads" | "pipeline" | "tasks" | "meetings" | "analytics" | "commissions" | "earnings" | "reminders">("leads");
 
   // Core Data States
   const [metrics, setMetrics] = useState<any>(null);
@@ -994,6 +995,7 @@ export default function BrokerageDashboardPage() {
             { id: "meetings", label: "Scheduled Meetings", badge: meetings.length },
             { id: "analytics", label: "Operations & Analytics", badge: metrics?.brokerPerformance?.length || 0 },
             { id: "commissions", label: "Commission Agreements", badge: agreements.length },
+            { id: "earnings", label: "My Earnings & Payouts" },
             {
               id: "reminders",
               label: "Reminders & Alerts",
@@ -2021,6 +2023,11 @@ export default function BrokerageDashboardPage() {
               </table>
             </div>
           </div>
+        )}
+
+        {/* TAB 6B: MY EARNINGS & PAYOUTS */}
+        {activeTab === "earnings" && (
+          <BrokerEarningsSection onFeedback={(fb) => showFeedback(fb.type, fb.text)} />
         )}
 
         {/* TAB 7: OPERATIONAL REMINDERS & NOTIFICATION PREFERENCES */}

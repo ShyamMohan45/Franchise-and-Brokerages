@@ -132,6 +132,29 @@ export default function BrokerCommissionsScreen() {
         }
       />
 
+      {/* My Earnings & Payouts Entry */}
+      <View style={{ paddingHorizontal: spacing.md, paddingTop: spacing.sm }}>
+        <TouchableOpacity
+          style={{
+            backgroundColor: colors.primary.DEFAULT + '12',
+            borderWidth: 1,
+            borderColor: colors.primary.DEFAULT + '30',
+            borderRadius: 12,
+            paddingVertical: 10,
+            paddingHorizontal: 14,
+            flexDirection: 'row',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
+          onPress={() => router.push('/(broker)/earnings')}
+        >
+          <Text style={{ fontSize: 13, fontWeight: '700', color: colors.primary.DEFAULT }}>
+            My Earnings &amp; Payout Requests
+          </Text>
+          <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary.DEFAULT }}>View →</Text>
+        </TouchableOpacity>
+      </View>
+
       {/* Segregated Overview Ledger Banner */}
       <View style={styles.metricsContainer}>
         <View style={styles.metricCard}>
