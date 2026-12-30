@@ -522,11 +522,7 @@ export async function getAdminFranchises(req: Request, res: Response): Promise<a
 
   const [total, pendingCount, listings] = await Promise.all([
     FranchiseListing.countDocuments(filter),
-    FranchiseListing.countDocuments({
-      status: {
-        $in: ['SUBMITTED', 'submitted', 'UNDER_REVIEW', 'under_review', 'pending_approval', 'changes_requested'],
-      },
-    }),
+    FranchiseListing.countDocuments().where('status').in(['SUBMITTED', 'submitted', 'UNDER_REVIEW', 'under_review', 'pending_approval', 'changes_requested']),
     FranchiseListing.find(filter)
       .populate('business', 'businessName legalBusinessName brandName category approvalStatus headquarters numberOfOutlets')
       .populate('ownerUser', 'fullName email phone')

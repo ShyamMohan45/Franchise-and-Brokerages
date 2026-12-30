@@ -262,7 +262,7 @@ const leadSchema = new Schema<ILead>(
 );
 
 // Pre-save hook to synchronize integer paise
-leadSchema.pre('save', function (next) {
+leadSchema.pre('save', function () {
   if (this.budgetMin !== undefined && this.budgetMin !== null) {
     this.budgetMinPaise = Math.round(this.budgetMin * 100);
   }
@@ -272,7 +272,6 @@ leadSchema.pre('save', function (next) {
   if (this.liquidCapital !== undefined && this.liquidCapital !== null) {
     this.liquidCapitalPaise = Math.round(this.liquidCapital * 100);
   }
-  next();
 });
 
 leadSchema.index({ assignedBroker: 1, qualificationStatus: 1 });

@@ -12,6 +12,7 @@ export type UserRole =
 export type UserStatus = 'active' | 'pending_verification' | 'suspended';
 
 export interface IUser extends Document {
+  readonly id?: string; // Mongoose virtual derived from _id
   email: string;
   passwordHash: string;
   fullName: string;
@@ -150,14 +151,13 @@ const userSchema = new Schema<IUser>(
   }
 );
 
-userSchema.pre('validate', function (next) {
+userSchema.pre('validate', function () {
   if (typeof this.phone === 'string' && this.phone.trim().length > 0) {
     const digits = this.phone.replace(/\D/g, '');
     this.normalizedPhone = digits.length >= 7 ? digits : undefined;
   } else {
     this.normalizedPhone = undefined;
   }
-  next();
 });
 
 // Database-level uniqueness safeguard: at most one super_admin can exist

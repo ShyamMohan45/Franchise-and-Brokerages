@@ -7,7 +7,7 @@ export const registerSchema = z.object({
   phone: z.string().optional(),
   role: z
     .enum(['business_owner', 'investor'], {
-      errorMap: () => ({
+      error: () => ({
         message:
           'Public registration only allows Investor or Business Owner accounts. Privileged roles require internal provisioning.',
       }),

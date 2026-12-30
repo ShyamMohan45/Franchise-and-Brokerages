@@ -295,7 +295,7 @@ const commissionAgreementSchema = new Schema<ICommissionAgreement>(
 );
 
 // Pre-save hook to synchronize integer paise fields strictly
-commissionAgreementSchema.pre('save', function (next) {
+commissionAgreementSchema.pre('save', function () {
   if (this.baseAmount !== undefined && this.baseAmount !== null) {
     this.baseAmountPaise = Math.round(this.baseAmount * 100);
   }
@@ -338,7 +338,6 @@ commissionAgreementSchema.pre('save', function (next) {
     }
   }
 
-  next();
 });
 
 commissionAgreementSchema.index({ assignedBroker: 1, status: 1 });

@@ -270,7 +270,7 @@ const brokerageDealSchema = new Schema<IBrokerageDeal>(
 );
 
 // Pre-save hook to calculate integer paise
-brokerageDealSchema.pre('save', function (next) {
+brokerageDealSchema.pre('save', function () {
   if (this.dealValue !== undefined && this.dealValue !== null) {
     this.dealValuePaise = Math.round(this.dealValue * 100);
   }
@@ -283,7 +283,6 @@ brokerageDealSchema.pre('save', function (next) {
   if (this.actualCommissionEarned !== undefined && this.actualCommissionEarned !== null) {
     this.actualCommissionEarnedPaise = Math.round(this.actualCommissionEarned * 100);
   }
-  next();
 });
 
 brokerageDealSchema.index({ assignedBroker: 1, stage: 1 });

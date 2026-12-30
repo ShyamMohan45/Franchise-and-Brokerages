@@ -190,11 +190,10 @@ const commissionPaymentSchema = new Schema<ICommissionPayment>(
   }
 );
 
-commissionPaymentSchema.pre('save', function (next) {
+commissionPaymentSchema.pre('save', function () {
   if (this.amount !== undefined && this.amount !== null) {
     this.amountPaise = Math.round(this.amount * 100);
   }
-  next();
 });
 
 commissionPaymentSchema.index({ postingDue: 1 }, { sparse: true, name: 'broker_posting_due' });

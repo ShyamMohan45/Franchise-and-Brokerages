@@ -76,8 +76,8 @@ export async function submitContactEnquiry(req: Request, res: Response): Promise
       phone,
       subject,
       message,
-      interestType,
-      senderRole,
+      interestType: interestType as import('../models/ContactEnquiry').IContactEnquiry['interestType'],
+      senderRole: senderRole as import('../models/ContactEnquiry').IContactEnquiry['senderRole'],
       submittedBy,
     });
 

@@ -111,7 +111,7 @@ export const remediateFinancialTermsSchema = z.object({
   expectedRoomVersion: z.coerce.number().int().nonnegative(),
   justification: z.string().trim().min(10, 'Remediation justification must be at least 10 characters').max(1500),
   confirmRemediation: z.literal(true, {
-    errorMap: () => ({ message: 'Explicit confirmation is required for historical financial remediation.' }),
+    error: () => ({ message: 'Explicit confirmation is required for historical financial remediation.' }),
   }),
   acknowledgeExistingFinancialRecords: z.boolean().optional().default(false),
 });

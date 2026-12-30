@@ -111,8 +111,7 @@ export async function submitApplication(req: Request, res: Response): Promise<an
   const existingActive = await FranchiseApplication.findOne({
     franchise: franchiseId,
     investorUser: userId,
-    status: { $nin: ['rejected', 'REJECTED', 'CLOSED', 'withdrawn', 'deal_closed'] },
-  });
+  }).where('status').nin(['rejected', 'REJECTED', 'CLOSED', 'withdrawn', 'deal_closed']);
 
   if (existingActive) {
     return sendError(res, 'You already have an active enquiry/application submitted for this franchise', 409);

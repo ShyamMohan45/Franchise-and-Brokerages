@@ -230,8 +230,7 @@ export const getBrokerEarningsSummary = async (req: Request, res: Response): Pro
     // Pending eligibility: unpaid portion of active commission agreements assigned to this broker
     const agreements = await CommissionAgreement.find({
       assignedBroker: brokerObjId,
-      status: { $in: ['ACTIVE', 'PARTIALLY_PAID', 'APPROVED'] },
-    })
+    }).where('status').in(['ACTIVE', 'PARTIALLY_PAID', 'APPROVED'])
       .select('deal pendingCommissionPaise pendingCommission expectedCommissionPaise expectedCommission')
       .lean();
     let pendingEligibilityPaise = 0;

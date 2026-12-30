@@ -179,7 +179,7 @@ const investorProfileSchema = new Schema<IInvestorProfile>(
 );
 
 // Pre-save hook to ensure integer paise and profile completion synchronization
-investorProfileSchema.pre('save', function (next) {
+investorProfileSchema.pre('save', function () {
   if (this.investmentBudgetMin !== undefined) {
     this.investmentBudgetMinPaise = Math.round(Number(this.investmentBudgetMin) * 100);
   }
@@ -203,7 +203,6 @@ investorProfileSchema.pre('save', function (next) {
   if (this.preferredBusinessModel) score += 5;
   this.profileCompletion = Math.min(100, score);
 
-  next();
 });
 
 export const InvestorProfile = model<IInvestorProfile>('InvestorProfile', investorProfileSchema);

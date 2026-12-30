@@ -219,7 +219,7 @@ franchiseApplicationSchema.index(
   }
 );
 
-franchiseApplicationSchema.pre('save', function (next) {
+franchiseApplicationSchema.pre('save', function () {
   if (!this.referenceNumber) {
     const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
@@ -231,7 +231,6 @@ franchiseApplicationSchema.pre('save', function (next) {
   if (this.availableLiquidCapital !== undefined) {
     this.availableLiquidCapitalPaise = Math.round(Number(this.availableLiquidCapital) * 100);
   }
-  next();
 });
 
 export const FranchiseApplication = model<IFranchiseApplication>('FranchiseApplication', franchiseApplicationSchema);

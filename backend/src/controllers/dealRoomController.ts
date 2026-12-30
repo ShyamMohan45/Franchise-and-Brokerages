@@ -1129,7 +1129,7 @@ export const uploadDealRoomDocument = async (req: Request, res: Response): Promi
       contentHash,
       status: 'SUBMITTED',
       isInternalOnly: parsedInternalOnly,
-      allowedRoles: parsedRoles,
+      allowedRoles: parsedRoles as import('../models/DealDocument').IDealDocument['allowedRoles'],
       currentVersion: 1,
       versions: [
         {
@@ -3088,7 +3088,7 @@ export const postDealRoomMessage = async (req: Request, res: Response): Promise<
       dealRoom: room._id,
       deal: room.deal || room.dealRef,
       sender: user._id,
-      senderRole: user.role,
+      senderRole: user.role as import('../models/DealMessage').IDealMessage['senderRole'],
       text: text.trim(),
       isInternal: isInternalNote,
       relatedDocument: relatedDocument || undefined,
@@ -6012,11 +6012,10 @@ export const remediateHistoricalFinancialTerms = async (req: Request, res: Respo
         Invoice.countDocuments({ deal: linkedDealId, status: { $ne: 'cancelled' } }),
         PaymentTransaction.countDocuments({
           purpose: 'commission',
-          status: { $in: ['captured', 'verified', 'refunded', 'partially_refunded'] },
           entityId: {
             $in: await CommissionAgreement.find({ deal: linkedDealId }).distinct('_id'),
           },
-        }),
+        }).where('status').in(['captured', 'verified', 'refunded', 'partially_refunded']),
       ]);
 
       if ((existingCommission || existingInvoiceCount > 0 || existingPaymentCount > 0) && !acknowledgeExistingFinancialRecords) {

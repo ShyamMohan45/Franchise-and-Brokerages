@@ -126,7 +126,7 @@ export const updateDealSchema = updateDealStageSchema;
 export const createActivitySchema = z.object({
   type: z.enum(['note', 'call', 'email', 'meeting', 'status_change', 'qualification', 'assignment']),
   summary: z.string().min(2, 'Activity summary is required'),
-  details: z.record(z.any()).optional(),
+  details: z.record(z.string(), z.any()).optional(),
 });
 
 export const scheduleCrmMeetingSchema = z.object({

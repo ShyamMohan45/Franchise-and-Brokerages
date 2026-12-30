@@ -359,7 +359,7 @@ const franchiseListingSchema = new Schema<IFranchiseListing>(
   }
 );
 
-franchiseListingSchema.pre('save', function (next) {
+franchiseListingSchema.pre('save', function () {
   // Sync opportunity title & tagline
   if (this.opportunityTitle && !this.tagline) {
     this.tagline = this.opportunityTitle;
@@ -410,7 +410,6 @@ franchiseListingSchema.pre('save', function (next) {
     };
   }
 
-  next();
 });
 
 franchiseListingSchema.index({ brandName: 'text', summary: 'text', industry: 'text', expansionLocations: 'text' });
