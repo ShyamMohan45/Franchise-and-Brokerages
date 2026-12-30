@@ -8,9 +8,24 @@ import { Footer } from "@/components/Footer";
 import AiChatbot from "@/components/AiChatbot";
 
 export const metadata: Metadata = {
-  title: "FranchiseBridge | Franchise Development & Expansion Brokerage Platform",
+  metadataBase: new URL("https://www.dealbranzo.cv"),
+  title: "Dealbranzo | Franchise Development & Expansion Brokerage Platform",
   description:
-    "Assisting proven local brands in packaging SOPs, legal Franchise Disclosure Documents (FDDs), and recruiting multi-unit franchisee investors.",
+    "Dealbranzo connects proven franchise brands with vetted multi-unit investors through standardized SOPs, encrypted Deal Rooms, and institutional brokerage.",
+  openGraph: {
+    title: "Dealbranzo | Franchise Development & Expansion Brokerage Platform",
+    description:
+      "Connect proven franchise brands with vetted multi-unit investors through encrypted Deal Rooms and transparent brokerage.",
+    url: "https://www.dealbranzo.cv",
+    siteName: "Dealbranzo",
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Dealbranzo | Franchise Development & Expansion Brokerage Platform",
+    description:
+      "Connect proven franchise brands with vetted multi-unit investors through encrypted Deal Rooms.",
+  },
 };
 
 export default function RootLayout({

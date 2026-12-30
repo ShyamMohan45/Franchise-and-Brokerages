@@ -91,7 +91,7 @@ export function Navbar() {
             </div>
             <div className="flex flex-col">
               <span className="text-lg xl:text-xl font-bold tracking-tight text-[#14243A] dark:text-[#FFFFFF] whitespace-nowrap">
-                Franchise<span className="text-[#3563FF]">Bridge</span>
+                Deal<span className="text-[#3563FF]">branzo</span>
               </span>
               <span className="text-[10px] tracking-wider uppercase font-semibold text-[#64748B] dark:text-[#A3A3A3] -mt-0.5 whitespace-nowrap">
                 Expansion Brokerage

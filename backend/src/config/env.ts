@@ -172,6 +172,8 @@ export const env = {
 
     const seeds: string[] = [
       normalizeOrigin(parsed.data.CLIENT_URL),
+      'https://dealbranzo.cv',
+      'https://www.dealbranzo.cv',
       'https://franchisebridge.cv',
       'https://www.franchisebridge.cv',
       'https://franchise-and-brokerages-sw65.vercel.app',

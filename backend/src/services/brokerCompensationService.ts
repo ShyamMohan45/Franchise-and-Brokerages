@@ -1278,20 +1278,47 @@ export class BrokerCompensationService {
     const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
     const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
-    let y = 780;
-    const drawLine = (text: string, bold = false, size = 11, color = rgb(0.15, 0.2, 0.3)) => {
+    const navy = rgb(0.08, 0.14, 0.23);
+    const slate = rgb(0.39, 0.45, 0.55);
+    const borderGray = rgb(0.89, 0.91, 0.94);
+
+    // Structured Dealbranzo Header Banner
+    page.drawRectangle({ x: 0, y: 740, width: 595.28, height: 101.89, color: navy });
+    page.drawText('DEALBRANZO', { x: 48, y: 798, size: 18, font: fontBold, color: rgb(1, 1, 1) });
+    page.drawText('BROKERAGE PAYOUT RECEIPT | www.dealbranzo.cv', {
+      x: 48,
+      y: 780,
+      size: 8.5,
+      font: fontBold,
+      color: rgb(0.58, 0.72, 0.98),
+    });
+
+    if (!env.isProduction || env.RAZORPAY_MODE !== 'live') {
+      page.drawRectangle({ x: 48, y: 746, width: 255, height: 18, color: rgb(0.96, 0.62, 0.04) });
+      page.drawText('TEST / STAGING - SIMULATED DOCUMENT', {
+        x: 54,
+        y: 751,
+        size: 9,
+        font: fontBold,
+        color: rgb(0.1, 0.1, 0.1),
+      });
+    }
+
+    let y = 708;
+    const drawLine = (text: string, bold = false, size = 11, color = rgb(0.12, 0.17, 0.27)) => {
       page.drawText(text, { x: 48, y, size, font: bold ? fontBold : fontRegular, color });
       y -= size + 8;
     };
 
-    drawLine('FranchiseBridge Brokerage Payout Receipt', true, 18, rgb(0.06, 0.09, 0.16));
-    y -= 6;
+    drawLine('Brokerage Payout Settlement Receipt', true, 16, navy);
     drawLine(`Receipt Number: ${payout.receiptNumber || payout.payoutNumber}`);
     drawLine(`Payout Reference: ${payout.payoutNumber}`);
     drawLine(`Settlement Date: ${(payout.settledAt || new Date()).toISOString().split('T')[0]}`);
-    y -= 10;
+    y -= 6;
+    page.drawLine({ start: { x: 48, y }, end: { x: 547, y }, thickness: 1, color: borderGray });
+    y -= 18;
 
-    drawLine('Payee Details', true, 13);
+    drawLine('Payee Details', true, 13, navy);
     drawLine(`Broker Name: ${brokerUser?.fullName || payout.bankDetailsSnapshot.accountHolderName}`);
     drawLine(`Account Holder: ${payout.bankDetailsSnapshot.accountHolderName}`);
     if (payout.bankDetailsSnapshot.bankName) drawLine(`Bank: ${payout.bankDetailsSnapshot.bankName}`);
@@ -1300,20 +1327,22 @@ export class BrokerCompensationService {
     }
     if (payout.bankDetailsSnapshot.ifscCode) drawLine(`IFSC: ${payout.bankDetailsSnapshot.ifscCode}`);
     if (payout.bankDetailsSnapshot.upiIdMasked) drawLine(`UPI: ${payout.bankDetailsSnapshot.upiIdMasked}`);
-    y -= 10;
+    y -= 6;
+    page.drawLine({ start: { x: 48, y }, end: { x: 547, y }, thickness: 1, color: borderGray });
+    y -= 18;
 
-    drawLine('Settlement Summary', true, 13);
-    drawLine(`Amount Settled: INR ${fromPaise(payout.requestedAmountPaise).toLocaleString('en-IN')}`, true);
+    drawLine('Settlement Summary', true, 13, navy);
+    drawLine(`Amount Settled: INR ${fromPaise(payout.requestedAmountPaise).toLocaleString('en-IN')}`, true, 12);
     drawLine(`Payment Method: ${payout.settlementMethod || 'BANK_TRANSFER'}`);
     drawLine(`UTR / Bank Reference: ${payout.settlementReference || 'N/A'}`);
     drawLine(`Status: ${payout.status}`);
     if (payout.settlementNotes) drawLine(`Notes: ${payout.settlementNotes}`);
-    y -= 16;
+    y -= 18;
     drawLine(
-      'System-generated payout settlement receipt from FranchiseBridge.',
+      'System-generated payout settlement receipt from Dealbranzo (www.dealbranzo.cv).',
       false,
       9,
-      rgb(0.4, 0.45, 0.52),
+      slate,
     );
 
     const pdfBytes = await pdfDoc.save();

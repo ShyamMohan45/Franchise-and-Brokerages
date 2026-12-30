@@ -136,20 +136,31 @@ async function renderFinancialPdfBuffer(params: {
 
   // Header Banner
   page.drawRectangle({ x: 0, y: 740, width: 595.28, height: 101.89, color: navy });
-  page.drawText('FRANCHISEBRIDGE', {
+  page.drawText('DEALBRANZO', {
     x: 42,
     y: 798,
     size: 18,
     font: fontBold,
     color: rgb(1, 1, 1),
   });
-  page.drawText('EXPANSION BROKERAGE & FINANCIAL LEDGER', {
+  page.drawText('EXPANSION BROKERAGE & FINANCIAL LEDGER | www.dealbranzo.cv', {
     x: 42,
     y: 780,
     size: 8.5,
     font: fontBold,
     color: rgb(0.58, 0.72, 0.98),
   });
+
+  if (!env.isProduction || env.RAZORPAY_MODE !== 'live') {
+    page.drawRectangle({ x: 42, y: 746, width: 255, height: 18, color: rgb(0.96, 0.62, 0.04) });
+    page.drawText('TEST / STAGING - SIMULATED DOCUMENT', {
+      x: 48,
+      y: 751,
+      size: 9,
+      font: fontBold,
+      color: rgb(0.1, 0.1, 0.1),
+    });
+  }
 
   page.drawText(params.title.toUpperCase(), {
     x: 350,

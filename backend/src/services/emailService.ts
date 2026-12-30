@@ -127,7 +127,7 @@ export class EmailService {
     errorMessage?: string;
   }> {
     const rawFrom = env.FROM_EMAIL || 'onboarding@resend.dev';
-    const fromAddress = rawFrom.includes('<') ? rawFrom : `FranchiseBridge <${rawFrom}>`;
+    const fromAddress = rawFrom.includes('<') ? rawFrom : `Dealbranzo <${rawFrom}>`;
 
     if (env.RESEND_API_KEY) {
       try {
@@ -233,21 +233,21 @@ export class EmailService {
   public static async sendPasswordResetEmail(to: string, resetUrl: string): Promise<boolean> {
     return this.sendEmail({
       to,
-      subject: 'FranchiseBridge - Password Reset Request',
-      text: `FranchiseBridge Password Recovery Request\n\nWe received a request to reset the password for your FranchiseBridge account. Use the link below within 1 hour to create a new password:\n\n${resetUrl}\n\nThis link is single-use and expires in 1 hour. If you did not request this, please ignore this email. Your account remains secure.`,
+      subject: 'Dealbranzo - Password Reset Request',
+      text: `Dealbranzo Password Recovery Request\n\nWe received a request to reset the password for your Dealbranzo account. Use the link below within 1 hour to create a new password:\n\n${resetUrl}\n\nThis link is single-use and expires in 1 hour. If you did not request this, please ignore this email. Your account remains secure.`,
       html: `
         <!DOCTYPE html>
         <html>
         <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
-          <title>Reset Your Password - FranchiseBridge</title>
+          <title>Reset Your Password - Dealbranzo</title>
         </head>
         <body style="margin: 0; padding: 0; background-color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
           <div style="max-width: 600px; margin: 40px auto; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
             <div style="background-color: #14243A; padding: 24px 32px; text-align: left;">
               <span style="font-size: 22px; font-weight: 700; color: #FFFFFF; letter-spacing: -0.5px;">
-                Franchise<span style="color: #3563FF;">Bridge</span>
+                Deal<span style="color: #3563FF;">branzo</span>
               </span>
               <span style="display: block; font-size: 11px; color: #94A3B8; text-transform: uppercase; letter-spacing: 1px; margin-top: 4px; font-weight: 600;">
                 Enterprise Brokerage Platform
@@ -258,7 +258,7 @@ export class EmailService {
                 Password Recovery Request
               </h1>
               <p style="color: #475569; font-size: 14px; line-height: 24px; margin: 0 0 20px 0;">
-                We received a request to reset the password for your FranchiseBridge account. Click the button below to establish a new password:
+                We received a request to reset the password for your Dealbranzo account. Click the button below to establish a new password:
               </p>
               <div style="margin: 28px 0; text-align: center;">
                 <a href="${resetUrl}" style="background-color: #3563FF; color: #FFFFFF; padding: 14px 32px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; display: inline-block; box-shadow: 0 2px 4px rgba(53, 99, 255, 0.2);">

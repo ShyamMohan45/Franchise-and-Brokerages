@@ -38,7 +38,7 @@ export default function LoginPage() {
           <div className="w-12 h-12 rounded-xl bg-[#14243A] dark:bg-[#101010] mx-auto flex items-center justify-center text-white shadow-sm border border-transparent dark:border-[#262626]">
             <Building2 className="w-6 h-6 text-[#3563FF]" />
           </div>
-          <h2 className="text-2xl font-bold text-[#14243A] dark:text-[#FFFFFF] tracking-tight">Access FranchiseBridge</h2>
+          <h2 className="text-2xl font-bold text-[#14243A] dark:text-[#FFFFFF] tracking-tight">Access Dealbranzo</h2>
           <p className="text-xs text-[#64748B] dark:text-[#A3A3A3]">Sign in to your franchisor, investor, or brokerage workspace</p>
         </div>
 
@@ -128,7 +128,7 @@ export default function LoginPage() {
         )}
 
         <div className="text-center text-xs text-[#64748B] dark:text-[#A3A3A3]">
-          New to FranchiseBridge?{" "}
+          New to Dealbranzo?{" "}
           <Link href="/register" className="font-semibold text-[#3563FF] hover:underline">
             Create an account
           </Link>
