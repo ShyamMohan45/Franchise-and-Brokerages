@@ -828,7 +828,7 @@ export default function AdminDashboardPage() {
                 type="button"
                 disabled={revenueActionBusy !== null}
                 onClick={() =>
-                  handleDownloadCsvReport("/reports/commissions/csv", "franchisebridge-commissions.csv", "commissions_csv")
+                  handleDownloadCsvReport("/reports/commissions/csv", "dealbranzo-commissions.csv", "commissions_csv")
                 }
                 className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 border border-slate-200 text-xs font-bold"
               >
@@ -838,7 +838,7 @@ export default function AdminDashboardPage() {
                 type="button"
                 disabled={revenueActionBusy !== null}
                 onClick={() =>
-                  handleDownloadCsvReport("/reports/revenue/csv", "franchisebridge-revenue.csv", "revenue_csv")
+                  handleDownloadCsvReport("/reports/revenue/csv", "dealbranzo-revenue.csv", "revenue_csv")
                 }
                 className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 border border-slate-200 text-xs font-bold"
               >
@@ -2535,7 +2535,7 @@ export default function AdminDashboardPage() {
                         required
                         value={brokerForm.email}
                         onChange={(e) => setBrokerForm((p) => ({ ...p, email: e.target.value }))}
-                        placeholder="broker@franchisebridge.cv"
+                        placeholder="broker@dealbranzo.cv"
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900"
                       />
                     </div>

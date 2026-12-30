@@ -195,7 +195,7 @@ const platformSettingsSchema = new Schema<IPlatformSettings>(
   {
     platformName: {
       type: String,
-      default: 'FranchiseBridge',
+      default: 'Dealbranzo',
     },
     supportEmail: {
       type: String,
@@ -210,7 +210,7 @@ const platformSettingsSchema = new Schema<IPlatformSettings>(
       default: 0.18,
     },
     billingConfig: {
-      legalEntityName: { type: String, default: 'FranchiseBridge Advisory Desk' },
+      legalEntityName: { type: String, default: 'Dealbranzo Advisory Desk' },
       billingAddress: { type: String, default: 'Mumbai, Maharashtra, India' },
       state: { type: String, default: 'Maharashtra' },
       gstin: { type: String, default: '' },

@@ -177,7 +177,7 @@ export class PaymentService {
       return {
         amountINR,
         amountPaise,
-        description: `FranchiseBridge ${plan.name} (${interval === 'yearly' ? 'Annual' : 'Monthly'} Subscription)`,
+        description: `Dealbranzo ${plan.name} (${interval === 'yearly' ? 'Annual' : 'Monthly'} Subscription)`,
         planName: plan.name,
       };
     }
@@ -317,7 +317,7 @@ export class PaymentService {
           amountPaise: targetPaise,
           commissionBasePaise,
           resolvedInvoiceId: linkedInvoice?._id?.toString(),
-          description: `FranchiseBridge Commission Settlement (${agreement.agreementNumber})`,
+          description: `Dealbranzo Commission Settlement (${agreement.agreementNumber})`,
         };
       }
 
@@ -341,7 +341,7 @@ export class PaymentService {
     return {
       amountINR: params.customAmountINR,
       amountPaise: Math.round(params.customAmountINR * 100),
-      description: `FranchiseBridge Service Payout (${params.purpose})`,
+      description: `Dealbranzo Service Payout (${params.purpose})`,
     };
   }
 
@@ -922,7 +922,7 @@ export class PaymentService {
         },
         items: [
           {
-            description: (transaction.metadata?.description as string) || `FranchiseBridge Service (${transaction.purpose})`,
+            description: (transaction.metadata?.description as string) || `Dealbranzo Service (${transaction.purpose})`,
             quantity: 1,
             unitPrice: baseAmount,
             unitPricePaise: baseAmountPaise,
@@ -974,7 +974,7 @@ export class PaymentService {
         if (user?.email) {
           await EmailService.sendFinancialEventEmail({
             to: user.email,
-            subject: `FranchiseBridge Payment Receipt: ${invoice.invoiceNumber}`,
+            subject: `Dealbranzo Payment Receipt: ${invoice.invoiceNumber}`,
             headline: 'Payment Successful',
             summary: `We have received your payment for ${transaction.metadata?.description || transaction.purpose}.`,
             details: [
@@ -1110,7 +1110,7 @@ export class PaymentService {
       if (u?.email) {
         await EmailService.sendFinancialEventEmail({
           to: u.email,
-          subject: `FranchiseBridge Payment Failed: ${tx.transactionReference}`,
+          subject: `Dealbranzo Payment Failed: ${tx.transactionReference}`,
           headline: 'Payment Attempt Unsuccessful',
           summary: 'Your recent payment attempt did not complete. No funds were credited.',
           details: [
@@ -1596,7 +1596,7 @@ export class PaymentService {
         if (refundedUser?.email) {
           await EmailService.sendFinancialEventEmail({
             to: refundedUser.email,
-            subject: `FranchiseBridge Refund Processed: ${transaction.transactionReference}`,
+            subject: `Dealbranzo Refund Processed: ${transaction.transactionReference}`,
             headline: isFullRefund ? 'Full Refund Processed' : 'Partial Refund Processed',
             summary: `Your refund has been recorded and a credit note has been issued.`,
             details: [

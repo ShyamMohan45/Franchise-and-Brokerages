@@ -48,7 +48,7 @@ const envSchema = z
     RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
 
     // Configurable Billing & Tax Branding (never hardcode unverified GSTIN/CIN)
-    BILLING_LEGAL_NAME: z.string().default('FranchiseBridge Advisory Desk'),
+    BILLING_LEGAL_NAME: z.string().default('Dealbranzo Advisory Desk'),
     BILLING_ADDRESS: z.string().default('Mumbai, Maharashtra, India'),
     BILLING_STATE: z.string().default('Maharashtra'),
     BILLING_GSTIN: z.string().optional(),

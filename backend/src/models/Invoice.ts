@@ -122,7 +122,7 @@ const billingDetailsSchema = new Schema<IBillingDetails>(
 
 const sellerDetailsSchema = new Schema<ISellerDetails>(
   {
-    legalName: { type: String, default: 'FranchiseBridge Advisory Desk' },
+    legalName: { type: String, default: 'Dealbranzo Advisory Desk' },
     billingAddress: { type: String, default: 'Mumbai, Maharashtra, India' },
     state: { type: String },
     gstin: { type: String },

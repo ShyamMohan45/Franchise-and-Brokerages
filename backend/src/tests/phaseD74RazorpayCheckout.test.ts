@@ -9,13 +9,16 @@ import { BusinessProfile } from '../models/BusinessProfile';
 import { FranchiseListing } from '../models/FranchiseListing';
 import { BrokerageDeal } from '../models/BrokerageDeal';
 import { CommissionAgreement } from '../models/CommissionAgreement';
+import { BrokerCompensationPolicy } from '../models/BrokerCompensationPolicy';
+import { BrokerEarningLedger } from '../models/BrokerEarningLedger';
+import { BrokerWallet } from '../models/BrokerWallet';
 import { Invoice } from '../models/Invoice';
 import { PaymentTransaction } from '../models/PaymentTransaction';
 import { WebhookEvent } from '../models/WebhookEvent';
 import { PlatformSettings } from '../models/PlatformSettings';
 import { generateToken } from '../utils/jwt';
 import { EmailService } from '../services/emailService';
-import { InvoiceService } from '../services/invoiceService';
+import { InvoiceService, getConfiguredBillingDetails } from '../services/invoiceService';
 import { PaymentService } from '../services/paymentService';
 
 describe('Phase D.7.4 — Razorpay Checkout, GST Invoice Settlement, Payer Auth & Recovery Suite', () => {
@@ -43,15 +46,12 @@ describe('Phase D.7.4 — Razorpay Checkout, GST Invoice Settlement, Payer Auth 
 
   beforeAll(async () => {
     const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/franchisebridge_d74_test';
-    try {
-      if (mongoose.connection.readyState === 0) {
-        await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
-      }
-      dbReady = true;
-    } catch {
-      dbReady = false;
-      return;
+    if (!/^mongodb:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/[a-zA-Z0-9_-]*test(?:\?|$)/i.test(uri)) {
+      throw new Error('D74 requires a disposable local database ending in test');
     }
+    await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
+    dbReady = true;
+    await Promise.all([BrokerCompensationPolicy.init(), BrokerEarningLedger.init(), BrokerWallet.init()]);
 
     vi.spyOn(EmailService, 'sendEmail' as any).mockResolvedValue({ success: true, messageId: 'mock-d74' } as any);
 
@@ -217,7 +217,10 @@ describe('Phase D.7.4 — Razorpay Checkout, GST Invoice Settlement, Payer Auth 
     vi.restoreAllMocks();
     if (!dbReady) return;
     await Promise.all([
-      WebhookEvent.deleteMany({}),
+      WebhookEvent.deleteMany({ eventId: 'evt_d74_001' }),
+      BrokerCompensationPolicy.deleteMany({ broker: brokerId }),
+      BrokerWallet.deleteMany({ broker: brokerId }),
+      BrokerEarningLedger.collection.deleteMany({ broker: new mongoose.Types.ObjectId(brokerId) }),
       PaymentTransaction.deleteMany({ entityId: agreementId || undefined }),
       Invoice.deleteMany({ commissionAgreement: agreementId || undefined }),
       CommissionAgreement.deleteMany({ _id: agreementId || undefined }),
@@ -226,6 +229,33 @@ describe('Phase D.7.4 — Razorpay Checkout, GST Invoice Settlement, Payer Auth 
       BusinessProfile.deleteMany({ _id: businessId || undefined }),
       User.deleteMany({ _id: { $in: [investorId, ownerId, brokerId, adminId].filter(Boolean) } }),
     ]);
+  });
+
+  it('brands new Investor Pro transactions and keeps configured seller identities', async () => {
+    const plan = await PaymentService.calculateOrderAmount({
+      userId: investorId, purpose: 'investor_premium', planId: 'investor_premium',
+    });
+    expect(plan.description).toMatch(/^Dealbranzo .*Monthly Subscription/);
+    const seller = vi.spyOn(PlatformSettings, 'findOne');
+    const previous = { name: env.BILLING_LEGAL_NAME, mode: env.RAZORPAY_MODE, gst: env.BILLING_GSTIN };
+    try {
+      env.BILLING_LEGAL_NAME = 'Dealbranzo Advisory Desk';
+      env.BILLING_GSTIN = '';
+      env.RAZORPAY_MODE = 'test';
+      const settings = { billingConfig: { legalEntityName: 'FranchiseBridge Advisory Desk' } };
+      seller.mockReturnValue({ lean: async () => settings } as any);
+      expect((await getConfiguredBillingDetails()).legalName).toBe('Dealbranzo Advisory Desk');
+      env.RAZORPAY_MODE = 'live';
+      expect((await getConfiguredBillingDetails()).legalName).toBe(settings.billingConfig.legalEntityName);
+      env.RAZORPAY_MODE = 'test';
+      settings.billingConfig.legalEntityName = 'Example Seller Ltd';
+      expect((await getConfiguredBillingDetails()).legalName).toBe('Example Seller Ltd');
+    } finally {
+      seller.mockRestore();
+      env.BILLING_LEGAL_NAME = previous.name;
+      env.BILLING_GSTIN = previous.gst;
+      env.RAZORPAY_MODE = previous.mode;
+    }
   });
 
   it('enforces payer authorization, prevents double GST & duplicate pending reservations, and recovers cleanly on provider timeout/errors', async () => {
@@ -321,6 +351,11 @@ describe('Phase D.7.4 — Razorpay Checkout, GST Invoice Settlement, Payer Auth 
     env.RAZORPAY_KEY_ID = 'rzp_test_mock_key_id';
     env.RAZORPAY_KEY_SECRET = 'rzp_test_mock_secret';
     env.RAZORPAY_WEBHOOK_SECRET = 'whsec_d74_test_secret';
+
+    await BrokerCompensationPolicy.create({
+      scope: 'broker', broker: brokerId, compensationType: 'percentage',
+      percentageRate: 30, createdBy: adminId, effectiveFrom: new Date(Date.now() - 1000),
+    });
 
     // Partial GST-inclusive payment of ₹8,850 (₹7,500 principal + ₹1,350 GST)
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
@@ -429,6 +464,29 @@ describe('Phase D.7.4 — Razorpay Checkout, GST Invoice Settlement, Payer Auth 
     const caAfterWh2 = await CommissionAgreement.findById(agreementId).lean();
     expect(caAfterWh2?.receivedRevenue).toBe(7500);
 
+    // Signed capture plus duplicate delivery must produce exactly one broker credit.
+    const ledgerFilter = { broker: brokerId, commissionAgreement: agreementId };
+    const credits = await BrokerEarningLedger.find({ ...ledgerFilter, entryType: 'EARNING_CREDIT' }).lean();
+    expect(credits).toHaveLength(1);
+    expect(credits[0]).toMatchObject({
+      collectedPrincipalPaise: 750000, gstExcludedPaise: 135000,
+      amountPaise: 225000, platformRetainedPaise: 525000,
+    });
+
+    // A brand-paid invoice and receipt must not be public or visible to a non-paying investor.
+    for (const path of [
+      `/api/v1/payments/invoices/${invoiceId}/pdf`,
+      `/api/v1/payments/transactions/${partialOrder.body.data.transaction._id}/receipt/pdf`,
+    ]) {
+      expect((await request(app).get(path)).status).toBe(401);
+      const forbidden = await request(app).get(path).set('Authorization', `Bearer ${investorToken}`);
+      expect(forbidden.status).toBe(403);
+      const allowed = await request(app).get(path).set('Authorization', `Bearer ${brokerToken}`);
+      expect(allowed.status).toBe(200);
+      expect(allowed.headers['content-type']).toContain('application/pdf');
+      expect(allowed.body.subarray(0, 5).toString()).toBe('%PDF-');
+    }
+
     // Partial refund issues credit note & updates agreement ledger cleanly
     const refundRes = await request(app)
       .post('/api/v1/payments/admin/refund')
@@ -440,6 +498,10 @@ describe('Phase D.7.4 — Razorpay Checkout, GST Invoice Settlement, Payer Auth 
       });
     expect(refundRes.status).toBe(200);
     expect(refundRes.body.data.status).toBe('partially_refunded');
+    const reversals = await BrokerEarningLedger.find({ ...ledgerFilter, entryType: 'REFUND_REVERSAL' }).lean();
+    expect(reversals).toHaveLength(1);
+    expect(reversals[0].amountPaise).toBe(-112500);
+    expect(await BrokerWallet.findOne({ broker: brokerId }).lean()).toMatchObject({ availableBalancePaise: 112500 });
 
     fetchMock.mockRestore();
     liveSpy.mockRestore();

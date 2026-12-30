@@ -1001,7 +1001,7 @@ export const refundCommissionPayment = async (req: Request, res: Response): Prom
       if (targetUser?.email) {
         await EmailService.sendFinancialEventEmail({
           to: targetUser.email,
-          subject: `FranchiseBridge ${type === 'reversal' ? 'Reversal' : 'Refund'} Processed (${payment.paymentReference})`,
+          subject: `Dealbranzo ${type === 'reversal' ? 'Reversal' : 'Refund'} Processed (${payment.paymentReference})`,
           headline: `Commission ${type === 'reversal' ? 'Reversal' : 'Refund'} Processed`,
           summary: `A ${type} has been processed for your commission settlement.`,
           details: [

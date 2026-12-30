@@ -374,8 +374,8 @@ export async function updateInvestorVerification(req: Request, res: Response): P
       EmailService.sendEmail({
         to: userDoc.email,
         subject: isVerified
-          ? 'FranchiseBridge - Investor Identity Verified'
-          : 'FranchiseBridge - Investor Verification Status Update',
+          ? 'Dealbranzo - Investor Identity Verified'
+          : 'Dealbranzo - Investor Verification Status Update',
         html: `<p>Hello ${investor.fullName || 'Investor'},</p>
                <p>${
                  isVerified
@@ -849,7 +849,7 @@ export async function recommendAdminMatch(req: Request, res: Response): Promise<
     targetCity: investor.city || franchise.expansionLocations?.[0] || 'Pan-India',
     investmentBudget: investor.investmentBudgetMax || franchise.totalInvestmentMin,
     availableLiquidCapital: investor.liquidCapital || 0,
-    initialMessage: initialMessage || 'FranchiseBridge Administrative Desk recommended strategic expansion match.',
+    initialMessage: initialMessage || 'Dealbranzo Administrative Desk recommended strategic expansion match.',
     isRecommendedByAdmin: true,
     adminDispatchedAt: new Date(),
     history: [
@@ -882,7 +882,7 @@ export async function recommendAdminMatch(req: Request, res: Response): Promise<
   await NotificationService.createNotification({
     recipient: franchise.ownerUser,
     title: 'New Admin Recommended Expansion Match',
-    message: `FranchiseBridge administrators recommended an investor match for ${franchise.brandName} in ${intro.targetCity}.`,
+    message: `Dealbranzo administrators recommended an investor match for ${franchise.brandName} in ${intro.targetCity}.`,
     type: 'introduction_request',
     actionUrl: '/dashboard/business',
   });

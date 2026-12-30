@@ -1156,8 +1156,8 @@ export async function scheduleCrmMeeting(req: Request, res: Response): Promise<a
     await dispatchMeetingInvitations({
       meeting,
       organizerId: user._id.toString(),
-      organizerName: user.fullName || 'FranchiseBridge Advisory',
-      brandOrRoomName: 'FranchiseBridge Brokerage Consultation',
+      organizerName: user.fullName || 'Dealbranzo Advisory',
+      brandOrRoomName: 'Dealbranzo Brokerage Consultation',
       dedupPrefix: 'crm_meeting',
       notificationType: 'meeting_invite',
     });

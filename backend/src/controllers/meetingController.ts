@@ -87,8 +87,8 @@ export async function scheduleMeeting(req: Request, res: Response): Promise<any>
     await dispatchMeetingInvitations({
       meeting,
       organizerId: userId.toString(),
-      organizerName: req.user!.fullName || 'FranchiseBridge Member',
-      brandOrRoomName: 'FranchiseBridge Consultation',
+      organizerName: req.user!.fullName || 'Dealbranzo Member',
+      brandOrRoomName: 'Dealbranzo Consultation',
       dedupPrefix: 'meeting_invite',
       notificationType: 'meeting_invite',
     });

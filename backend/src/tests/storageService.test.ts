@@ -1,3 +1,4 @@
+import { Logger } from '../utils/logger';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
@@ -150,6 +151,29 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
   // 2. S3StorageProvider Tests (Using Mocked S3Client & offline SigV4)
   // ---------------------------------------------------------------------------
   describe('S3StorageProvider', () => {
+    it('keeps bucket names and private object paths out of storage logs', async () => {
+      const info = vi.spyOn(Logger, 'info').mockImplementation(() => {});
+      const warn = vi.spyOn(Logger, 'warn').mockImplementation(() => {});
+      const error = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+      try {
+        const key = 'private/INV-123456.pdf';
+        const client = { send: vi.fn().mockResolvedValueOnce({})
+          .mockRejectedValue(new Error('private-bucket/' + key)) } as unknown as S3Client;
+        const provider = new S3StorageProvider('private-bucket', 'us-east-1', client);
+        await provider.saveFile(key, Buffer.from('sample'), 'application/pdf');
+        expect(await provider.fileExists(key)).toBe(false);
+        expect(await provider.deleteFile(key)).toBe(false);
+        for (const spy of [info, warn, error]) {
+          expect(spy).toHaveBeenCalled();
+          expect(spy.mock.calls.flat().map(String).join(' ')).not.toMatch(/private-bucket|INV-123456/);
+        }
+      } finally {
+        info.mockRestore();
+        warn.mockRestore();
+        error.mockRestore();
+      }
+    });
+
     it('should upload to S3 via PutObjectCommand', async () => {
       const mockSend = vi.fn().mockResolvedValue({});
       const mockClient = { send: mockSend } as unknown as S3Client;

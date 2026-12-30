@@ -255,7 +255,7 @@ export default function HomePage() {
                     <div className="w-2.5 h-2.5 rounded-full bg-red-400/80" />
                     <div className="w-2.5 h-2.5 rounded-full bg-amber-400/80" />
                     <div className="w-2.5 h-2.5 rounded-full bg-emerald-400/80" />
-                    <span className="text-xs text-slate-400 ml-2 font-mono">franchisebridge.app/workspace</span>
+                    <span className="text-xs text-slate-400 ml-2 font-mono">www.dealbranzo.cv/dashboard</span>
                   </div>
                   <div className="flex items-center gap-1">
                     <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-medium">

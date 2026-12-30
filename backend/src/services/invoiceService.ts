@@ -44,8 +44,13 @@ export async function getConfiguredBillingDetails() {
       ? settings.defaultGstRate
       : 0.18;
 
+  // Only replace the old demo placeholder when generating new test documents.
+  const configuredSeller = bc.legalEntityName || env.BILLING_LEGAL_NAME;
+  const legacyDemo = env.RAZORPAY_MODE === 'test' && !gstin &&
+    configuredSeller === 'FranchiseBridge Advisory Desk' &&
+    env.BILLING_LEGAL_NAME === 'Dealbranzo Advisory Desk';
   return {
-    legalName: bc.legalEntityName || env.BILLING_LEGAL_NAME,
+    legalName: legacyDemo ? env.BILLING_LEGAL_NAME : configuredSeller,
     billingAddress: bc.billingAddress || env.BILLING_ADDRESS,
     state: bc.state || env.BILLING_STATE,
     gstin: gstin || undefined,

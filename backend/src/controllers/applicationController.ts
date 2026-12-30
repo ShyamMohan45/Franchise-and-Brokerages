@@ -1064,7 +1064,7 @@ export async function scheduleApplicationMeeting(req: Request, res: Response): P
   await dispatchMeetingInvitations({
     meeting,
     organizerId: userId,
-    organizerName: req.user!.fullName || 'FranchiseBridge Advisory',
+    organizerName: req.user!.fullName || 'Dealbranzo Advisory',
     brandOrRoomName: application.brandName || (application.franchise as any)?.brandName || 'Franchise Consultation',
     dedupPrefix: 'app_meeting',
     notificationType: 'meeting_invite',

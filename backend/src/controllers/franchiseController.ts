@@ -562,7 +562,7 @@ export async function publishFranchiseOpportunity(req: Request, res: Response): 
     await NotificationService.createNotification({
       recipient: listing.ownerUser,
       title: 'Franchise Opportunity Published',
-      message: `Your approved franchise opportunity "${listing.opportunityTitle || listing.brandName}" is now live on the FranchiseBridge marketplace.`,
+      message: `Your approved franchise opportunity "${listing.opportunityTitle || listing.brandName}" is now live on the Dealbranzo marketplace.`,
       type: 'document_approved',
       actionUrl: '/dashboard/business',
     });
