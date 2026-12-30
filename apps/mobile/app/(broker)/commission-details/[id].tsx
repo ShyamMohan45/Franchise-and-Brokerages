@@ -220,7 +220,7 @@ export default function CommissionDetailsScreen() {
         title: `Commission (${agreement.agreementNumber})`,
         description: `Brokerage settlement (${agreement.agreementNumber})`,
         billingDetails: {
-          fullName: user?.fullName || 'FranchiseBridge Partner',
+          fullName: user?.fullName || 'Dealbranzo Partner',
           email: user?.email || '',
           phone: user?.phone || '',
         },

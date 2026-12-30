@@ -154,7 +154,7 @@ export default function PaymentGatewayPage() {
         purpose,
         planId: plan.id,
         billingInterval,
-        title: `FranchiseBridge ${plan.name}`,
+        title: `Dealbranzo ${plan.name}`,
         description: `${plan.name} (${billingInterval === "yearly" ? "Annual" : "Monthly"})`,
         prefill: {
           name: user.fullName || "",
@@ -240,7 +240,7 @@ export default function PaymentGatewayPage() {
         entityId: agreement._id,
         invoiceId: opts?.invoice?._id || ps?.linkedInvoiceId,
         customAmountINR: targetAmount,
-        title: `FranchiseBridge Commission (${agreement.agreementNumber})`,
+        title: `Dealbranzo Commission (${agreement.agreementNumber})`,
         description: `Brokerage settlement for ${agreement.deal?.dealTitle || agreement.agreementNumber}`,
         prefill: {
           name: user.fullName || "",
@@ -290,7 +290,7 @@ export default function PaymentGatewayPage() {
       setFeedback(null);
       setBusyActionId(tx._id);
       const result = await retryRazorpayTransaction(tx.transactionReference, {
-        title: "FranchiseBridge Payment Retry",
+        title: "Dealbranzo Payment Retry",
         description: tx.metadata?.description || `Retry ${tx.transactionReference}`,
         prefill: {
           name: user.fullName || "",
@@ -547,7 +547,7 @@ export default function PaymentGatewayPage() {
 
           {loading ? (
             <div className="surface-card p-10 text-center text-xs text-[#64748B] dark:text-[#A3A3A3]">
-              Loading live plans from FranchiseBridge Payment Gateway...
+              Loading live plans from Dealbranzo Payment Gateway...
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">

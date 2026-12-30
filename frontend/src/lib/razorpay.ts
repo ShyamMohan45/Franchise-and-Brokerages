@@ -276,11 +276,11 @@ async function completeRazorpayOrderSession(
         amountPaise,
         currency: currency || "INR",
         orderId,
-        name: options.title || "FranchiseBridge",
+        name: options.title || "Dealbranzo",
         description:
           options.description ||
           transaction?.metadata?.description ||
-          "FranchiseBridge Platform Payment",
+          "Dealbranzo Platform Payment",
         prefill: options.prefill,
         notes: {
           transactionReference: transaction?.transactionReference,
@@ -322,7 +322,7 @@ async function completeRazorpayOrderSession(
     gatewaySignature,
     billingDetails: options.prefill?.email
       ? {
-          fullName: options.prefill.name || "FranchiseBridge Member",
+          fullName: options.prefill.name || "Dealbranzo Member",
           email: options.prefill.email,
           phone: options.prefill.contact,
         }

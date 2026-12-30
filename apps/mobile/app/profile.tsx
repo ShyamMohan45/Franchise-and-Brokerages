@@ -533,7 +533,7 @@ export default function ProfileScreen() {
               <View style={{ flex: 1, marginRight: spacing.sm }}>
                 <Text style={[styles.sectionTitle, { color: colors.text.primary }]}>Contact Us &amp; Owner</Text>
                 <Text style={[styles.sectionDesc, { color: colors.text.muted }]}>
-                  FranchiseBridge Advisory • Mumbai • support@franchisebridge.in
+                  Dealbranzo Advisory • Mumbai • support@franchisebridge.in
                 </Text>
               </View>
               <Button
@@ -548,7 +548,7 @@ export default function ProfileScreen() {
           {/* Sign Out Card */}
           <View style={styles.logoutContainer}>
             <Button
-              title="Sign Out of FranchiseBridge"
+              title="Sign Out of Dealbranzo"
               onPress={handleLogout}
               variant="danger"
               fullWidth

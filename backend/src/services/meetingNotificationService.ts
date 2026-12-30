@@ -171,7 +171,7 @@ export async function dispatchMeetingLifecycleNotifications(
   } = params;
 
   const version = Number(meeting.meetingVersion || 1);
-  const clientBase = String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '');
+  const clientBase = String(env.CLIENT_URL || 'https://www.dealbranzo.cv').replace(/\/+$/, '');
   const dealRoomUrl = dealRoomId ? `${clientBase}/deal-room/${dealRoomId}` : `${clientBase}/dashboard`;
 
   const { recipients: eligibleRecipients, skippedCount: initialSkipped } =

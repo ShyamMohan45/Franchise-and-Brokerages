@@ -1425,7 +1425,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                           className="mt-0.5 rounded border-slate-300 text-[#315EFB]"
                         />
                         <span>
-                          I accept the FranchiseBridge Mutual Confidentiality & Non-Disclosure Terms (v{room.ndaVersion || 1}) and agree not to disclose brand financials or SOPs to third parties.
+                          I accept the Dealbranzo Mutual Confidentiality & Non-Disclosure Terms (v{room.ndaVersion || 1}) and agree not to disclose brand financials or SOPs to third parties.
                         </span>
                       </label>
                       {ndaError && <p className="text-rose-600 text-[11px] font-medium">{ndaError}</p>}

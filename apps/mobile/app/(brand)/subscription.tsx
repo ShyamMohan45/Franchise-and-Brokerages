@@ -150,7 +150,7 @@ export default function FranchisorSubscriptionScreen() {
           billingInterval,
         },
         {
-          title: `FranchiseBridge ${selectedPlanForCheckout.name}`,
+          title: `Dealbranzo ${selectedPlanForCheckout.name}`,
           description: `${selectedPlanForCheckout.name} Plan (${billingInterval === 'yearly' ? 'Annual' : 'Monthly'} Subscription)`,
           billingDetails,
         }

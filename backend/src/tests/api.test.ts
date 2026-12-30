@@ -168,15 +168,22 @@ describe('FranchiseBridge Enterprise Backend API Test Suite', () => {
     ).toThrow(/not local loopback/i);
   });
 
-  it('GET /health & GET /api/v1/health should return 200 with service info and versioning', async () => {
+  it('GET /health & GET /api/v1/health should return 200 with service info and versioning without DB host/name or memory leaks', async () => {
     const res = await request(app).get('/health');
     expect([200, 503]).toContain(res.status);
     expect(['healthy', 'degraded']).toContain(res.body.status);
     expect(res.body.version).toBe('1.0.0');
+    expect(res.body.service).toBe('Dealbranzo API Gateway');
+    expect(res.body.memory).toBeUndefined();
+    expect(res.body.database?.host).toBeUndefined();
+    expect(res.body.database?.name).toBeUndefined();
 
     const resV1 = await request(app).get('/api/v1/health');
     expect([200, 503]).toContain(resV1.status);
     expect(resV1.body.endpoints.v1).toBe('/api/v1');
+    expect(resV1.body.memory).toBeUndefined();
+    expect(resV1.body.database?.host).toBeUndefined();
+    expect(resV1.body.database?.name).toBeUndefined();
   });
 
   it('POST /api/v1/auth/login with admin credentials should return valid JWT and user payload', async () => {

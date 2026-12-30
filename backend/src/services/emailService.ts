@@ -282,7 +282,7 @@ export class EmailService {
             </div>
             <div style="background-color: #F8FAFC; padding: 16px 32px; border-top: 1px solid #E2E8F0; text-align: center;">
               <p style="color: #94A3B8; font-size: 11px; margin: 0;">
-                &copy; FranchiseBridge Enterprise Platform. Confidential &amp; Proprietary.
+                &copy; Dealbranzo Enterprise Platform. Confidential &amp; Proprietary.
               </p>
             </div>
           </div>
@@ -295,15 +295,15 @@ export class EmailService {
   public static async sendVerificationEmail(to: string, verifyUrl: string): Promise<boolean> {
     return this.sendEmail({
       to,
-      subject: 'FranchiseBridge - Verify Your Account',
-      text: `Please verify your FranchiseBridge account by visiting: ${verifyUrl}`,
+      subject: 'Dealbranzo - Verify Your Account',
+      text: `Please verify your Dealbranzo account by visiting: ${verifyUrl}`,
       html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: auto; padding: 32px 24px; border: 1px solid #E2E8F0; border-radius: 12px; background-color: #FFFFFF;">
           <div style="margin-bottom: 24px;">
             <span style="font-size: 20px; font-weight: bold; color: #1E293B;">Franchise<span style="color: #2563EB;">Bridge</span></span>
           </div>
           <h2 style="color: #0F172A; font-size: 22px; margin-bottom: 16px;">Verify Your Email Address</h2>
-          <p style="color: #475569; font-size: 15px; line-height: 24px;">Welcome to FranchiseBridge. To activate your full brokerage and deal room capabilities, please verify your email address.</p>
+          <p style="color: #475569; font-size: 15px; line-height: 24px;">Welcome to Dealbranzo. To activate your full brokerage and deal room capabilities, please verify your email address.</p>
           <div style="margin: 28px 0;">
             <a href="${verifyUrl}" style="background-color: #2563EB; color: #FFFFFF; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px; display: inline-block;">Verify Email</a>
           </div>
@@ -321,8 +321,8 @@ export class EmailService {
     const safeSetupUrl = sanitizeAppLinkUrl(setupUrl) || '';
     return this.sendEmail({
       to,
-      subject: 'FranchiseBridge - Broker Account Invitation & Password Setup',
-      text: `Hello ${fullName},\n\nA FranchiseBridge Super Administrator has provisioned your Broker account.\nSet up your password within 24 hours using this link:\n\n${setupUrl}\n\nThis link is single-use. If you did not expect this invitation, please contact platform administration.`,
+      subject: 'Dealbranzo - Broker Account Invitation & Password Setup',
+      text: `Hello ${fullName},\n\nA Dealbranzo Super Administrator has provisioned your Broker account.\nSet up your password within 24 hours using this link:\n\n${setupUrl}\n\nThis link is single-use. If you did not expect this invitation, please contact platform administration.`,
       html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 600px; margin: 24px auto; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden;">
           <div style="background-color: #14243A; padding: 20px 28px; color: #FFFFFF;">
@@ -330,7 +330,7 @@ export class EmailService {
             <div style="font-size: 11px; color: #94A3B8; text-transform: uppercase; margin-top: 4px;">Brokerage Operations Desk</div>
           </div>
           <div style="padding: 28px; background-color: #FFFFFF;">
-            <h2 style="margin: 0 0 12px 0; color: #0F172A; font-size: 18px;">Welcome to FranchiseBridge, ${safeName}</h2>
+            <h2 style="margin: 0 0 12px 0; color: #0F172A; font-size: 18px;">Welcome to Dealbranzo, ${safeName}</h2>
             <p style="color: #475569; font-size: 14px; line-height: 22px;">
               A Super Administrator has provisioned your <strong>Broker</strong> account. Click below to set your password and activate access:
             </p>
@@ -366,7 +366,7 @@ export class EmailService {
             <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Target City:</strong> ${escapeHtml(city)}</p>
             <p style="margin: 6px 0; color: #1E293B; font-size: 14px;"><strong>Investment Budget:</strong> ${escapeHtml(budget)}</p>
           </div>
-          <p style="color: #64748B; font-size: 13px;">Manage this candidate via your assigned FranchiseBridge CRM deal pipeline.</p>
+          <p style="color: #64748B; font-size: 13px;">Manage this candidate via your assigned Dealbranzo CRM deal pipeline.</p>
         </div>
       `,
     });
@@ -418,7 +418,7 @@ export class EmailService {
     const safeMeetingUrl = sanitizeHttpsUrl(params.meetingUrl);
     const safeDealRoomUrl =
       sanitizeAppLinkUrl(params.dealRoomUrl) ||
-      `${String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '')}/dashboard`;
+      `${String(env.CLIENT_URL || 'https://www.dealbranzo.cv').replace(/\/+$/, '')}/dashboard`;
 
     const { dateLabel, startTimeLabel, endTimeLabel } = formatIstDateRange(
       params.scheduledStartTime,
@@ -427,8 +427,8 @@ export class EmailService {
     const typeLabel = formatMeetingTypeLabel(params.meetingType);
 
     const safeRecipient = escapeHtml(params.recipientName || 'Partner');
-    const safeOrganizer = escapeHtml(params.organizerName || 'FranchiseBridge Advisory');
-    const safeContext = escapeHtml(params.brandOrRoomName || 'FranchiseBridge Deal Room');
+    const safeOrganizer = escapeHtml(params.organizerName || 'Dealbranzo Advisory');
+    const safeContext = escapeHtml(params.brandOrRoomName || 'Dealbranzo Deal Room');
     const safeTitle = escapeHtml(params.title);
     const safeType = escapeHtml(typeLabel);
     const safeAgenda = escapeHtml(params.agenda).replace(/\r?\n/g, '<br/>');
@@ -436,7 +436,7 @@ export class EmailService {
     const textLines = [
       `Hello ${params.recipientName || 'Partner'},`,
       '',
-      `${params.organizerName || 'FranchiseBridge Advisory'} has scheduled a meeting for ${params.brandOrRoomName || 'FranchiseBridge Deal Room'}.`,
+      `${params.organizerName || 'Dealbranzo Advisory'} has scheduled a meeting for ${params.brandOrRoomName || 'Dealbranzo Deal Room'}.`,
       '',
       `Title: ${params.title}`,
       `Type: ${typeLabel}`,
@@ -456,7 +456,7 @@ export class EmailService {
 
     return this.sendEmail({
       to: params.to,
-      subject: `FranchiseBridge Meeting Invitation: ${params.title} (${dateLabel})`,
+      subject: `Dealbranzo Meeting Invitation: ${params.title} (${dateLabel})`,
       text: textLines.join('\n'),
       idempotencyKey: params.idempotencyKey,
       html: `
@@ -503,7 +503,7 @@ export class EmailService {
     const safeMeetingUrl = sanitizeHttpsUrl(params.meetingUrl);
     const safeDealRoomUrl =
       sanitizeAppLinkUrl(params.dealRoomUrl) ||
-      `${String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '')}/dashboard`;
+      `${String(env.CLIENT_URL || 'https://www.dealbranzo.cv').replace(/\/+$/, '')}/dashboard`;
 
     const { dateLabel, startTimeLabel, endTimeLabel } = formatIstDateRange(
       params.scheduledStartTime,
@@ -512,8 +512,8 @@ export class EmailService {
     const typeLabel = formatMeetingTypeLabel(params.meetingType);
 
     const safeRecipient = escapeHtml(params.recipientName || 'Partner');
-    const safeOrganizer = escapeHtml(params.organizerName || 'FranchiseBridge Advisory');
-    const safeContext = escapeHtml(params.brandOrRoomName || 'FranchiseBridge Deal Room');
+    const safeOrganizer = escapeHtml(params.organizerName || 'Dealbranzo Advisory');
+    const safeContext = escapeHtml(params.brandOrRoomName || 'Dealbranzo Deal Room');
     const safeTitle = escapeHtml(params.title);
     const safeAgenda = escapeHtml(params.agenda).replace(/\r?\n/g, '<br/>');
 
@@ -523,12 +523,12 @@ export class EmailService {
 
     return this.sendEmail({
       to: params.to,
-      subject: `FranchiseBridge Meeting Updated: ${params.title} (${dateLabel})`,
+      subject: `Dealbranzo Meeting Updated: ${params.title} (${dateLabel})`,
       idempotencyKey: params.idempotencyKey,
       text: [
         `Hello ${params.recipientName || 'Partner'},`,
         '',
-        `${params.organizerName || 'FranchiseBridge Advisory'} updated the details for "${params.title}" (${params.brandOrRoomName || 'FranchiseBridge Deal Room'}).`,
+        `${params.organizerName || 'Dealbranzo Advisory'} updated the details for "${params.title}" (${params.brandOrRoomName || 'Dealbranzo Deal Room'}).`,
         `Date: ${dateLabel}`,
         `Time: ${startTimeLabel} - ${endTimeLabel}`,
         `Type: ${typeLabel}`,
@@ -586,15 +586,15 @@ export class EmailService {
     const safeMeetingUrl = sanitizeHttpsUrl(params.meetingUrl);
     const safeDealRoomUrl =
       sanitizeAppLinkUrl(params.dealRoomUrl) ||
-      `${String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '')}/dashboard`;
+      `${String(env.CLIENT_URL || 'https://www.dealbranzo.cv').replace(/\/+$/, '')}/dashboard`;
 
     const prevIst = formatIstDateRange(params.previousStartTime, params.previousEndTime);
     const nextIst = formatIstDateRange(params.scheduledStartTime, params.scheduledEndTime);
     const typeLabel = formatMeetingTypeLabel(params.meetingType);
 
     const safeRecipient = escapeHtml(params.recipientName || 'Partner');
-    const safeOrganizer = escapeHtml(params.organizerName || 'FranchiseBridge Advisory');
-    const safeContext = escapeHtml(params.brandOrRoomName || 'FranchiseBridge Deal Room');
+    const safeOrganizer = escapeHtml(params.organizerName || 'Dealbranzo Advisory');
+    const safeContext = escapeHtml(params.brandOrRoomName || 'Dealbranzo Deal Room');
     const safeTitle = escapeHtml(params.title);
     const safeReason = escapeHtml(params.reason).replace(/\r?\n/g, '<br/>');
     const safeAgenda = escapeHtml(params.agenda).replace(/\r?\n/g, '<br/>');
@@ -605,12 +605,12 @@ export class EmailService {
 
     return this.sendEmail({
       to: params.to,
-      subject: `FranchiseBridge Meeting Rescheduled: ${params.title} (${nextIst.dateLabel})`,
+      subject: `Dealbranzo Meeting Rescheduled: ${params.title} (${nextIst.dateLabel})`,
       idempotencyKey: params.idempotencyKey,
       text: [
         `Hello ${params.recipientName || 'Partner'},`,
         '',
-        `${params.organizerName || 'FranchiseBridge Advisory'} has rescheduled "${params.title}" (${params.brandOrRoomName || 'FranchiseBridge Deal Room'}).`,
+        `${params.organizerName || 'Dealbranzo Advisory'} has rescheduled "${params.title}" (${params.brandOrRoomName || 'Dealbranzo Deal Room'}).`,
         '',
         `Previous Time: ${prevIst.dateLabel}, ${prevIst.startTimeLabel} - ${prevIst.endTimeLabel}`,
         `New Time: ${nextIst.dateLabel}, ${nextIst.startTimeLabel} - ${nextIst.endTimeLabel}`,
@@ -671,7 +671,7 @@ export class EmailService {
   ): Promise<boolean> {
     const safeDealRoomUrl =
       sanitizeAppLinkUrl(params.dealRoomUrl) ||
-      `${String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '')}/dashboard`;
+      `${String(env.CLIENT_URL || 'https://www.dealbranzo.cv').replace(/\/+$/, '')}/dashboard`;
 
     const { dateLabel, startTimeLabel, endTimeLabel } = formatIstDateRange(
       params.scheduledStartTime,
@@ -679,20 +679,20 @@ export class EmailService {
     );
 
     const safeRecipient = escapeHtml(params.recipientName || 'Partner');
-    const safeOrganizer = escapeHtml(params.organizerName || 'FranchiseBridge Advisory');
-    const safeContext = escapeHtml(params.brandOrRoomName || 'FranchiseBridge Deal Room');
+    const safeOrganizer = escapeHtml(params.organizerName || 'Dealbranzo Advisory');
+    const safeContext = escapeHtml(params.brandOrRoomName || 'Dealbranzo Deal Room');
     const safeTitle = escapeHtml(params.title);
     const safeReason = escapeHtml(params.reason).replace(/\r?\n/g, '<br/>');
 
     return this.sendEmail({
       to: params.to,
-      subject: `FranchiseBridge Meeting Cancelled: ${params.title} (${dateLabel})`,
+      subject: `Dealbranzo Meeting Cancelled: ${params.title} (${dateLabel})`,
       idempotencyKey: params.idempotencyKey,
       text: [
         `Hello ${params.recipientName || 'Partner'},`,
         '',
         `STATUS: CANCELLED`,
-        `${params.organizerName || 'FranchiseBridge Advisory'} has cancelled "${params.title}" for ${params.brandOrRoomName || 'FranchiseBridge Deal Room'}.`,
+        `${params.organizerName || 'Dealbranzo Advisory'} has cancelled "${params.title}" for ${params.brandOrRoomName || 'Dealbranzo Deal Room'}.`,
         `Scheduled Time: ${dateLabel}, ${startTimeLabel} - ${endTimeLabel}`,
         `Cancellation Reason: ${params.reason}`,
         '',
@@ -795,7 +795,7 @@ export class EmailService {
     const safeMeetingUrl = sanitizeHttpsUrl(params.meetingUrl);
     const safeDealRoomUrl =
       sanitizeAppLinkUrl(params.dealRoomUrl) ||
-      `${String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '')}/dashboard`;
+      `${String(env.CLIENT_URL || 'https://www.dealbranzo.cv').replace(/\/+$/, '')}/dashboard`;
 
     const { dateLabel, startTimeLabel, endTimeLabel } = formatIstDateRange(
       params.scheduledStartTime,
@@ -818,8 +818,8 @@ export class EmailService {
       params.reminderType === '1h' ? 'Reminder (Starts in 1 Hour)' : 'Reminder (Tomorrow)';
 
     const safeRecipient = escapeHtml(params.recipientName || 'Partner');
-    const safeOrganizer = escapeHtml(params.organizerName || 'FranchiseBridge Advisory');
-    const safeContext = escapeHtml(params.brandOrRoomName || 'FranchiseBridge Deal Room');
+    const safeOrganizer = escapeHtml(params.organizerName || 'Dealbranzo Advisory');
+    const safeContext = escapeHtml(params.brandOrRoomName || 'Dealbranzo Deal Room');
     const safeTitle = escapeHtml(params.title);
     const safeType = escapeHtml(typeLabel);
     const safeAgenda = escapeHtml(params.agenda).replace(/\r?\n/g, '<br/>');
@@ -827,9 +827,9 @@ export class EmailService {
     const textLines = [
       `Hello ${params.recipientName || 'Partner'},`,
       '',
-      `${headingLabel}: "${params.title}" for ${params.brandOrRoomName || 'FranchiseBridge Deal Room'}.`,
+      `${headingLabel}: "${params.title}" for ${params.brandOrRoomName || 'Dealbranzo Deal Room'}.`,
       '',
-      `Organizer: ${params.organizerName || 'FranchiseBridge Advisory'}`,
+      `Organizer: ${params.organizerName || 'Dealbranzo Advisory'}`,
       `Type: ${typeLabel}`,
       `Date: ${dateLabel}`,
       `Time: ${startTimeLabel} - ${endTimeLabel} (Asia/Kolkata IST)`,
@@ -848,7 +848,7 @@ export class EmailService {
 
     return this.sendEmailDetailed({
       to: params.to,
-      subject: `FranchiseBridge ${subjectPrefix}: ${params.title} (${dateLabel})`,
+      subject: `Dealbranzo ${subjectPrefix}: ${params.title} (${dateLabel})`,
       text: textLines.join('\n'),
       idempotencyKey: params.idempotencyKey,
       html: `
@@ -930,7 +930,7 @@ export class EmailService {
     const safeRoom = escapeHtml(params.roomName || 'Deal Room');
     const safeTitle = escapeHtml(params.agreementTitle || 'Franchise Agreement Draft');
     const safeOtp = escapeHtml(params.otpCode);
-    const safeUrl = sanitizeAppLinkUrl(params.dealRoomUrl) || sanitizeAppLinkUrl(env.CLIENT_URL) || 'https://franchisebridge.com';
+    const safeUrl = sanitizeAppLinkUrl(params.dealRoomUrl) || sanitizeAppLinkUrl(env.CLIENT_URL) || 'https://www.dealbranzo.cv';
 
     const text = [
       `Hello ${params.recipientName || 'Participant'},`,
@@ -940,16 +940,16 @@ export class EmailService {
       `Verification Code: ${params.otpCode}`,
       `Expires in: ${expiresMins} minutes`,
       '',
-      'IMPORTANT: This verification code is strictly for internal FranchiseBridge commercial acknowledgment verification and does NOT constitute a certified statutory electronic signature.',
+      'IMPORTANT: This verification code is strictly for internal Dealbranzo commercial acknowledgment verification and does NOT constitute a certified statutory electronic signature.',
       '',
       `Open Deal Room: ${safeUrl}`,
       '',
-      'If you did not request this code, ignore this email and contact your FranchiseBridge advisor immediately.',
+      'If you did not request this code, ignore this email and contact your Dealbranzo advisor immediately.',
     ].join('\n');
 
     return this.sendEmailDetailed({
       to: params.to,
-      subject: `FranchiseBridge Verification Code: Commercial Acknowledgment (v${params.agreementVersion})`,
+      subject: `Dealbranzo Verification Code: Commercial Acknowledgment (v${params.agreementVersion})`,
       text,
       idempotencyKey: params.idempotencyKey,
       html: `

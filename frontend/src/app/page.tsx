@@ -1179,7 +1179,7 @@ export default function HomePage() {
             Accelerate Your Franchise Expansion Today
           </h2>
           <p className="text-base sm:text-lg text-slate-300 max-w-2xl mx-auto leading-relaxed">
-            Whether you are a founder ready to package your business for national growth, or an investor seeking vetted opportunities, FranchiseBridge provides the institutional infrastructure.
+            Whether you are a founder ready to package your business for national growth, or an investor seeking vetted opportunities, Dealbranzo provides the institutional infrastructure.
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-4">
             <Link

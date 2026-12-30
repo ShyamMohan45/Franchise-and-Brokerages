@@ -18,7 +18,7 @@ export async function registerDevicePushToken(): Promise<PushRegistrationResult>
   try {
     if (Platform.OS === 'android') {
       await Notifications.setNotificationChannelAsync('default', {
-        name: 'FranchiseBridge Alerts',
+        name: 'Dealbranzo Alerts',
         importance: Notifications.AndroidImportance.MAX,
         vibrationPattern: [0, 250, 250, 250],
         lightColor: '#14243A',

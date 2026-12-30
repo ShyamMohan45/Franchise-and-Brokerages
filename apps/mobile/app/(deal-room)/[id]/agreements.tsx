@@ -809,7 +809,7 @@ export default function DealRoomAgreementsScreen() {
           <View style={styles.disclaimerContainer}>
             <Ionicons name="shield-outline" size={20} color={colors.accent.goldDark} />
             <Text style={styles.disclaimerText}>
-              Important Notice: FranchiseBridge agreement workflows capture cryptographic
+              Important Notice: Dealbranzo agreement workflows capture cryptographic
               signatures, IP addresses, and participant timestamps. E-signatures serve as
               commercial intent confirmation. Full legal execution should follow standard statutory
               stamp duty and notarization guidelines where mandated by local jurisdictions.

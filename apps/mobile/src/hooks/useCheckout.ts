@@ -251,7 +251,7 @@ export function useCheckout(): UseCheckoutReturn {
           key: orderData.keyId,
           amount: orderData.amountPaise,
           currency: orderData.currency || 'INR',
-          name: options?.title || 'FranchiseBridge',
+          name: options?.title || 'Dealbranzo',
           description:
             options?.description ||
             `Subscription Checkout (${params.planId || params.purpose})`,
@@ -363,7 +363,7 @@ export function useCheckout(): UseCheckoutReturn {
           key: orderData.keyId,
           amount: orderData.amountPaise,
           currency: orderData.currency || 'INR',
-          name: options?.title || 'FranchiseBridge',
+          name: options?.title || 'Dealbranzo',
           description: options?.description || `Retry ${transactionReference}`,
           order_id: orderData.orderId,
           prefill: {

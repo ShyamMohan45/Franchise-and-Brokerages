@@ -416,7 +416,7 @@ export async function runMeetingReminderSweep(
     .lean();
 
   summary.scannedMeetings = candidates.length;
-  const clientBase = String(env.CLIENT_URL || 'https://franchisebridge.cv').replace(/\/+$/, '');
+  const clientBase = String(env.CLIENT_URL || 'https://www.dealbranzo.cv').replace(/\/+$/, '');
 
   await runWithConcurrency(candidates, concurrency, async (meeting: any) => {
     const reminderType = determineEligibleReminderType(meeting, now);
@@ -439,8 +439,8 @@ export async function runMeetingReminderSweep(
       }),
     ]);
 
-    const organizerName = (organizerDoc as any)?.fullName || 'FranchiseBridge Advisory';
-    const brandOrRoomName = (roomDoc as any)?.roomName || 'FranchiseBridge Deal Room';
+    const organizerName = (organizerDoc as any)?.fullName || 'Dealbranzo Advisory';
+    const brandOrRoomName = (roomDoc as any)?.roomName || 'Dealbranzo Deal Room';
     const dealRoomId = meeting.dealRoom ? meeting.dealRoom.toString() : undefined;
     const dealRoomUrl = dealRoomId ? `${clientBase}/deal-room/${dealRoomId}` : `${clientBase}/dashboard`;
 

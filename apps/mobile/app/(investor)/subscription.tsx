@@ -167,7 +167,7 @@ export default function InvestorSubscriptionScreen() {
           billingInterval,
         },
         {
-          title: 'FranchiseBridge Investor Premium',
+          title: 'Dealbranzo Investor Premium',
           description: `Investor Pro & Intelligence (${billingInterval === 'yearly' ? 'Annual' : 'Monthly'} Membership)`,
           billingDetails,
         }

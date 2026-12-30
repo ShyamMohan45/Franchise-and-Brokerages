@@ -119,7 +119,7 @@ export default function MobileBillingCenterScreen() {
         title: `Commission (${agreement.agreementNumber})`,
         description: `Brokerage settlement (${agreement.agreementNumber})`,
         billingDetails: {
-          fullName: user?.fullName || 'FranchiseBridge Partner',
+          fullName: user?.fullName || 'Dealbranzo Partner',
           email: user?.email || '',
           phone: user?.phone || '',
         },
@@ -141,10 +141,10 @@ export default function MobileBillingCenterScreen() {
 
   const handleRetryTx = async (tx: PaymentTransactionItem) => {
     const res = await retryCheckout(tx.transactionReference, {
-      title: 'Retry FranchiseBridge Payment',
+      title: 'Retry Dealbranzo Payment',
       description: `Retry ${tx.transactionReference}`,
       billingDetails: {
-        fullName: user?.fullName || 'FranchiseBridge Partner',
+        fullName: user?.fullName || 'Dealbranzo Partner',
         email: user?.email || '',
         phone: user?.phone || '',
       },

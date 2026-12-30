@@ -120,31 +120,33 @@ app.use(
 );
 
 // CORS configuration for cookies and auth headers (must run before rate limiters, auth, and API routes)
-const allowedOrigins = env.getAllowedOrigins();
 const corsOptions: cors.CorsOptions = {
   origin: (origin, callback) => {
     // Allow requests with no origin (like mobile apps, curl, server-to-server)
     if (!origin) return callback(null, true);
 
     const normalizedOrigin = origin.replace(/[\r\n]/g, '').trim().replace(/\/+$/, '');
+    const allowedOrigins = env.getAllowedOrigins();
 
-    if (!env.isProduction) {
-      if (
-        normalizedOrigin.includes('localhost') ||
-        normalizedOrigin.includes('127.0.0.1') ||
-        allowedOrigins.includes(normalizedOrigin)
-      ) {
+    if (env.isProduction || env.APP_ENV === 'staging') {
+      if (allowedOrigins.includes(normalizedOrigin)) {
         return callback(null, true);
       }
+      Logger.warn(`Blocked CORS request from unauthorized origin: ${normalizedOrigin}`);
+      const corsError: any = new Error('Blocked by CORS policy: Origin not allowed');
+      corsError.statusCode = 403;
+      return callback(corsError, false);
+    }
+
+    if (
+      normalizedOrigin.startsWith('http://localhost:') ||
+      normalizedOrigin.startsWith('http://127.0.0.1:') ||
+      allowedOrigins.includes(normalizedOrigin)
+    ) {
       return callback(null, true);
     }
 
-    // In production, strictly enforce the explicit environment allowlist
-    if (allowedOrigins.includes(normalizedOrigin)) {
-      return callback(null, true);
-    }
-
-    Logger.warn(`Blocked CORS request from unauthorized origin: ${normalizedOrigin}`);
+    Logger.warn(`Blocked CORS request from unauthorized origin in dev/test: ${normalizedOrigin}`);
     const corsError: any = new Error('Blocked by CORS policy: Origin not allowed');
     corsError.statusCode = 403;
     return callback(corsError, false);
@@ -215,7 +217,7 @@ export const passwordResetRateLimiter = rateLimit({
 app.use(['/api/v1/auth/forgot-password', '/api/auth/forgot-password'], passwordResetRateLimiter);
 app.use(['/api/v1/auth/reset-password', '/api/auth/reset-password'], passwordResetRateLimiter);
 
-// Comprehensive Health check endpoint
+// Comprehensive Health check endpoint (redacts DB host/name and memory telemetry)
 export const healthHandler = (req: express.Request, res: express.Response) => {
   const dbStatus = getDatabaseStatus();
   const isHealthy = dbStatus.state === 'connected';
@@ -223,15 +225,10 @@ export const healthHandler = (req: express.Request, res: express.Response) => {
   res.status(isHealthy ? 200 : 503).json({
     status: isHealthy ? 'healthy' : 'degraded',
     timestamp: new Date().toISOString(),
-    uptimeSeconds: Math.floor(process.uptime()),
-    environment: env.NODE_ENV,
     version: '1.0.0',
-    service: 'FranchiseBridge Enterprise API Gateway',
-    database: dbStatus,
-    memory: {
-      rssMb: Math.round(process.memoryUsage().rss / 1024 / 1024),
-      heapTotalMb: Math.round(process.memoryUsage().heapTotal / 1024 / 1024),
-      heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
+    service: 'Dealbranzo API Gateway',
+    database: {
+      status: isHealthy ? 'connected' : 'unavailable',
     },
     endpoints: {
       v1: '/api/v1',

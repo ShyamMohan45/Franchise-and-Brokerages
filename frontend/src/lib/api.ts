@@ -345,7 +345,7 @@ class ApiClient {
       } catch (fetchErr: any) {
         if (isNetworkError(fetchErr)) {
           throw new Error(
-            "Unable to reach the FranchiseBridge server. The backend may be waking up or temporarily unavailable—please wait 30 seconds and try again."
+            "Unable to reach the Dealbranzo server. The backend may be waking up or temporarily unavailable—please wait 30 seconds and try again."
           );
         }
         throw fetchErr;

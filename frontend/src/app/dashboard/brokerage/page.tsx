@@ -544,7 +544,7 @@ export default function BrokerageDashboardPage() {
         invoiceId: onlinePayLinkedInvoice?._id,
         customAmountINR: amt,
         metadata: onlinePayLinkedInvoice?._id ? undefined : { gstInclusive: true },
-        title: `FranchiseBridge Commission (${onlinePayModalAgreement.agreementNumber})`,
+        title: `Dealbranzo Commission (${onlinePayModalAgreement.agreementNumber})`,
         description: `Brokerage settlement (${onlinePayModalAgreement.deal?.dealTitle || onlinePayModalAgreement.agreementNumber})`,
         prefill: {
           name: user?.fullName || "",

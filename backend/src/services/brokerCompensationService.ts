@@ -482,7 +482,7 @@ export class BrokerCompensationService {
           if (brokerUser?.email) {
             await EmailService.sendFinancialEventEmail({
               to: brokerUser.email,
-              subject: `FranchiseBridge Earnings Credited: ₹${fromPaise(earnedPaise).toLocaleString('en-IN')}`,
+              subject: `Dealbranzo Earnings Credited: ₹${fromPaise(earnedPaise).toLocaleString('en-IN')}`,
               headline: 'Broker Commission Share Credited',
               summary: `Verified commission collection on ${agreement.agreementNumber} has accrued to your available payout balance.`,
               details: [
@@ -609,7 +609,7 @@ export class BrokerCompensationService {
           if (brokerUser?.email) {
             await EmailService.sendFinancialEventEmail({
               to: brokerUser.email,
-              subject: `FranchiseBridge Refund Adjustment: -₹${fromPaise(reversalPaise).toLocaleString('en-IN')}`,
+              subject: `Dealbranzo Refund Adjustment: -₹${fromPaise(reversalPaise).toLocaleString('en-IN')}`,
               headline: 'Broker Earnings Reversal Recorded',
               summary: `A customer refund (${params.refundId}) triggered a proportional broker share adjustment.`,
               details: [

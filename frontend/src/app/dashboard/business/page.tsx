@@ -315,8 +315,8 @@ export default function BusinessDashboardPage() {
         purpose: "subscription",
         planId,
         billingInterval,
-        title: `FranchiseBridge ${planId.toUpperCase()} Plan`,
-        description: `FranchiseBridge ${planId.toUpperCase()} (${billingInterval}) Subscription`,
+        title: `Dealbranzo ${planId.toUpperCase()} Plan`,
+        description: `Dealbranzo ${planId.toUpperCase()} (${billingInterval}) Subscription`,
         prefill: {
           name: user?.fullName || businessData?.brandName || "",
           email: user?.email || "",
@@ -350,7 +350,7 @@ export default function BusinessDashboardPage() {
         entityType: "FranchiseListing",
         entityId: listingId,
         packageId,
-        title: "FranchiseBridge Featured Boost",
+        title: "Dealbranzo Featured Boost",
         description: pkg
           ? `${pkg.name} (${pkg.durationDays} Days Priority Showcase)`
           : "Featured Franchise Placement",
@@ -2668,7 +2668,7 @@ export default function BusinessDashboardPage() {
                                   entityId: ag._id,
                                   invoiceId: ps?.linkedInvoiceId,
                                   customAmountINR: custom,
-                                  title: `FranchiseBridge Commission (${ag.agreementNumber})`,
+                                  title: `Dealbranzo Commission (${ag.agreementNumber})`,
                                   description: `Brokerage settlement for ${ag.agreementNumber}`,
                                   prefill: {
                                     name: user?.fullName || businessData?.brandName || "",

@@ -290,7 +290,7 @@ export default function InvestorDashboardPage() {
         purpose: "investor_premium",
         planId: "investor_premium",
         billingInterval,
-        title: "FranchiseBridge Investor Pro",
+        title: "Dealbranzo Investor Pro",
         description: `Investor Pro & Intelligence (${billingInterval === "yearly" ? "Annual" : "Monthly"})`,
         prefill: {
           name: profile?.fullName || user?.fullName || "",

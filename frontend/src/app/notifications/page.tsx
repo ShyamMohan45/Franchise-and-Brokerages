@@ -51,7 +51,7 @@ const PREFERENCE_TOGGLES: Array<{
   {
     key: 'inAppNotifications',
     label: 'In-App Notifications',
-    description: 'Show alerts inside the FranchiseBridge Notification Center.',
+    description: 'Show alerts inside the Dealbranzo Notification Center.',
   },
   {
     key: 'dealAlerts',
