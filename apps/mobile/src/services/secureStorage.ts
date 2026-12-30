@@ -1,11 +1,14 @@
+import { ENV, PRODUCTION_API_URL } from '../config/env';
 import * as SecureStore from 'expo-secure-store';
 import { User, AuthTokens } from '../types/auth';
 
+// Preserve production sessions while ignoring them in internal builds.
+const prefix = ENV.API_BASE_URL === PRODUCTION_API_URL ? 'fb_' : 'fb_staging_';
 const STORAGE_KEYS = {
-  ACCESS_TOKEN: 'fb_access_token',
-  REFRESH_TOKEN: 'fb_refresh_token',
-  USER_DATA: 'fb_user_profile',
-  ACTIVE_ENV: 'fb_active_env',
+  ACCESS_TOKEN: `${prefix}access_token`,
+  REFRESH_TOKEN: `${prefix}refresh_token`,
+  USER_DATA: `${prefix}user_profile`,
+  ACTIVE_ENV: `${prefix}active_env`,
 } as const;
 
 export class SecureStorageService {

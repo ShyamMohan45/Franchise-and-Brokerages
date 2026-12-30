@@ -1,3 +1,5 @@
+import { ENV } from '../config/env';
+import { assertCheckoutTarget } from '../config/target';
 import { useState, useCallback, useRef } from 'react';
 import { Alert } from 'react-native';
 import { PaymentService } from '../services/paymentService';
@@ -247,6 +249,7 @@ export function useCheckout(): UseCheckoutReturn {
         }
 
         // Build standard Razorpay checkout options
+        assertCheckoutTarget(ENV.API_BASE_URL, orderData.keyId);
         const checkoutOptions: RazorpayCheckoutOptions = {
           key: orderData.keyId,
           amount: orderData.amountPaise,
@@ -359,6 +362,7 @@ export function useCheckout(): UseCheckoutReturn {
           return { success: false, error: unconfigMsg };
         }
         const txRef = orderData.transaction.transactionReference;
+        assertCheckoutTarget(ENV.API_BASE_URL, orderData.keyId);
         const checkoutOptions: RazorpayCheckoutOptions = {
           key: orderData.keyId,
           amount: orderData.amountPaise,

@@ -41,7 +41,6 @@
       "typedRoutes": true
     },
     "extra": {
-      "apiUrl": "https://franchisebridge-api-u54k.onrender.com/api/v1",
       "router": {
         "origin": false
       },
