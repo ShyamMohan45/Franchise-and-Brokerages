@@ -25,7 +25,7 @@ export interface IExpansionPlan extends Document {
   business: Types.ObjectId;
   planName: string;
   targetYear: number;
-  targetTotalOutlets: number;
+  targetTotalOutlets?: number;
   targetCities: Array<{
     cityName: string;
     state: string;
@@ -91,7 +91,6 @@ const expansionPlanSchema = new Schema<IExpansionPlan>(
     },
     targetTotalOutlets: {
       type: Number,
-      required: true,
       min: 1,
     },
     targetCities: [

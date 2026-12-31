@@ -228,15 +228,16 @@ export default function BusinessDashboardPage() {
     async function loadDashboardData() {
       try {
         setLoading(true);
+        const profile = api.get<{ business: any; assessment: any; profileCompletion?: number }>("/businesses/my");
         const [bizRes, oppRes, appRes, sopRes, legalRes, meetRes, outletRes, planRes, introRes, subRes, plansRes, payRes, invRes] = await Promise.all([
-          api.get<{ business: any; assessment: any; profileCompletion?: number }>("/businesses/my"),
+          profile,
           api.get<any[]>("/franchises/my"),
           api.get<any[]>("/applications/business"),
-          api.get<any[]>("/documents/sop"),
-          api.get<any[]>("/documents/legal"),
+          profile.then(async r => r.data?.business ? api.get<any[]>("/documents/sop") : { success: true, data: null }),
+          profile.then(async r => r.data?.business ? api.get<any[]>("/documents/legal") : { success: true, data: null }),
           api.get<any[]>("/meetings/my"),
-          api.get<any[]>("/expansion/outlets"),
-          api.get<any>("/expansion/plan"),
+          profile.then(async r => r.data?.business ? api.get<any[]>("/expansion/outlets") : { success: true, data: null }),
+          profile.then(async r => r.data?.business ? api.get<any>("/expansion/plan") : { success: true, data: null }),
           api.get<any[]>("/introductions/my"),
           api.get<any>("/subscriptions/current"),
           api.get<any>("/subscriptions/plans"),
@@ -669,12 +670,16 @@ export default function BusinessDashboardPage() {
 
       const res = await api.post<any>("/businesses", payload);
       if (res.success && res.data) {
+        if (!businessData) {
+          const roadmap = await api.get<any>("/expansion/plan").catch(() => null);
+          if (roadmap?.success) setExpansionPlan(roadmap.data);
+        }
         setBusinessData(res.data);
         if (res.data.profileCompletion !== undefined) {
           setProfileCompletion(res.data.profileCompletion);
         }
         setIsEditingProfile(false);
-        showFeedback("success", "Company profile saved and verified successfully!");
+        showFeedback("success", "Company profile saved.");
       }
     } catch (err: any) {
       showFeedback("error", err.message || "Failed to update company profile");
@@ -3081,13 +3086,13 @@ export default function BusinessDashboardPage() {
                   {expansionPlan?.planName || "National Franchise Expansion Plan"}
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
-                  Target: {expansionPlan?.targetTotalOutlets || 25} total units across Tier 1 & 2 clusters.
+                  {expansionPlan?.targetTotalOutlets ? `Target: ${expansionPlan.targetTotalOutlets} outlets` : "No outlet target set"}
                 </p>
               </div>
               <div className="text-right">
                 <span className="text-xs text-slate-400 block font-medium">Overall Rollout Progress</span>
                 <div className="text-3xl font-extrabold text-blue-600 font-mono">
-                  {expansionPlan?.overallProgressPercent || 38}%
+                  {expansionPlan?.overallProgressPercent ?? 0}%
                 </div>
               </div>
             </div>
