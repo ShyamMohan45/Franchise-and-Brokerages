@@ -7,13 +7,14 @@ const { withAndroidManifest } = require('@expo/config-plugins');
  */
 module.exports = function withCleartextTraffic(config) {
   return withAndroidManifest(config, (config) => {
+    const allowCleartext = process.env.EXPO_PUBLIC_ALLOW_CLEARTEXT === 'true';
     const androidManifest = config.modResults;
     const application = androidManifest.manifest.application?.[0];
     if (application) {
       if (!application.$) {
         application.$ = {};
       }
-      application.$['android:usesCleartextTraffic'] = 'true';
+      application.$['android:usesCleartextTraffic'] = allowCleartext ? 'true' : 'false';
     }
     return config;
   });

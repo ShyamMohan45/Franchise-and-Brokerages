@@ -1,9 +1,23 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { CommissionAgreement, CommissionAgreementStatus } from '../types/commission';
-import { CommissionService, RecordPaymentPayload } from '../services/commissionService';
+import {
+  CommissionAgreement,
+  CommissionAgreementStatus,
+  CommissionConfig,
+} from '../types/commission';
+import {
+  CommissionService,
+  CreateCommissionAgreementPayload,
+  RecordPaymentPayload,
+} from '../services/commissionService';
 
 export function useCommissions(initialStatus = 'ALL') {
   const [agreements, setAgreements] = useState<CommissionAgreement[]>([]);
+  const [config, setConfig] = useState<CommissionConfig>({
+    defaultCommissionRatePercent: 5,
+    defaultCommissionRateDecimal: 0.05,
+    defaultGstRatePercent: 18,
+    currency: 'INR',
+  });
   const [selectedStatus, setSelectedStatus] = useState<string>(initialStatus);
   const [isLoading, setIsLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -19,10 +33,14 @@ export function useCommissions(initialStatus = 'ALL') {
       setError(null);
 
       try {
-        const data = await CommissionService.getAgreements({
-          status: status === 'ALL' ? undefined : status,
-        });
+        const [data, cfg] = await Promise.all([
+          CommissionService.getAgreements({
+            status: status === 'ALL' ? undefined : status,
+          }),
+          CommissionService.getConfig().catch(() => null),
+        ]);
         setAgreements(data);
+        if (cfg) setConfig(cfg);
       } catch (err: any) {
         setError(err?.message || 'Failed to load commission agreements');
       } finally {
@@ -39,20 +57,41 @@ export function useCommissions(initialStatus = 'ALL') {
 
   const refresh = () => fetchAgreements(selectedStatus, true);
 
-  const totalExpected = useMemo(
-    () => agreements.reduce((sum, a) => sum + (a.expectedCommission || 0), 0),
+  const activeAgreements = useMemo(
+    () => agreements.filter((a) => a.status !== 'CANCELLED' && a.status !== 'TERMINATED'),
     [agreements]
+  );
+
+  const totalExpected = useMemo(
+    () => activeAgreements.reduce((sum, a) => sum + (a.expectedCommission || 0), 0),
+    [activeAgreements]
+  );
+
+  const totalEarned = useMemo(
+    () => activeAgreements.reduce((sum, a) => sum + (a.earnedCommission || 0), 0),
+    [activeAgreements]
   );
 
   const totalReceived = useMemo(
-    () => agreements.reduce((sum, a) => sum + (a.receivedRevenue || 0), 0),
-    [agreements]
+    () => activeAgreements.reduce((sum, a) => sum + (a.receivedRevenue || 0), 0),
+    [activeAgreements]
   );
 
   const totalPending = useMemo(
-    () => agreements.reduce((sum, a) => sum + (a.pendingCommission || 0), 0),
-    [agreements]
+    () => activeAgreements.reduce((sum, a) => sum + (a.pendingCommission || 0), 0),
+    [activeAgreements]
   );
+
+  const totalRefunded = useMemo(
+    () => activeAgreements.reduce((sum, a) => sum + (a.refundedAmount || 0), 0),
+    [activeAgreements]
+  );
+
+  const createAgreement = async (payload: CreateCommissionAgreementPayload) => {
+    const created = await CommissionService.createAgreement(payload);
+    fetchAgreements(selectedStatus, true);
+    return created;
+  };
 
   const recordPayment = async (payload: RecordPaymentPayload) => {
     try {
@@ -80,17 +119,21 @@ export function useCommissions(initialStatus = 'ALL') {
 
   return {
     agreements,
+    config,
     selectedStatus,
     setSelectedStatus,
     totalExpected,
+    totalEarned,
     totalReceived,
     totalPending,
+    totalRefunded,
     isLoading,
     loading: isLoading,
     isRefreshing,
     refreshing: isRefreshing,
     error,
     refresh,
+    createAgreement,
     recordPayment,
     updateStatus,
   };

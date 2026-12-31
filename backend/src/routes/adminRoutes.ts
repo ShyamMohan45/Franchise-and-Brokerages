@@ -14,6 +14,8 @@ import {
   getAdminIntroductions,
   mediateIntroduction,
   getBrokers,
+  createBroker,
+  updateBrokerStatus,
   assignBroker,
   getAdminDealRooms,
   getAdminDealRoomAudit,
@@ -80,6 +82,8 @@ router.patch('/introductions/:id/mediate', mediateIntroduction);
 
 // 8. Broker Management & Entity Assignment
 router.get('/brokers', getBrokers);
+router.post('/brokers', requireSuperAdmin, createBroker);
+router.patch('/brokers/:id/status', requireSuperAdmin, updateBrokerStatus);
 router.post('/assign-broker', assignBroker);
 
 // 9. Deal Room Monitoring & Compliance Audit Snapshot

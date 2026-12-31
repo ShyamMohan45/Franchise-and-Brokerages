@@ -129,7 +129,7 @@ describe('Contact Us Enquiry -> Admin Notification & Routing Flow', () => {
     );
     expect(emailSpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        to: 'dealbranzo@gmail.com',
+        to: process.env.ADMIN_ALERT_EMAIL || process.env.FROM_EMAIL || 'notifications@franchisebridge.com',
         subject: expect.stringContaining('[Investor]'),
       })
     );

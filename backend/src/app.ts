@@ -6,12 +6,16 @@ import morgan from 'morgan';
 import rateLimit from 'express-rate-limit';
 import path from 'path';
 import fs from 'fs';
+import mongoose from 'mongoose';
 import { randomUUID } from 'crypto';
 import { env } from './config/env';
 import { getDatabaseStatus } from './config/db';
 import routes from './routes';
 import { errorHandler } from './middleware/errorHandler';
 import { Logger } from './utils/logger';
+import { DealDocument } from './models/DealDocument';
+import { LegalDocument } from './models/LegalDocument';
+import { SOPDocument } from './models/SOPDocument';
 
 export const app = express();
 
@@ -23,7 +27,60 @@ const uploadsDir = path.join(process.cwd(), 'uploads');
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
-app.use('/uploads', express.static(uploadsDir));
+const PUBLIC_UPLOAD_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+app.use('/uploads', async (req, res, next) => {
+  const ext = path.extname(req.path || '').toLowerCase();
+  if (!PUBLIC_UPLOAD_IMAGE_EXTS.has(ext)) {
+    res.status(403).json({
+      success: false,
+      code: 'PRIVATE_DOCUMENT_ACCESS_DENIED',
+      message: 'Confidential documents must be accessed via authenticated API download routes.',
+    });
+    return;
+  }
+
+  // Block historical confidential images (DealDocument, LegalDocument, SOPDocument) from public /uploads
+  if (mongoose.connection.readyState === 1) {
+    try {
+      const baseName = path.basename(req.path || '');
+      if (baseName) {
+        const legacyUrl = `/uploads/${baseName}`;
+        const [isDealDoc, isLegalDoc, isSopDoc] = await Promise.all([
+          DealDocument.exists({ $or: [{ storageKey: baseName }, { storageKey: legacyUrl }] }),
+          LegalDocument.exists({ $or: [{ storageKey: baseName }, { fileUrl: legacyUrl }, { fileUrl: `/api/v1/documents/${baseName}/download` }] }),
+          SOPDocument.exists({ $or: [{ storageKey: baseName }, { fileUrl: legacyUrl }, { fileUrl: `/api/v1/documents/${baseName}/download` }] }),
+        ]);
+        if (isDealDoc || isLegalDoc || isSopDoc) {
+          res.status(403).json({
+            success: false,
+            code: 'PRIVATE_DOCUMENT_ACCESS_DENIED',
+            message: 'Confidential documents must be accessed via authenticated API download routes.',
+          });
+          return;
+        }
+      }
+    } catch {
+      // Fail closed if DB lookup errors while connected
+      res.status(403).json({
+        success: false,
+        code: 'PRIVATE_DOCUMENT_ACCESS_DENIED',
+        message: 'Confidential documents must be accessed via authenticated API download routes.',
+      });
+      return;
+    }
+  }
+
+  next();
+});
+app.use(
+  '/uploads',
+  express.static(uploadsDir, {
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', 'sandbox');
+    },
+  })
+);
 
 // Request correlation ID middleware
 app.use((req, res, next) => {
@@ -41,10 +98,16 @@ app.use(
       ? {
           directives: {
             defaultSrc: ["'self'"],
-            scriptSrc: ["'self'"],
+            scriptSrc: ["'self'", 'https://checkout.razorpay.com'],
+            frameSrc: ["'self'", 'https://api.razorpay.com', 'https://checkout.razorpay.com'],
             styleSrc: ["'self'", "'unsafe-inline'"],
             imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
-            connectSrc: ["'self'", ...env.getAllowedOrigins()],
+            connectSrc: [
+              "'self'",
+              ...env.getAllowedOrigins(),
+              'https://api.razorpay.com',
+              'https://lumberjack.razorpay.com',
+            ],
             fontSrc: ["'self'", 'https:'],
             objectSrc: ["'none'"],
             upgradeInsecureRequests: [],
@@ -57,31 +120,33 @@ app.use(
 );
 
 // CORS configuration for cookies and auth headers (must run before rate limiters, auth, and API routes)
-const allowedOrigins = env.getAllowedOrigins();
 const corsOptions: cors.CorsOptions = {
   origin: (origin, callback) => {
     // Allow requests with no origin (like mobile apps, curl, server-to-server)
     if (!origin) return callback(null, true);
 
     const normalizedOrigin = origin.replace(/[\r\n]/g, '').trim().replace(/\/+$/, '');
+    const allowedOrigins = env.getAllowedOrigins();
 
-    if (!env.isProduction) {
-      if (
-        normalizedOrigin.includes('localhost') ||
-        normalizedOrigin.includes('127.0.0.1') ||
-        allowedOrigins.includes(normalizedOrigin)
-      ) {
+    if (env.isProduction || env.APP_ENV === 'staging') {
+      if (allowedOrigins.includes(normalizedOrigin)) {
         return callback(null, true);
       }
+      Logger.warn(`Blocked CORS request from unauthorized origin: ${normalizedOrigin}`);
+      const corsError: any = new Error('Blocked by CORS policy: Origin not allowed');
+      corsError.statusCode = 403;
+      return callback(corsError, false);
+    }
+
+    if (
+      normalizedOrigin.startsWith('http://localhost:') ||
+      normalizedOrigin.startsWith('http://127.0.0.1:') ||
+      allowedOrigins.includes(normalizedOrigin)
+    ) {
       return callback(null, true);
     }
 
-    // In production, strictly enforce the explicit environment allowlist
-    if (allowedOrigins.includes(normalizedOrigin)) {
-      return callback(null, true);
-    }
-
-    Logger.warn(`Blocked CORS request from unauthorized origin: ${normalizedOrigin}`);
+    Logger.warn(`Blocked CORS request from unauthorized origin in dev/test: ${normalizedOrigin}`);
     const corsError: any = new Error('Blocked by CORS policy: Origin not allowed');
     corsError.statusCode = 403;
     return callback(corsError, false);
@@ -152,7 +217,7 @@ export const passwordResetRateLimiter = rateLimit({
 app.use(['/api/v1/auth/forgot-password', '/api/auth/forgot-password'], passwordResetRateLimiter);
 app.use(['/api/v1/auth/reset-password', '/api/auth/reset-password'], passwordResetRateLimiter);
 
-// Comprehensive Health check endpoint
+// Comprehensive Health check endpoint (redacts DB host/name and memory telemetry)
 export const healthHandler = (req: express.Request, res: express.Response) => {
   const dbStatus = getDatabaseStatus();
   const isHealthy = dbStatus.state === 'connected';
@@ -160,15 +225,10 @@ export const healthHandler = (req: express.Request, res: express.Response) => {
   res.status(isHealthy ? 200 : 503).json({
     status: isHealthy ? 'healthy' : 'degraded',
     timestamp: new Date().toISOString(),
-    uptimeSeconds: Math.floor(process.uptime()),
-    environment: env.NODE_ENV,
     version: '1.0.0',
-    service: 'FranchiseBridge Enterprise API Gateway',
-    database: dbStatus,
-    memory: {
-      rssMb: Math.round(process.memoryUsage().rss / 1024 / 1024),
-      heapTotalMb: Math.round(process.memoryUsage().heapTotal / 1024 / 1024),
-      heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1024 / 1024),
+    service: 'Dealbranzo API Gateway',
+    database: {
+      status: isHealthy ? 'connected' : 'unavailable',
     },
     endpoints: {
       v1: '/api/v1',

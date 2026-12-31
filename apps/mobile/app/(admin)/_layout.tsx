@@ -12,7 +12,9 @@ export default function AdminLayout() {
     >
       <Stack.Screen name="dashboard" />
       <Stack.Screen name="revenue" />
+      <Stack.Screen name="payouts" />
       <Stack.Screen name="users" />
+      <Stack.Screen name="applications" />
       <Stack.Screen name="approvals" />
       <Stack.Screen name="analytics" />
       <Stack.Screen name="audit-logs" />

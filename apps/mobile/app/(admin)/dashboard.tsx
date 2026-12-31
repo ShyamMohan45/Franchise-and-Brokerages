@@ -176,6 +176,23 @@ export default function AdminDashboard() {
 
             <TouchableOpacity
               style={styles.controlRow}
+              onPress={() => router.push('/(admin)/applications' as any)}
+              activeOpacity={0.7}
+            >
+              <View style={[styles.controlIcon, { backgroundColor: colors.accent.teal + '15' }]}>
+                <Ionicons name="briefcase" size={20} color={colors.accent.teal} />
+              </View>
+              <View style={styles.controlInfo}>
+                <Text style={styles.controlTitle}>Applications &amp; Broker Assignment</Text>
+                <Text style={styles.controlSubtitle}>
+                  Assign licensed brokers and track linked leads &amp; Deal Rooms
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.controlRow}
               onPress={() => router.push('/(admin)/approvals')}
               activeOpacity={0.7}
             >
@@ -208,6 +225,22 @@ export default function AdminDashboard() {
               <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
             </TouchableOpacity>
 
+            <TouchableOpacity
+              style={styles.controlRow}
+              onPress={() => router.push('/(admin)/payouts' as any)}
+              activeOpacity={0.7}
+            >
+              <View style={[styles.controlIcon, { backgroundColor: '#10B98115' }]}>
+                <Ionicons name="cash" size={20} color="#10B981" />
+              </View>
+              <View style={styles.controlInfo}>
+                <Text style={styles.controlTitle}>Broker Payout Management</Text>
+                <Text style={styles.controlSubtitle}>
+                  Earnings, requests and manual settlements
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
+            </TouchableOpacity>
             <TouchableOpacity
               style={styles.controlRow}
               onPress={() => router.push('/(admin)/revenue' as any)}

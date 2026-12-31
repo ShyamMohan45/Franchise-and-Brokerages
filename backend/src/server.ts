@@ -1,17 +1,22 @@
+import { BrokerCompensationService } from './services/brokerCompensationService';
 import { app } from './app';
 import { env } from './config/env';
 import { connectDB } from './config/db';
+import { runMeetingReminderSweep } from './services/meetingReminderService';
+import { PaymentService } from './services/paymentService';
+import { InvoiceService } from './services/invoiceService';
 
 async function startServer() {
   try {
-    // Bind HTTP port immediately so cloud routers (e.g. Render) never time out waiting on DB handshake
-    const server = app.listen(env.PORT, () => {
+    // Bind HTTP port immediately on 0.0.0.0 so cloud routers (e.g. Render) never time out waiting on DB handshake
+    const server = app.listen(env.PORT, '0.0.0.0', () => {
       console.log(`===============================================`);
       console.log(` FranchiseBridge Backend API Server Running    `);
       console.log(` Environment : ${env.NODE_ENV}`);
+      console.log(` Bind Host   : 0.0.0.0`);
       console.log(` Port        : ${env.PORT}`);
-      console.log(` Health URL  : http://localhost:${env.PORT}/health`);
-      console.log(` API Base    : http://localhost:${env.PORT}/api`);
+      console.log(` Health URL  : http://0.0.0.0:${env.PORT}/health`);
+      console.log(` API Base    : http://0.0.0.0:${env.PORT}/api`);
       console.log(`===============================================`);
     });
 
@@ -28,8 +33,75 @@ async function startServer() {
 
     void connectWithRetry();
 
+    let recovering = false;
+    const postingTimer = setInterval(async () => {
+      if (recovering) return;
+      recovering = true;
+      try { await BrokerCompensationService.recoverPostings(); }
+      catch { console.error('[BrokerCompensation] Retry sweep unavailable'); }
+      finally { recovering = false; }
+    }, 60000);
+    postingTimer.unref();
+
+    let reminderTimer: NodeJS.Timeout | null = null;
+    if (env.MEETING_REMINDERS_ENABLED && env.ENABLE_REMINDER_POLL) {
+      reminderTimer = setInterval(() => {
+        void runMeetingReminderSweep({ now: new Date() }).catch((err) => {
+          console.error('[MeetingReminderPoll] Sweep error:', err?.message || err);
+        });
+      }, env.REMINDER_POLL_INTERVAL_MS);
+      reminderTimer.unref();
+    }
+
+    let reconciliationTimer: NodeJS.Timeout | null = null;
+    let reconciliationInFlight = false;
+    if (env.FINANCIAL_RECONCILIATION_ENABLED) {
+      reconciliationTimer = setInterval(() => {
+        if (reconciliationInFlight) return;
+        reconciliationInFlight = true;
+        void PaymentService.reconcileStalePendingOrders({ maxAgeMinutes: 15 })
+          .catch((err) => {
+            console.error('[FinancialReconciliationPoll] Sweep error:', err?.message || err);
+          })
+          .finally(() => {
+            reconciliationInFlight = false;
+          });
+      }, env.FINANCIAL_RECONCILIATION_INTERVAL_MS);
+      reconciliationTimer.unref();
+    }
+
+    let invoiceReminderTimer: NodeJS.Timeout | null = null;
+    let invoiceReminderInFlight = false;
+    if (env.INVOICE_REMINDERS_ENABLED) {
+      invoiceReminderTimer = setInterval(() => {
+        if (invoiceReminderInFlight) return;
+        invoiceReminderInFlight = true;
+        void InvoiceService.checkAndNotifyDueInvoices()
+          .catch((err) => {
+            console.error('[InvoiceReminderPoll] Sweep error:', err?.message || err);
+          })
+          .finally(() => {
+            invoiceReminderInFlight = false;
+          });
+      }, env.INVOICE_REMINDERS_INTERVAL_MS);
+      invoiceReminderTimer.unref();
+    }
+
     const shutdown = async (signal: string) => {
       console.log(`\n[Server] Received ${signal}. Shutting down gracefully...`);
+      clearInterval(postingTimer);
+      if (reminderTimer) {
+        clearInterval(reminderTimer);
+        reminderTimer = null;
+      }
+      if (reconciliationTimer) {
+        clearInterval(reconciliationTimer);
+        reconciliationTimer = null;
+      }
+      if (invoiceReminderTimer) {
+        clearInterval(invoiceReminderTimer);
+        invoiceReminderTimer = null;
+      }
       server.close(() => {
         console.log('[Server] HTTP server closed.');
         process.exit(0);

@@ -38,7 +38,7 @@ export default function LoginPage() {
           <div className="w-12 h-12 rounded-xl bg-[#14243A] dark:bg-[#101010] mx-auto flex items-center justify-center text-white shadow-sm border border-transparent dark:border-[#262626]">
             <Building2 className="w-6 h-6 text-[#3563FF]" />
           </div>
-          <h2 className="text-2xl font-bold text-[#14243A] dark:text-[#FFFFFF] tracking-tight">Access FranchiseBridge</h2>
+          <h2 className="text-2xl font-bold text-[#14243A] dark:text-[#FFFFFF] tracking-tight">Access Dealbranzo</h2>
           <p className="text-xs text-[#64748B] dark:text-[#A3A3A3]">Sign in to your franchisor, investor, or brokerage workspace</p>
         </div>
 
@@ -95,38 +95,40 @@ export default function LoginPage() {
           </button>
         </form>
 
-        {/* Demo Fast Login Switcher */}
-        <div className="pt-4 border-t border-[#E7ECF2] dark:border-[#222222] text-center space-y-2">
-          <span className="text-[11px] uppercase tracking-wider text-[#64748B] dark:text-[#A3A3A3] font-bold block">
-            Instant Demo Account Access
-          </span>
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => handleQuickDemo("business@franchisebridge.com")}
-              className="py-1.5 px-2 text-[11px] font-semibold bg-[#F8FAFC] dark:bg-[#171717] border border-[#E7ECF2] dark:border-[#262626] text-[#14243A] dark:text-[#FFFFFF] hover:border-[#3563FF] rounded-lg transition-colors"
-            >
-              Franchisor
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickDemo("investor@franchisebridge.com")}
-              className="py-1.5 px-2 text-[11px] font-semibold bg-[#F8FAFC] dark:bg-[#171717] border border-[#E7ECF2] dark:border-[#262626] text-[#14243A] dark:text-[#FFFFFF] hover:border-[#3563FF] rounded-lg transition-colors"
-            >
-              Investor
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickDemo("admin@franchisebridge.com")}
-              className="py-1.5 px-2 text-[11px] font-semibold bg-[#F8FAFC] dark:bg-[#171717] border border-[#E7ECF2] dark:border-[#262626] text-[#14243A] dark:text-[#FFFFFF] hover:border-[#3563FF] rounded-lg transition-colors"
-            >
-              Admin
-            </button>
+        {/* Demo Fast Login Switcher (Development Only) */}
+        {process.env.NODE_ENV === "development" && (
+          <div className="pt-4 border-t border-[#E7ECF2] dark:border-[#222222] text-center space-y-2">
+            <span className="text-[11px] uppercase tracking-wider text-[#64748B] dark:text-[#A3A3A3] font-bold block">
+              Instant Demo Account Access
+            </span>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => handleQuickDemo("business@franchisebridge.com")}
+                className="py-1.5 px-2 text-[11px] font-semibold bg-[#F8FAFC] dark:bg-[#171717] border border-[#E7ECF2] dark:border-[#262626] text-[#14243A] dark:text-[#FFFFFF] hover:border-[#3563FF] rounded-lg transition-colors"
+              >
+                Franchisor
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickDemo("investor@franchisebridge.com")}
+                className="py-1.5 px-2 text-[11px] font-semibold bg-[#F8FAFC] dark:bg-[#171717] border border-[#E7ECF2] dark:border-[#262626] text-[#14243A] dark:text-[#FFFFFF] hover:border-[#3563FF] rounded-lg transition-colors"
+              >
+                Investor
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickDemo("admin@franchisebridge.com")}
+                className="py-1.5 px-2 text-[11px] font-semibold bg-[#F8FAFC] dark:bg-[#171717] border border-[#E7ECF2] dark:border-[#262626] text-[#14243A] dark:text-[#FFFFFF] hover:border-[#3563FF] rounded-lg transition-colors"
+              >
+                Admin
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="text-center text-xs text-[#64748B] dark:text-[#A3A3A3]">
-          New to FranchiseBridge?{" "}
+          New to Dealbranzo?{" "}
           <Link href="/register" className="font-semibold text-[#3563FF] hover:underline">
             Create an account
           </Link>

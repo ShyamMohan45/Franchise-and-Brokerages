@@ -4,6 +4,7 @@ export type DealRoomStage =
   | 'territory_and_financials'
   | 'agreement_drafting'
   | 'out_for_signature'
+  | 'commercially_confirmed'
   | 'deal_finalized'
   | 'cancelled'
   | 'NEW_ENQUIRY'
@@ -22,6 +23,7 @@ export type DealDocumentCategory =
   | 'FRANCHISE_DISCLOSURE'
   | 'FINANCIAL'
   | 'AGREEMENT_DRAFT'
+  | 'EXECUTED_AGREEMENT'
   | 'IDENTITY_BUSINESS'
   | 'PROPERTY_LOCATION'
   | 'DUE_DILIGENCE_EVIDENCE'
@@ -73,6 +75,10 @@ export interface DealDocument {
   isInternalOnly: boolean;
   allowedRoles: Array<'investor' | 'business_owner' | 'brand_owner' | 'broker' | 'admin' | 'super_admin'>;
   currentVersion: number;
+  contentHash?: string;
+  approvedVersion?: number;
+  approvedContentHash?: string;
+  rejectionReason?: string;
   versions: DocumentVersionInfo[];
   reviewerNotes?: string;
   reviewedBy?: {
@@ -84,6 +90,11 @@ export interface DealDocument {
   reviewedAt?: string;
   isLegallyCertified?: boolean;
   relatedDiligenceItem?: string;
+  additionalAuthorizedPillars?: Array<{
+    itemId: string;
+    documentVersion?: number;
+    authorizedAt?: string;
+  }>;
   createdAt: string;
   updatedAt: string;
 }
@@ -108,8 +119,15 @@ export interface DueDiligenceCategoryItem {
   title: string;
   description: string;
   status: DueDiligenceItemStatus;
+  effectiveStatus?: string;
+  isEffectivelyApproved?: boolean;
+  requiresReReview?: boolean;
+  reReviewReason?: string;
+  isMandatory?: boolean;
   notes: string;
   reviewerNotes?: string;
+  evidenceInvalidationReason?: string;
+  evidenceInvalidatedAt?: string;
   reviewedBy?: string;
   reviewedAt?: string;
   verifiedAt?: string;
@@ -175,16 +193,56 @@ export interface SignatureParticipant {
   role: string;
   userId: string;
   name: string;
-  email: string;
+  email?: string;
   status: 'pending' | 'signed' | 'declined';
   signedAt?: string;
-  ipAddress?: string;
+  signedVersion?: number;
+  confirmationMethod?: string;
+  agreementDocumentHash?: string;
+  consentAccepted?: boolean;
+  otpVerifiedAt?: string;
+  declinedAt?: string;
+  declinedReason?: string;
+}
+
+export interface AgreementOtpChallengeSummary {
+  challengeId: string;
+  maskedEmail: string;
+  expiresAt: string;
+  resendAvailableAt: string;
+  attemptsRemaining: number;
+  resendsRemaining: number;
 }
 
 export interface SignatureRequest {
-  status: 'draft' | 'out_for_signature' | 'completed' | 'cancelled';
+  status: 'draft' | 'out_for_signature' | 'commercially_confirmed' | 'completed' | 'cancelled';
   documentTitle: string;
-  documentUrl: string;
+  documentUrl?: string;
+  agreementVersion?: number;
+  agreementDocumentId?: string;
+  agreementDocumentVersion?: number;
+  agreementDocumentHash?: string;
+  documentStatus?: string;
+  documentAvailable?: boolean;
+  documentUpdatedAt?: string;
+  documentUploadedAt?: string;
+  documentUploadedByName?: string;
+  documentUploadedByRole?: string;
+  documentReviewedAt?: string;
+  documentReviewedByName?: string;
+  rejectionReason?: string;
+  commerciallyConfirmedAt?: string;
+  cancelledAt?: string;
+  cancellationReason?: string;
+  otpRequired?: boolean;
+  activeOtpChallenge?: AgreementOtpChallengeSummary | null;
+  currentUserHasReviewed?: boolean;
+  currentUserHasConfirmed?: boolean;
+  currentUserIsRequiredSignatory?: boolean;
+  adminHasReviewedCurrentVersion?: boolean;
+  missingPrerequisites?: string[];
+  requireBrokerApproval?: boolean;
+  acknowledgmentType?: string;
   participants: SignatureParticipant[];
   completedAt?: string;
 }
@@ -196,10 +254,28 @@ export interface DealMilestone {
   deadline?: string;
 }
 
+export interface DealFinancialTerms {
+  status?: 'not_set' | 'proposed' | 'approved' | 'rejected';
+  version?: number;
+  dealValue?: number | null;
+  dealValuePaise?: number | null;
+  franchiseFee?: number | null;
+  franchiseFeePaise?: number | null;
+  calculationBasis?: 'total_investment' | 'franchise_fee' | 'fixed_fee' | string;
+  currency?: string;
+  proposalNotes?: string;
+  proposedAt?: string;
+  reviewedAt?: string;
+  reviewNotes?: string;
+  rejectionReason?: string;
+}
+
 export interface DealRoom {
   _id: string;
+  __v?: number;
   deal?: any;
   dealRef?: string;
+  financialTerms?: DealFinancialTerms;
   franchiseListing?: {
     _id: string;
     brandName: string;
@@ -252,6 +328,32 @@ export interface DealRoom {
   stage: DealRoomStage;
   ndaSigned: boolean;
   ndaSignedAt?: string;
+  ndaStatus?: 'pending' | 'accepted';
+  hasVerifiedNda?: boolean;
+  ndaVersion?: number;
+  finalExecution?: {
+    enabled?: boolean;
+    status?: 'not_started' | 'pending_review' | 'approved' | 'rejected' | string;
+    documentId?: string;
+    documentTitle?: string;
+    documentVersion?: number;
+    documentHash?: string;
+    executionMethod?: string;
+    executionDate?: string;
+    submissionNotes?: string;
+    reviewerNotes?: string;
+    rejectionReason?: string;
+    submittedAt?: string;
+    reviewedAt?: string;
+  };
+  ndaTerms?: {
+    version: number;
+    title: string;
+    brandName: string;
+    targetTerritory: string;
+    summary: string;
+    clauses: Array<{ heading: string; body: string }>;
+  };
   dueDiligenceChecklist?: DueDiligenceChecklist;
   completionPercentage: number;
   outstandingDocumentsCount: number;
@@ -276,4 +378,43 @@ export interface DealRoom {
   recentMeetings?: any[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DealRoomMeeting {
+  _id: string;
+  title: string;
+  meetingType: string;
+  scheduledStartTime: string;
+  scheduledEndTime: string;
+  meetingUrl?: string;
+  locationDetails?: string;
+  agenda: string;
+  status: 'requested' | 'scheduled' | 'rescheduled' | 'completed' | 'cancelled' | 'no_show' | string;
+  meetingVersion?: number;
+  rescheduleHistory?: Array<{
+    version: number;
+    previousStartTime?: string;
+    previousEndTime?: string;
+    newStartTime: string;
+    newEndTime: string;
+    previousMeetingUrl?: string;
+    newMeetingUrl?: string;
+    reason: string;
+    changedBy?: { _id?: string; fullName?: string; role?: string } | string;
+    changedByRole?: string;
+    changedAt: string;
+  }>;
+  cancellationReason?: string;
+  cancelledBy?: { _id?: string; fullName?: string; role?: string } | string;
+  cancelledAt?: string;
+  completedAt?: string;
+  completedBy?: { _id?: string; fullName?: string; role?: string } | string;
+  noShowAt?: string;
+  noShowBy?: { _id?: string; fullName?: string; role?: string } | string;
+  notes?: string;
+  actionItems?: string[];
+  organizer?: { _id?: string; fullName?: string; role?: string } | string;
+  participants?: Array<{ _id?: string; fullName?: string; role?: string } | string>;
+  createdAt?: string;
+  updatedAt?: string;
 }

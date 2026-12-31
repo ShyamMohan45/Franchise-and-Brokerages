@@ -13,12 +13,14 @@ export function StatusBadge({ status, className, showDot = true }: StatusBadgePr
   let badgeClasses = "bg-slate-100 dark:bg-[#171717] text-slate-700 dark:text-[#D4D4D4] border-slate-200 dark:border-[#262626]";
   let dotClasses = "bg-slate-400 dark:bg-[#A3A3A3]";
 
-  switch (status) {
+  switch (status?.toLowerCase()) {
     case "published":
-    case "approved":
     case "deal_closed":
+    case "closed_won":
     case "certified_ready":
     case "active":
+    case "completed":
+    case "verified":
     case "paid":
     case "converted":
     case "closed":
@@ -26,10 +28,26 @@ export function StatusBadge({ status, className, showDot = true }: StatusBadgePr
       dotClasses = "bg-emerald-500 animate-pulse";
       break;
 
+    case "approved":
+      badgeClasses = "bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border-teal-200/80 dark:border-teal-800/60 shadow-[0_1px_2px_rgba(20,184,166,0.06)]";
+      dotClasses = "bg-teal-500";
+      break;
+
     case "pending_approval":
-    case "under_review":
-    case "legal_review":
+    case "submitted_for_verification":
     case "submitted":
+      badgeClasses = "bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border-blue-200/80 dark:border-blue-800/60 shadow-[0_1px_2px_rgba(59,130,246,0.06)]";
+      dotClasses = "bg-blue-500";
+      break;
+
+    case "under_review":
+    case "changes_requested":
+    case "legal_review":
+    case "pending":
+    case "initiated":
+    case "invoiced":
+    case "partially_paid":
+    case "partially_refunded":
     case "in_discussion":
     case "documentation_review":
     case "negotiation":
@@ -42,11 +60,17 @@ export function StatusBadge({ status, className, showDot = true }: StatusBadgePr
     case "draft":
     case "self_assessment":
     case "new":
-      badgeClasses = "bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 border-blue-200/80 dark:border-blue-800/60";
-      dotClasses = "bg-blue-500";
+      badgeClasses = "bg-slate-100 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 border-slate-300/80 dark:border-slate-700";
+      dotClasses = "bg-slate-500";
       break;
 
     case "rejected":
+    case "failed":
+    case "cancelled":
+    case "terminated":
+    case "refunded":
+    case "reversed":
+    case "closed_lost":
     case "lost_cancelled":
     case "suspended":
     case "withdrawn":

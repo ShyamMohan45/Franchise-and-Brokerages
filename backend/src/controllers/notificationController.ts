@@ -7,7 +7,10 @@ import { DealDocument } from '../models/DealDocument';
 import { CommissionAgreement } from '../models/CommissionAgreement';
 import { Lead } from '../models/Lead';
 import { BrokerageDeal } from '../models/BrokerageDeal';
+import { DealRoom } from '../models/DealRoom';
 import { NotificationService } from '../services/notificationService';
+import { PushNotificationService } from '../services/pushNotificationService';
+import { hasVerifiedNdaAcceptance } from '../utils/privacyAndAuth';
 import { sendSuccess, sendError } from '../utils/response';
 
 export async function getMyNotifications(req: Request, res: Response): Promise<any> {
@@ -223,7 +226,7 @@ export async function getReminders(req: Request, res: Response): Promise<any> {
       meetingUrl: m.meetingUrl,
     }));
 
-    // 4. Pending Document Reviews
+    // 4. Pending Document Reviews (respecting confidentiality & verified investor NDA gating)
     let docFilter: any = {
       status: { $in: ['PENDING', 'SUBMITTED', 'UNDER_REVIEW'] },
     };
@@ -232,12 +235,19 @@ export async function getReminders(req: Request, res: Response): Promise<any> {
       const brokerDeals = await BrokerageDeal.find({ assignedBroker: user._id }).select('_id');
       const dealIds = brokerDeals.map((d) => d._id);
       docFilter.deal = { $in: dealIds };
+    } else if (user.role === 'investor') {
+      docFilter.isInternalOnly = { $ne: true };
+      const investorRooms = await DealRoom.find({ investor: user._id })
+        .select('_id investor ndaSigned ndaAcceptedBy ndaAcceptedAt ndaVersion ndaParticipants')
+        .lean();
+      const verifiedRoomIds = investorRooms
+        .filter((r) => hasVerifiedNdaAcceptance(r))
+        .map((r) => r._id);
+      docFilter.dealRoom = { $in: verifiedRoomIds };
     } else if (!isAdmin) {
-      // Investors and Brand owners: find their documents
-      const userDeals = await BrokerageDeal.find({
-        $or: [{ investor: user._id }, { businessOwner: user._id }],
-      }).select('_id');
-      docFilter.deal = { $in: userDeals.map((d) => d._id) };
+      docFilter.isInternalOnly = { $ne: true };
+      const ownerDeals = await BrokerageDeal.find({ businessOwner: user._id }).select('_id');
+      docFilter.deal = { $in: ownerDeals.map((d) => d._id) };
     }
 
     const pendingDocs = await DealDocument.find(docFilter)
@@ -315,6 +325,31 @@ export async function createInAppNotification(req: Request, res: Response): Prom
     });
 
     return sendSuccess(res, notification, 'Notification created successfully', 201);
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function registerPushToken(req: Request, res: Response): Promise<any> {
+  try {
+    const userId = req.user!._id;
+    const { token, platform, deviceId } = req.body || {};
+    if (!token || typeof token !== 'string') {
+      return sendError(res, 'Expo push token is required.', 400);
+    }
+    await PushNotificationService.registerToken({ userId, token, platform, deviceId });
+    return sendSuccess(res, { registered: true }, 'Device push token registered');
+  } catch (error: any) {
+    return sendError(res, error.message || 'Invalid push token', 400);
+  }
+}
+
+export async function unregisterPushToken(req: Request, res: Response): Promise<any> {
+  try {
+    const userId = req.user!._id;
+    const token = (req.body?.token || req.query?.token) as string | undefined;
+    await PushNotificationService.unregisterToken({ userId, token });
+    return sendSuccess(res, { unregistered: true }, 'Device push token removed');
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }

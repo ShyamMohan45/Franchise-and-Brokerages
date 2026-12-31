@@ -8,8 +8,10 @@ export type PaymentPurpose =
 export type PaymentStatus =
   | 'created'
   | 'pending'
+  | 'authorized'
   | 'captured'
   | 'failed'
+  | 'cancelled'
   | 'refunded'
   | 'partially_refunded';
 
@@ -19,6 +21,7 @@ export interface CreateOrderParams {
   packageId?: string;
   entityId?: string;
   entityType?: 'Subscription' | 'FranchiseListing' | 'CommissionAgreement';
+  invoiceId?: string;
   billingInterval?: 'monthly' | 'yearly';
   customAmountINR?: number;
   metadata?: Record<string, any>;
@@ -73,6 +76,9 @@ export interface PaymentTransactionItem {
   gateway: string;
   gatewayOrderId?: string;
   gatewayPaymentId?: string;
+  receiptNumber?: string;
+  refundedAmount?: number;
+  failureReason?: string;
   isSandbox: boolean;
   createdAt: string;
   metadata?: Record<string, any>;
@@ -82,13 +88,29 @@ export interface PaymentTransactionItem {
 export interface InvoiceItem {
   _id: string;
   invoiceNumber: string;
+  invoiceType?: 'tax_invoice' | 'receipt' | 'credit_note';
+  billingMilestoneTitle?: string;
+  commissionAgreement?: string | { _id: string; agreementNumber?: string };
   subtotal: number;
   gstRate: number;
   gstAmount: number;
   totalAmount: number;
+  amountReceived?: number;
+  outstandingBalance?: number;
   currency: string;
-  status: 'draft' | 'issued' | 'paid' | 'refunded' | 'void';
-  issuedDate: string;
+  status:
+    | 'draft'
+    | 'issued'
+    | 'partially_paid'
+    | 'paid'
+    | 'overdue'
+    | 'cancelled'
+    | 'refunded'
+    | 'credit_note'
+    | 'void';
+  issuedDate?: string;
+  issuedAt?: string;
+  dueDate?: string;
   paidDate?: string;
   items: Array<{
     description: string;

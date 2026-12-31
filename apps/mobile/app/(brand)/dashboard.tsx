@@ -95,7 +95,11 @@ export default function BrandDashboard() {
               <View style={styles.profileItem}>
                 <Text style={styles.profileLabel}>Headquarters</Text>
                 <Text style={styles.profileValue}>
-                  {businessProfile?.headquarters || 'Mumbai, Maharashtra'}
+                  {typeof businessProfile?.headquarters === 'string'
+                    ? businessProfile.headquarters
+                    : [businessProfile?.headquarters?.city, businessProfile?.headquarters?.state]
+                        .filter(Boolean)
+                        .join(', ') || 'Mumbai, Maharashtra'}
                 </Text>
               </View>
 

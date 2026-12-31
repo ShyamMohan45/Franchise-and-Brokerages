@@ -12,6 +12,7 @@ export default function BrokerLayout() {
     >
       <Stack.Screen name="dashboard" />
       <Stack.Screen name="leads" />
+      <Stack.Screen name="enquiries" />
       <Stack.Screen name="lead/[id]" />
       <Stack.Screen name="pipeline" />
       <Stack.Screen name="deal/[id]" />

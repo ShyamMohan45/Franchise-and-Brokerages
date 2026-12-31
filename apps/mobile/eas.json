@@ -8,8 +8,10 @@
       "developmentClient": true,
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://franchisebridge-api-u54k.onrender.com/api/v1"
-      }
+        "EXPO_PUBLIC_API_URL": "https://franchisebridge-staging-api.onrender.com/api/v1",
+        "EXPO_PUBLIC_APP_ENV": "staging"
+      },
+      "node": "22.16.0"
     },
     "preview": {
       "distribution": "internal",
@@ -17,8 +19,10 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://franchisebridge-api-u54k.onrender.com/api/v1"
-      }
+        "EXPO_PUBLIC_API_URL": "https://franchisebridge-staging-api.onrender.com/api/v1",
+        "EXPO_PUBLIC_APP_ENV": "staging"
+      },
+      "node": "22.16.0"
     },
     "production": {
       "autoIncrement": true,
@@ -26,8 +30,10 @@
         "buildType": "app-bundle"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://franchisebridge-api-u54k.onrender.com/api/v1"
-      }
+        "EXPO_PUBLIC_API_URL": "https://franchisebridge-api-u54k.onrender.com/api/v1",
+        "EXPO_PUBLIC_APP_ENV": "production"
+      },
+      "node": "22.16.0"
     }
   },
   "submit": {

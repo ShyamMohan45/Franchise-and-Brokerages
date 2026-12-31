@@ -1,3 +1,4 @@
+import { Logger } from '../utils/logger';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
@@ -150,6 +151,29 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
   // 2. S3StorageProvider Tests (Using Mocked S3Client & offline SigV4)
   // ---------------------------------------------------------------------------
   describe('S3StorageProvider', () => {
+    it('keeps bucket names and private object paths out of storage logs', async () => {
+      const info = vi.spyOn(Logger, 'info').mockImplementation(() => {});
+      const warn = vi.spyOn(Logger, 'warn').mockImplementation(() => {});
+      const error = vi.spyOn(Logger, 'error').mockImplementation(() => {});
+      try {
+        const key = 'private/INV-123456.pdf';
+        const client = { send: vi.fn().mockResolvedValueOnce({})
+          .mockRejectedValue(new Error('private-bucket/' + key)) } as unknown as S3Client;
+        const provider = new S3StorageProvider('private-bucket', 'us-east-1', client);
+        await provider.saveFile(key, Buffer.from('sample'), 'application/pdf');
+        expect(await provider.fileExists(key)).toBe(false);
+        expect(await provider.deleteFile(key)).toBe(false);
+        for (const spy of [info, warn, error]) {
+          expect(spy).toHaveBeenCalled();
+          expect(spy.mock.calls.flat().map(String).join(' ')).not.toMatch(/private-bucket|INV-123456/);
+        }
+      } finally {
+        info.mockRestore();
+        warn.mockRestore();
+        error.mockRestore();
+      }
+    });
+
     it('should upload to S3 via PutObjectCommand', async () => {
       const mockSend = vi.fn().mockResolvedValue({});
       const mockClient = { send: mockSend } as unknown as S3Client;
@@ -307,7 +331,7 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
   describe('SOP / Legal S3 Upload & Temp-File Cleanup', () => {
     it('uploadDocumentFile should upload to S3, return storageKey, and clean up temp file in finally block', async () => {
       const tempUploadPath = path.join(testDir, 'temp-sop-upload.pdf');
-      fs.writeFileSync(tempUploadPath, 'SOP Temporary File Content');
+      fs.writeFileSync(tempUploadPath, '%PDF-1.4\nSOP Temporary File Content');
       expect(fs.existsSync(tempUploadPath)).toBe(true);
 
       const mockStorage = {
@@ -344,7 +368,7 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
 
     it('uploadDocumentFile should clean up temp file in finally block even when S3 upload fails', async () => {
       const tempUploadPath = path.join(testDir, 'temp-fail-upload.pdf');
-      fs.writeFileSync(tempUploadPath, 'Will Fail S3 Upload');
+      fs.writeFileSync(tempUploadPath, '%PDF-1.4\nWill Fail S3 Upload');
       expect(fs.existsSync(tempUploadPath)).toBe(true);
 
       const mockStorage = {
@@ -636,7 +660,7 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
         await downloadDealDocument(req as any, res as any);
 
         expect(res.statusCode).toBe(403);
-        expect(res.body.message).toContain('Presigned URLs are prohibited for internal confidential documents');
+        expect(res.body.message).toContain('Presigned URLs are prohibited for internal documents');
       } finally {
         (env as any).ALLOW_PRESIGNED_URLS = originalAllow;
       }
@@ -649,7 +673,7 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
   describe('Local Storage Regression Suite', () => {
     it('uploadDocumentFile should preserve local file on disk when storage driver is local', async () => {
       const tempUploadPath = path.join(testDir, 'local-upload-kept.pdf');
-      fs.writeFileSync(tempUploadPath, 'Local File Kept On Disk');
+      fs.writeFileSync(tempUploadPath, '%PDF-1.4\nLocal File Kept On Disk');
       expect(fs.existsSync(tempUploadPath)).toBe(true);
 
       const mockStorage = {
@@ -672,9 +696,11 @@ describe('Storage Service Test Suite (Local & AWS S3)', () => {
 
       expect(res.statusCode).toBe(201);
       expect(res.body.data.storageKey).toBe('local-upload-kept.pdf');
-      expect(res.body.data.fileUrl).toBe('/uploads/local-upload-kept.pdf');
-      // Crucial for local storage: local file is preserved on disk
-      expect(fs.existsSync(tempUploadPath)).toBe(true);
+      expect(res.body.data.fileUrl).toBe('/api/v1/documents/local-upload-kept.pdf/download');
+      // Confidential PDF is stored in PRIVATE_STORAGE_DIR rather than public /uploads
+      const privateSavedPath = path.join(process.cwd(), 'private_storage', 'documents', 'local-upload-kept.pdf');
+      expect(fs.existsSync(privateSavedPath)).toBe(true);
+      try { fs.unlinkSync(privateSavedPath); } catch {}
     });
 
     it('downloadDocument should use res.download for local storage files', async () => {

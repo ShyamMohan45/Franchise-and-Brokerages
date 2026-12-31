@@ -187,7 +187,8 @@ export default function LoginScreen() {
           />
         </Card>
 
-        {/* Role Quick Access & Testing Helper */}
+        {/* Role Quick Access & Testing Helper — dev only */}
+        {__DEV__ && (
         <Card style={styles.quickCard} padding="md">
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: spacing.xs, marginBottom: spacing.xs }}>
             <Text style={styles.quickTitle}>Account Quick Access & Testing</Text>
@@ -248,6 +249,7 @@ export default function LoginScreen() {
             </Pressable>
           </View>
         </Card>
+        )}
 
         {/* Footer Navigation */}
         <View style={styles.footer}>

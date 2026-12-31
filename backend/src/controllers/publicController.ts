@@ -8,6 +8,7 @@ import { verifyToken } from '../utils/jwt';
 import { EmailService } from '../services/emailService';
 import { Logger } from '../utils/logger';
 import { sendSuccess, sendError } from '../utils/response';
+import { env } from '../config/env';
 
 const ALLOWED_INTERESTS = new Set([
   'expand_business',
@@ -75,8 +76,8 @@ export async function submitContactEnquiry(req: Request, res: Response): Promise
       phone,
       subject,
       message,
-      interestType,
-      senderRole,
+      interestType: interestType as import('../models/ContactEnquiry').IContactEnquiry['interestType'],
+      senderRole: senderRole as import('../models/ContactEnquiry').IContactEnquiry['senderRole'],
       submittedBy,
     });
 
@@ -115,16 +116,16 @@ export async function submitContactEnquiry(req: Request, res: Response): Promise
       }
 
       // Non-blocking email alert to owner/admin inbox
-      const ownerAlertEmail = 'dealbranzo@gmail.com';
+      const ownerAlertEmail = env.ADMIN_ALERT_EMAIL || env.FROM_EMAIL || 'support@franchisebridge.com';
       const escapeHtml = (value: string) =>
         value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       EmailService.sendEmail({
         to: ownerAlertEmail,
-        subject: `FranchiseBridge Contact Query [${roleLabel}]: ${subject}`,
-        text: `New query on FranchiseBridge Contact Us\n\nFrom: ${fullName} (${roleLabel})\nEmail: ${email}\nPhone: ${phone || 'Not provided'}\nInterest: ${interestType}\nSubject: ${subject}\n\nMessage:\n${message}`,
+        subject: `Dealbranzo Contact Query [${roleLabel}]: ${subject}`,
+        text: `New query on Dealbranzo Contact Us\n\nFrom: ${fullName} (${roleLabel})\nEmail: ${email}\nPhone: ${phone || 'Not provided'}\nInterest: ${interestType}\nSubject: ${subject}\n\nMessage:\n${message}`,
         html: `
           <div style="font-family: Arial, sans-serif; color: #0F172A; line-height: 1.6;">
-            <h2 style="color: #14243A;">New FranchiseBridge Contact Query</h2>
+            <h2 style="color: #14243A;">New Dealbranzo Contact Query</h2>
             <p><strong>Submitted By:</strong> ${escapeHtml(fullName)} (${escapeHtml(roleLabel)})</p>
             <p><strong>Email:</strong> ${escapeHtml(email)}</p>
             <p><strong>Phone:</strong> ${escapeHtml(phone || 'Not provided')}</p>

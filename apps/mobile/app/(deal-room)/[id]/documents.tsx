@@ -22,6 +22,7 @@ import {
   DocumentCard,
   UploadDocumentModal,
 } from '../../../src/components';
+import { DocumentReviewModal } from '../../../src/components/deal-room/DocumentReviewModal';
 import { useDocuments } from '../../../src/hooks/useDocuments';
 import { useAuth } from '../../../src/hooks/useAuth';
 import { DealDocument } from '../../../src/types/dealRoom';
@@ -31,6 +32,7 @@ const CATEGORY_TABS = [
   { label: 'FDD & Disclosures', value: 'FRANCHISE_DISCLOSURE' },
   { label: 'Financial Audits', value: 'FINANCIAL' },
   { label: 'Agreement Drafts', value: 'AGREEMENT_DRAFT' },
+  { label: 'Executed Agreements', value: 'EXECUTED_AGREEMENT' },
   { label: 'Brand Profiles', value: 'BRAND_PROFILE' },
   { label: 'Identity & Legal', value: 'IDENTITY_BUSINESS' },
   { label: 'Property & Location', value: 'PROPERTY_LOCATION' },
@@ -43,6 +45,7 @@ export default function DealRoomDocumentsScreen() {
   const { user } = useAuth();
 
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+  const [reviewingDoc, setReviewingDoc] = useState<DealDocument | null>(null);
 
   const {
     documents,
@@ -58,10 +61,13 @@ export default function DealRoomDocumentsScreen() {
     downloadDocument,
     updateStatus,
     deleteDocument,
+    error,
   } = useDocuments(id || '');
 
   const isBrokerOrAdmin =
     user?.role === 'broker' || user?.role === 'admin' || user?.role === 'super_admin';
+  const isAdminOrSuperAdmin =
+    user?.role === 'admin' || user?.role === 'super_admin';
 
   const handleDownload = async (doc: DealDocument) => {
     try {
@@ -94,42 +100,14 @@ export default function DealRoomDocumentsScreen() {
   };
 
   const handleReviewStatus = (doc: DealDocument) => {
-    Alert.alert('Review Document', `Set review status for "${doc.title}":`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Approve',
-        onPress: async () => {
-          try {
-            await updateStatus(doc._id, 'APPROVED');
-            Alert.alert('Status Updated', 'Document marked as APPROVED');
-          } catch (err: any) {
-            Alert.alert('Error', err?.message);
-          }
-        },
-      },
-      {
-        text: 'Reject',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await updateStatus(doc._id, 'REJECTED');
-            Alert.alert('Status Updated', 'Document marked as REJECTED');
-          } catch (err: any) {
-            Alert.alert('Error', err?.message);
-          }
-        },
-      },
-      {
-        text: 'Under Review',
-        onPress: async () => {
-          try {
-            await updateStatus(doc._id, 'UNDER_REVIEW');
-          } catch (err: any) {
-            Alert.alert('Error', err?.message);
-          }
-        },
-      },
-    ]);
+    if (doc.category === 'AGREEMENT_DRAFT' && !isAdminOrSuperAdmin) {
+      Alert.alert(
+        'Restricted Action',
+        'Only Administrator or Super Administrator can approve or reject Franchise Agreement drafts.'
+      );
+      return;
+    }
+    setReviewingDoc(doc);
   };
 
   return (
@@ -207,6 +185,16 @@ export default function DealRoomDocumentsScreen() {
             <ActivityIndicator size="large" color={colors.accent.teal} />
             <Text style={styles.loadingText}>Loading private documents...</Text>
           </View>
+        ) : error ? (
+          <View style={styles.loadingContainer}>
+            <EmptyState
+              icon="lock-closed-outline"
+              title="Document Vault Restricted"
+              description={error}
+              actionLabel="Back to Deal Room"
+              onAction={() => router.back()}
+            />
+          </View>
         ) : (
           <FlatList
             data={documents}
@@ -216,7 +204,9 @@ export default function DealRoomDocumentsScreen() {
                 document={item}
                 onDownload={() => handleDownload(item)}
                 isDownloading={downloadingDocId === item._id}
-                canReview={isBrokerOrAdmin}
+                canReview={
+                  item.category === 'AGREEMENT_DRAFT' ? isAdminOrSuperAdmin : isBrokerOrAdmin
+                }
                 onUpdateStatus={() => handleReviewStatus(item)}
                 canDelete={isBrokerOrAdmin || item.uploadedBy?._id === (user?.id || user?._id)}
                 onDelete={() => handleDelete(item)}
@@ -254,6 +244,20 @@ export default function DealRoomDocumentsScreen() {
           onClose={() => setIsUploadModalOpen(false)}
           onUpload={uploadDocument}
           isInternalPrivileged={isBrokerOrAdmin}
+          userRole={user?.role}
+        />
+
+        <DocumentReviewModal
+          visible={Boolean(reviewingDoc)}
+          roomId={id}
+          doc={reviewingDoc}
+          currentUserId={user?._id}
+          currentUserRole={user?.role}
+          downloading={Boolean(reviewingDoc && downloadingDocId === reviewingDoc._id)}
+          onClose={() => setReviewingDoc(null)}
+          onDownload={downloadDocument}
+          onUpdateStatus={updateStatus}
+          onRefresh={refresh}
         />
       </SafeAreaView>
     </RoleGuard>

@@ -6,6 +6,7 @@ dotenv.config();
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+    APP_ENV: z.enum(['development', 'staging', 'production', 'test']).optional(),
     PORT: z.coerce.number().default(5000),
     MONGODB_URI: z.string().default('mongodb://127.0.0.1:27017/franchisebridge'),
     DB_MAX_POOL_SIZE: z.string().default('50').transform(Number),
@@ -15,6 +16,8 @@ const envSchema = z
     JWT_EXPIRES_IN: z.string().default('1d'),
     JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
     CLIENT_URL: z.string().default('http://localhost:3004'),
+    STAGING_CLIENT_URL: z.string().optional(),
+    VERCEL_PREVIEW_ORIGINS: z.string().optional(),
     ALLOWED_ORIGINS: z.string().optional(),
     COOKIE_SECRET: z.string().default('franchisebridge_cookie_signing_secret'),
     UPLOAD_DIR: z.string().default('./uploads'),
@@ -32,11 +35,25 @@ const envSchema = z
 
     // Resend Email Provider config
     RESEND_API_KEY: z.string().optional(),
+    AGREEMENT_OTP_SECRET: z.string().optional(),
+    ADMIN_ALERT_EMAIL: z.string().optional(),
+    FINAL_EXECUTION_ENABLED: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
 
-    // Razorpay Payment Gateway config (INR Indian payments)
+    // Razorpay Payment Gateway config (INR Indian payments - TEST MODE default)
+    RAZORPAY_MODE: z.enum(['test', 'live']).default('test'),
     RAZORPAY_KEY_ID: z.string().optional(),
     RAZORPAY_KEY_SECRET: z.string().optional(),
     RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
+
+    // Configurable Billing & Tax Branding (never hardcode unverified GSTIN/CIN)
+    BILLING_LEGAL_NAME: z.string().default('Dealbranzo Advisory Desk'),
+    BILLING_ADDRESS: z.string().default('Mumbai, Maharashtra, India'),
+    BILLING_STATE: z.string().default('Maharashtra'),
+    BILLING_GSTIN: z.string().optional(),
+    INVOICE_PREFIX: z.string().default('FB-INV'),
+    RECEIPT_PREFIX: z.string().default('FB-RCP'),
 
     // Optional SMTP config
     SMTP_HOST: z.string().optional(),
@@ -48,6 +65,27 @@ const envSchema = z
 
     // Monitoring & Logging
     LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+
+    // Phase C.4B.5C Automated Meeting Reminders (disabled by default)
+    MEETING_REMINDERS_ENABLED: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
+    ENABLE_REMINDER_POLL: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
+    REMINDER_POLL_INTERVAL_MS: z.coerce.number().min(10000).default(60000),
+    INTERNAL_CRON_SECRET: z.string().optional(),
+    FINANCIAL_RECONCILIATION_ENABLED: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
+    FINANCIAL_RECONCILIATION_INTERVAL_MS: z.coerce.number().min(60000).default(900000),
+    INVOICE_REMINDERS_ENABLED: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
+    INVOICE_REMINDERS_INTERVAL_MS: z.coerce.number().min(60000).default(3600000),
+    EXPO_PUSH_ENABLED: z
+      .union([z.boolean(), z.string().transform((v) => v.toLowerCase() === 'true')])
+      .default(false),
   })
   .superRefine((data, ctx) => {
     if (data.STORAGE_DRIVER === 's3' && !data.AWS_S3_BUCKET) {
@@ -117,6 +155,16 @@ export const env = {
     const normalizeOrigin = (raw: string): string =>
       raw.replace(/[\r\n]/g, '').trim().replace(/\/+$/, '');
 
+    const isExactOrigin = (origin: string): boolean => {
+      if (!origin || origin.includes('*')) return false;
+      try {
+        const parsedUrl = new URL(origin);
+        return (parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'http:') && parsedUrl.origin === origin;
+      } catch {
+        return false;
+      }
+    };
+
     const expandCustomWww = (origin: string): string[] => {
       try {
         const parsedUrl = new URL(origin);
@@ -135,14 +183,19 @@ export const env = {
       }
     };
 
+    const isStagingEnv = this.APP_ENV === 'staging';
+    const isStrictProduction = this.isProduction && !isStagingEnv;
+
     const seeds: string[] = [
-      normalizeOrigin(parsed.data.CLIENT_URL),
+      normalizeOrigin(this.CLIENT_URL),
+      'https://dealbranzo.cv',
+      'https://www.dealbranzo.cv',
       'https://franchisebridge.cv',
       'https://www.franchisebridge.cv',
       'https://franchise-and-brokerages-sw65.vercel.app',
     ];
 
-    if (parsed.data.NODE_ENV !== 'production') {
+    if (!isStrictProduction && !isStagingEnv) {
       seeds.push(
         'http://localhost:3000',
         'http://localhost:3002',
@@ -151,14 +204,26 @@ export const env = {
       );
     }
 
-    if (parsed.data.ALLOWED_ORIGINS) {
-      const additional = parsed.data.ALLOWED_ORIGINS.split(',')
+    if (!isStrictProduction) {
+      if (this.STAGING_CLIENT_URL) {
+        seeds.push(normalizeOrigin(this.STAGING_CLIENT_URL));
+      }
+      if (this.VERCEL_PREVIEW_ORIGINS) {
+        const previews = this.VERCEL_PREVIEW_ORIGINS.split(',')
+          .map(normalizeOrigin)
+          .filter(Boolean);
+        seeds.push(...previews);
+      }
+    }
+
+    if (this.ALLOWED_ORIGINS) {
+      const additional = this.ALLOWED_ORIGINS.split(',')
         .map(normalizeOrigin)
         .filter(Boolean);
       seeds.push(...additional);
     }
 
-    const expanded = seeds.filter(Boolean).flatMap(expandCustomWww);
+    const expanded = seeds.filter(isExactOrigin).flatMap(expandCustomWww).filter(isExactOrigin);
     return Array.from(new Set(expanded));
   },
 };

@@ -143,6 +143,40 @@ export class AuthService {
   }
 
   /**
+   * Send / resend verification email for authenticated user
+   */
+  public static async resendVerificationEmail(returnTo?: string): Promise<{
+    message: string;
+    alreadyVerified?: boolean;
+    cooldownSeconds?: number;
+  }> {
+    const response = await apiClient.post<{
+      alreadyVerified?: boolean;
+      cooldownSeconds?: number;
+    }>('/auth/resend-verification', returnTo ? { returnTo } : {});
+    return {
+      message: response.message || 'Verification email sent.',
+      alreadyVerified: response.data?.alreadyVerified,
+      cooldownSeconds: response.data?.cooldownSeconds,
+    };
+  }
+
+  /**
+   * Update permitted personal details (fullName, phone) for any authenticated role
+   */
+  public static async updateAccountProfile(payload: {
+    fullName?: string;
+    phone?: string;
+  }): Promise<User> {
+    const response = await apiClient.patch<{ user: User }>('/auth/profile', payload);
+    if (!response.data?.user) {
+      throw new Error(response.message || 'Unable to update account profile.');
+    }
+    await SecureStorageService.saveUser(response.data.user);
+    return response.data.user;
+  }
+
+  /**
    * Change password for logged-in user
    */
   public static async changePassword(currentPassword: string, newPassword: string): Promise<string> {

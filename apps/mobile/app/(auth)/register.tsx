@@ -137,7 +137,7 @@ export default function RegisterScreen() {
           </Pressable>
           <View style={styles.headerTitleContainer}>
             <Text style={styles.title}>Create Account</Text>
-            <Text style={styles.subtitle}>Join the FranchiseBridge Network</Text>
+            <Text style={styles.subtitle}>Join the Dealbranzo Network</Text>
           </View>
         </View>
 
@@ -205,14 +205,16 @@ export default function RegisterScreen() {
         <Card style={styles.card} padding="lg">
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: spacing.xs, marginBottom: spacing.sm }}>
             <Text style={{ ...typography.h3, color: colors.navy[900] }}>Profile Credentials</Text>
-            <Pressable
-              onPress={handleQuickFillSample}
-              style={{ paddingVertical: 4, paddingHorizontal: 8, backgroundColor: colors.primary[50], borderRadius: borderRadius.sm }}
-            >
-              <Text style={{ ...typography.caption, color: colors.primary.DEFAULT, fontWeight: '700' }}>
-                ⚡ Auto-Fill Sample Data
-              </Text>
-            </Pressable>
+            {__DEV__ && (
+              <Pressable
+                onPress={handleQuickFillSample}
+                style={{ paddingVertical: 4, paddingHorizontal: 8, backgroundColor: colors.primary[50], borderRadius: borderRadius.sm }}
+              >
+                <Text style={{ ...typography.caption, color: colors.primary.DEFAULT, fontWeight: '700' }}>
+                  ⚡ Auto-Fill Sample Data
+                </Text>
+              </Pressable>
+            )}
           </View>
 
           <Input

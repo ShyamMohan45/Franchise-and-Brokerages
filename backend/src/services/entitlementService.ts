@@ -214,10 +214,14 @@ export class EntitlementService {
     startOfMonth.setDate(1);
     startOfMonth.setHours(0, 0, 0, 0);
 
-    const leadsCount = await Lead.countDocuments({
-      assignedBroker: userId,
-      createdAt: { $gte: startOfMonth },
-    });
+    const ownerListingIds = await FranchiseListing.find({ ownerUser: userId }).distinct('_id');
+    const leadsCount =
+      ownerListingIds.length > 0
+        ? await Lead.countDocuments({
+            franchiseListing: { $in: ownerListingIds },
+            createdAt: { $gte: startOfMonth },
+          })
+        : 0;
 
     if (leadsCount >= sub.limits.monthlyLeadsLimit) {
       return {
@@ -308,16 +312,19 @@ export class EntitlementService {
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
+    const ownerListingIds = await FranchiseListing.find({ ownerUser: userId }).distinct('_id');
     const [activeBrands, activeListings, leadsThisMonth, featuredListingsUsed] = await Promise.all([
       BusinessProfile.countDocuments({ user: userId }),
       FranchiseListing.countDocuments({
         ownerUser: userId,
         status: { $in: ['published', 'PUBLISHED'] },
       }),
-      Lead.countDocuments({
-        assignedBroker: userId,
-        createdAt: { $gte: startOfMonth },
-      }),
+      ownerListingIds.length > 0
+        ? Lead.countDocuments({
+            franchiseListing: { $in: ownerListingIds },
+            createdAt: { $gte: startOfMonth },
+          })
+        : Promise.resolve(0),
       FranchiseListing.countDocuments({
         ownerUser: userId,
         isFeatured: true,

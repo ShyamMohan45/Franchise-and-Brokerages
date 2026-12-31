@@ -10,6 +10,7 @@ import {
   DealDocumentStatus,
   DueDiligenceItemStatus,
   DealDocumentCategory,
+  DealRoomMeeting,
 } from '../types/dealRoom';
 
 export interface UploadDocumentParams {
@@ -51,6 +52,20 @@ export class DealRoomService {
     const response = await apiClient.get<DealRoom>(`/deal-rooms/${id}`);
     if (!response.data) {
       throw new Error(response.message || 'Deal room not found');
+    }
+    return response.data;
+  }
+
+  /**
+   * 2B. Explicitly accept Confidentiality NDA for a deal room
+   */
+  public static async acceptNda(id: string, ndaVersion = 1): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/nda/accept`, {
+      accepted: true,
+      ndaVersion,
+    });
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to record Confidentiality NDA acceptance');
     }
     return response.data;
   }
@@ -184,11 +199,22 @@ export class DealRoomService {
     id: string,
     docId: string,
     status: DealDocumentStatus,
-    reviewerNotes?: string
+    reviewerNotes?: string,
+    expectedDocumentVersion?: number,
+    expectedDocumentHash?: string,
+    adminReviewedConfirmed?: boolean,
+    rejectionReason?: string
   ): Promise<DealDocument> {
     const response = await apiClient.patch<DealDocument>(
       `/deal-rooms/${id}/documents/${docId}/status`,
-      { status, reviewerNotes }
+      {
+        status,
+        reviewerNotes,
+        ...(rejectionReason ? { rejectionReason } : {}),
+        ...(expectedDocumentVersion !== undefined ? { expectedDocumentVersion } : {}),
+        ...(expectedDocumentHash ? { expectedDocumentHash } : {}),
+        ...(adminReviewedConfirmed !== undefined ? { adminReviewedConfirmed } : {}),
+      }
     );
     if (!response.data) {
       throw new Error(response.message || 'Failed to update document status');
@@ -201,6 +227,26 @@ export class DealRoomService {
    */
   public static async deleteDocument(id: string, docId: string): Promise<void> {
     await apiClient.delete(`/deal-rooms/${id}/documents/${docId}`);
+  }
+
+  public static async updateDocumentPillarAssignments(
+    id: string,
+    docId: string,
+    payload: {
+      primaryPillar?: string;
+      additionalPillars?: string[];
+      justification?: string;
+      expectedDocumentVersion?: number;
+    }
+  ): Promise<DealDocument> {
+    const response = await apiClient.patch<DealDocument>(
+      `/deal-rooms/${id}/documents/${docId}/pillar-assignments`,
+      payload
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to update pillar assignments');
+    }
+    return response.data;
   }
 
   /**
@@ -260,12 +306,83 @@ export class DealRoomService {
   }
 
   /**
-   * 13. Sign Deal Room agreement
+   * 13a. Request / resend 6-digit email OTP for commercial confirmation
    */
-  public static async signAgreement(id: string): Promise<DealRoom> {
-    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/sign`, {});
+  public static async requestAgreementOtp(
+    id: string,
+    payload: {
+      agreementVersion: number;
+      agreementDocumentId: string;
+      agreementDocumentVersion: number;
+      agreementDocumentHash: string;
+    }
+  ): Promise<{
+    challengeId: string;
+    maskedEmail: string;
+    expiresAt: string;
+    resendAvailableAt: string;
+    attemptsRemaining: number;
+    resendsRemaining: number;
+  }> {
+    const response = await apiClient.post<any>(
+      `/deal-rooms/${id}/agreement/otp/request`,
+      payload
+    );
     if (!response.data) {
-      throw new Error(response.message || 'Failed to sign agreement');
+      throw new Error(response.message || 'Failed to send verification code');
+    }
+    return response.data;
+  }
+
+  /**
+   * 13b. Decline agreement confirmation with mandatory reason
+   */
+  public static async declineAgreement(id: string, reason: string): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/agreement/decline`, {
+      reason,
+    });
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to decline agreement');
+    }
+    return response.data;
+  }
+
+  /**
+   * 13c. Admin / Super Admin cancel agreement workflow
+   */
+  public static async cancelAgreement(id: string, reason: string): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/agreement/cancel`, {
+      reason,
+    });
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to cancel agreement');
+    }
+    return response.data;
+  }
+
+  /**
+   * 13. Confirm Deal Room agreement (internal commercial acknowledgment with OTP)
+   */
+  public static async signAgreement(
+    id: string,
+    payload:
+      | number
+      | {
+          agreementVersion?: number;
+          agreementDocumentId?: string;
+          agreementDocumentVersion?: number;
+          agreementDocumentHash?: string;
+          consentAccepted: boolean;
+          otpCode: string;
+        }
+  ): Promise<DealRoom> {
+    const body =
+      typeof payload === 'number'
+        ? { agreementVersion: payload, consentAccepted: true }
+        : payload;
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/sign`, body);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to confirm agreement');
     }
     return response.data;
   }
@@ -273,8 +390,8 @@ export class DealRoomService {
   /**
    * 14. Fetch deal room negotiation & diligence meetings
    */
-  public static async getMeetings(id: string): Promise<any[]> {
-    const response = await apiClient.get<any[]>(`/deal-rooms/${id}/meetings`);
+  public static async getMeetings(id: string): Promise<DealRoomMeeting[]> {
+    const response = await apiClient.get<DealRoomMeeting[]>(`/deal-rooms/${id}/meetings`);
     return response.data || [];
   }
 
@@ -292,10 +409,193 @@ export class DealRoomService {
       locationDetails?: string;
       agenda: string;
     }
-  ): Promise<any> {
-    const response = await apiClient.post<any>(`/deal-rooms/${id}/meetings`, params);
+  ): Promise<DealRoomMeeting> {
+    const response = await apiClient.post<DealRoomMeeting>(`/deal-rooms/${id}/meetings`, params);
     if (!response.data) {
       throw new Error(response.message || 'Failed to schedule meeting');
+    }
+    return response.data;
+  }
+
+  /**
+   * 16. Edit meeting details (requires expectedVersion)
+   */
+  public static async updateMeeting(
+    id: string,
+    meetingId: string,
+    params: {
+      expectedVersion: number;
+      title?: string;
+      agenda?: string;
+      meetingUrl?: string;
+      locationDetails?: string;
+    }
+  ): Promise<DealRoomMeeting> {
+    const response = await apiClient.patch<DealRoomMeeting>(
+      `/deal-rooms/${id}/meetings/${meetingId}`,
+      params
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to update meeting details');
+    }
+    return response.data;
+  }
+
+  /**
+   * 17. Reschedule meeting (requires expectedVersion + reason)
+   */
+  public static async rescheduleMeeting(
+    id: string,
+    meetingId: string,
+    params: {
+      expectedVersion: number;
+      scheduledStartTime: string;
+      scheduledEndTime: string;
+      meetingUrl?: string;
+      reason: string;
+    }
+  ): Promise<DealRoomMeeting> {
+    const response = await apiClient.post<DealRoomMeeting>(
+      `/deal-rooms/${id}/meetings/${meetingId}/reschedule`,
+      params
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to reschedule meeting');
+    }
+    return response.data;
+  }
+
+  /**
+   * 18. Cancel meeting (requires expectedVersion + reason)
+   */
+  public static async cancelMeeting(
+    id: string,
+    meetingId: string,
+    params: {
+      expectedVersion: number;
+      reason: string;
+    }
+  ): Promise<DealRoomMeeting> {
+    const response = await apiClient.post<DealRoomMeeting>(
+      `/deal-rooms/${id}/meetings/${meetingId}/cancel`,
+      params
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to cancel meeting');
+    }
+    return response.data;
+  }
+
+  /**
+   * 19. Update meeting status (completed / no_show, requires expectedVersion)
+   */
+  public static async updateMeetingStatus(
+    id: string,
+    meetingId: string,
+    params: {
+      expectedVersion: number;
+      status: 'completed' | 'no_show';
+      notes?: string;
+      actionItems?: string[];
+    }
+  ): Promise<DealRoomMeeting> {
+    const response = await apiClient.patch<DealRoomMeeting>(
+      `/deal-rooms/${id}/meetings/${meetingId}/status`,
+      params
+    );
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to update meeting status');
+    }
+    return response.data;
+  }
+
+  /**
+   * 20. Submit final executed agreement PDF / document reference
+   */
+  public static async submitFinalExecution(
+    id: string,
+    params: {
+      documentId: string;
+      executionMethod: 'wet_ink_scanned' | 'aadhaar_esign' | 'docusign' | 'notarized_counterpart' | 'other_certified';
+      executionDate: string;
+      notes?: string;
+    }
+  ): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/final-execution/submit`, params);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to submit final executed agreement');
+    }
+    return response.data;
+  }
+
+  /**
+   * 23. Admin review of final executed agreement
+   */
+  public static async reviewFinalExecution(
+    id: string,
+    params: {
+      status: 'APPROVED' | 'REJECTED';
+      expectedDocumentVersion: number;
+      expectedDocumentHash: string;
+      adminReviewedConfirmed?: boolean;
+      reviewerNotes?: string;
+      rejectionReason?: string;
+    }
+  ): Promise<DealRoom> {
+    const response = await apiClient.patch<DealRoom>(`/deal-rooms/${id}/final-execution/review`, params);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to review final executed agreement');
+    }
+    return response.data;
+  }
+
+  public static async proposeFinancialTerms(
+    id: string,
+    params: {
+      dealValue: number;
+      franchiseFee?: number;
+      calculationBasis: 'deal_value' | 'franchise_fee' | 'fixed';
+      proposalNotes?: string;
+    }
+  ): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/financial-terms/propose`, params);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to propose financial terms');
+    }
+    return response.data;
+  }
+
+  public static async reviewFinancialTerms(
+    id: string,
+    params: {
+      status: 'APPROVED' | 'REJECTED';
+      expectedVersion: number;
+      reviewerNotes?: string;
+      rejectionReason?: string;
+    }
+  ): Promise<DealRoom> {
+    const response = await apiClient.patch<DealRoom>(`/deal-rooms/${id}/financial-terms/review`, params);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to review financial terms');
+    }
+    return response.data;
+  }
+
+  public static async remediateFinancialTerms(
+    id: string,
+    params: {
+      dealValue: number;
+      franchiseFee?: number;
+      calculationBasis: 'deal_value' | 'franchise_fee' | 'fixed';
+      expectedRoomVersion: number;
+      justification: string;
+      confirmRemediation: boolean;
+      acknowledgeExistingFinancialRecords?: boolean;
+    }
+  ): Promise<DealRoom> {
+    const response = await apiClient.post<DealRoom>(`/deal-rooms/${id}/financial-terms/remediate`, params);
+    if (!response.data) {
+      throw new Error(response.message || 'Failed to remediate financial terms');
     }
     return response.data;
   }

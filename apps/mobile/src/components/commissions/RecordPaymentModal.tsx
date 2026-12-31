@@ -29,7 +29,14 @@ interface RecordPaymentModalProps {
   submitting?: boolean;
 }
 
-const PAYMENT_METHODS = ['NEFT', 'RTGS', 'IMPS', 'UPI', 'Cheque', 'Direct Transfer'];
+const PAYMENT_METHODS = [
+  { label: 'NEFT', value: 'NEFT' },
+  { label: 'RTGS', value: 'RTGS' },
+  { label: 'IMPS', value: 'IMPS' },
+  { label: 'UPI', value: 'UPI' },
+  { label: 'Cheque', value: 'CHEQUE' },
+  { label: 'Bank Transfer', value: 'BANK_TRANSFER' },
+];
 
 export function RecordPaymentModal({
   visible,
@@ -140,12 +147,12 @@ export function RecordPaymentModal({
             <Text style={styles.fieldLabel}>Payment Method *</Text>
             <View style={styles.methodGrid}>
               {PAYMENT_METHODS.map((m) => {
-                const isSelected = paymentMethod === m;
+                const isSelected = paymentMethod === m.value;
                 return (
                   <Pressable
-                    key={m}
+                    key={m.value}
                     style={[styles.methodChip, isSelected && styles.methodChipActive]}
-                    onPress={() => setPaymentMethod(m)}
+                    onPress={() => setPaymentMethod(m.value)}
                   >
                     <Text
                       style={[
@@ -153,7 +160,7 @@ export function RecordPaymentModal({
                         isSelected && styles.methodChipTextActive,
                       ]}
                     >
-                      {m}
+                      {m.label}
                     </Text>
                   </Pressable>
                 );

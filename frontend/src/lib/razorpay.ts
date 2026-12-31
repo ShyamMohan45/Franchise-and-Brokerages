@@ -1,6 +1,6 @@
 "use client";
 
-import { api } from "@/lib/api";
+import { api, API_V1_URL } from "@/lib/api";
 
 declare global {
   interface Window {
@@ -17,6 +17,7 @@ export interface WebCheckoutParams {
   packageId?: string;
   entityType?: "Subscription" | "FranchiseListing" | "CommissionAgreement";
   entityId?: string;
+  invoiceId?: string;
   billingInterval?: "monthly" | "yearly";
   customAmountINR?: number;
   title?: string;
@@ -32,14 +33,31 @@ export interface WebCheckoutParams {
 export interface WebCheckoutResponse {
   success: boolean;
   cancelled?: boolean;
+  failed?: boolean;
   isSandbox: boolean;
   transaction?: any;
   invoice?: any;
+  message?: string;
+}
+
+export type RazorpayModeLabel = "Sandbox" | "Razorpay Test" | "Razorpay Live" | "Unknown";
+
+export function formatRazorpayModeLabel(tx: any): RazorpayModeLabel {
+  if (!tx) return "Unknown";
+  if (tx.isSandbox === true) return "Sandbox";
+  const mode = tx.metadata?.razorpayMode;
+  if (mode === "test") return "Razorpay Test";
+  if (mode === "live") return "Razorpay Live";
+  return "Unknown";
 }
 
 const RAZORPAY_SCRIPT_SRC = "https://checkout.razorpay.com/v1/checkout.js";
+const RAZORPAY_SCRIPT_TIMEOUT_MS = 15000;
+let activeCheckoutPromise: Promise<WebCheckoutResponse> | null = null;
 
-export function loadRazorpayCheckoutScript(): Promise<void> {
+export function loadRazorpayCheckoutScript(
+  timeoutMs: number = RAZORPAY_SCRIPT_TIMEOUT_MS
+): Promise<void> {
   if (typeof window === "undefined") {
     return Promise.reject(new Error("Razorpay Checkout requires a browser environment."));
   }
@@ -48,36 +66,81 @@ export function loadRazorpayCheckoutScript(): Promise<void> {
   }
 
   return new Promise((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>(
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = (scriptEl?: HTMLScriptElement | null, removeOnFailure = false) => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (scriptEl) {
+        scriptEl.removeEventListener("load", onLoad);
+        scriptEl.removeEventListener("error", onError);
+        if (removeOnFailure && scriptEl.parentNode) {
+          scriptEl.parentNode.removeChild(scriptEl);
+        }
+      }
+    };
+
+    const fail = (message: string, scriptEl?: HTMLScriptElement | null) => {
+      if (settled) return;
+      settled = true;
+      cleanup(scriptEl, true);
+      reject(new Error(message));
+    };
+
+    const onLoad = () => {
+      if (settled) return;
+      if (window.Razorpay) {
+        settled = true;
+        cleanup(targetScript, false);
+        resolve();
+      } else {
+        fail("Razorpay SDK loaded without initializing window.Razorpay.", targetScript);
+      }
+    };
+
+    const onError = () => {
+      fail("Unable to load Razorpay Checkout script. Check your network or content blocker.", targetScript);
+    };
+
+    let targetScript = document.querySelector<HTMLScriptElement>(
       `script[src="${RAZORPAY_SCRIPT_SRC}"]`
     );
-    if (existing) {
-      if (window.Razorpay) {
-        resolve();
-        return;
+
+    // If an earlier script tag finished or stalled without initializing window.Razorpay, remove it and inject a fresh one.
+    if (targetScript && targetScript.dataset.rzpFailed === "true") {
+      targetScript.parentNode?.removeChild(targetScript);
+      targetScript = null;
+    }
+
+    timer = setTimeout(() => {
+      if (targetScript) {
+        targetScript.dataset.rzpFailed = "true";
       }
-      existing.addEventListener("load", () => resolve(), { once: true });
-      existing.addEventListener(
-        "error",
-        () => reject(new Error("Failed to load Razorpay Checkout SDK.")),
-        { once: true }
+      fail(
+        "Razorpay Checkout SDK timed out. Please check your network or browser content blocker and try again.",
+        targetScript
       );
+    }, timeoutMs);
+
+    if (targetScript) {
+      targetScript.addEventListener("load", onLoad, { once: true });
+      targetScript.addEventListener("error", onError, { once: true });
+      // In case window.Razorpay initialized right before listeners attached
+      if (window.Razorpay) {
+        onLoad();
+      }
       return;
     }
 
-    const script = document.createElement("script");
-    script.src = RAZORPAY_SCRIPT_SRC;
-    script.async = true;
-    script.onload = () => {
-      if (window.Razorpay) {
-        resolve();
-      } else {
-        reject(new Error("Razorpay SDK loaded without initializing window.Razorpay."));
-      }
-    };
-    script.onerror = () =>
-      reject(new Error("Unable to load Razorpay Checkout script. Check your network."));
-    document.body.appendChild(script);
+    targetScript = document.createElement("script");
+    targetScript.src = RAZORPAY_SCRIPT_SRC;
+    targetScript.async = true;
+    targetScript.addEventListener("load", onLoad, { once: true });
+    targetScript.addEventListener("error", onError, { once: true });
+    document.body.appendChild(targetScript);
   });
 }
 
@@ -130,6 +193,7 @@ function openRazorpayModal(options: {
       modal: {
         ondismiss: () => {
           if (!settled) {
+            settled = true;
             const err: any = new Error("Payment checkout was cancelled.");
             err.isCancelled = true;
             reject(err);
@@ -142,40 +206,47 @@ function openRazorpayModal(options: {
       rzp.on("payment.failed", (resp: any) => {
         if (!settled) {
           settled = true;
-          reject(
-            new Error(
-              resp?.error?.description || "Razorpay payment failed. Please try again."
-            )
+          const err: any = new Error(
+            resp?.error?.description || "Razorpay payment failed. Please try again."
           );
+          err.isFailed = true;
+          err.failureCode = resp?.error?.code || "GATEWAY_PAYMENT_FAILED";
+          err.failureReason =
+            resp?.error?.description || resp?.error?.reason || "Payment failed at gateway.";
+          reject(err);
         }
       });
     }
 
-    rzp.open();
+    try {
+      rzp.open();
+    } catch (openErr: any) {
+      if (!settled) {
+        settled = true;
+        reject(new Error(openErr?.message || "Unable to open Razorpay Checkout modal."));
+      }
+    }
   });
 }
 
-export async function executeRazorpayCheckout(
-  params: WebCheckoutParams
-): Promise<WebCheckoutResponse> {
-  const orderRes = await api.post<any>("/payments/order", {
-    purpose: params.purpose,
-    planId: params.planId,
-    packageId: params.packageId,
-    entityType: params.entityType,
-    entityId: params.entityId,
-    billingInterval: params.billingInterval || "monthly",
-    customAmountINR: params.customAmountINR,
-    metadata: params.metadata,
-  });
-
-  if (!orderRes.success || !orderRes.data) {
-    throw new Error(orderRes.message || "Failed to initialize payment order.");
+async function completeRazorpayOrderSession(
+  orderData: {
+    transaction: any;
+    orderId: string;
+    keyId: string;
+    amountPaise: number;
+    currency: string;
+    isSandbox: boolean;
+  },
+  options: {
+    purpose?: string;
+    title?: string;
+    description?: string;
+    prefill?: { name?: string; email?: string; contact?: string };
   }
+): Promise<WebCheckoutResponse> {
+  const { transaction, orderId, keyId, amountPaise, currency, isSandbox } = orderData;
 
-  const { transaction, orderId, keyId, amountPaise, currency, isSandbox } = orderRes.data;
-
-  // Live or Test-mode Razorpay credentials configured on backend
   const shouldOpenLiveRazorpay =
     !isSandbox &&
     Boolean(keyId) &&
@@ -188,26 +259,60 @@ export async function executeRazorpayCheckout(
     "sig_test_sandbox_verified_signature_64chars_long_valid_hash_001";
 
   if (shouldOpenLiveRazorpay) {
-    await loadRazorpayCheckoutScript();
-    const rzpResult = await openRazorpayModal({
-      keyId,
-      amountPaise,
-      currency: currency || "INR",
-      orderId,
-      name: params.title || "FranchiseBridge",
-      description:
-        params.description ||
-        transaction?.metadata?.description ||
-        "FranchiseBridge Platform Payment",
-      prefill: params.prefill,
-      notes: {
-        transactionReference: transaction?.transactionReference,
-        purpose: params.purpose,
-      },
-    });
-    gatewayOrderId = rzpResult.razorpay_order_id;
-    gatewayPaymentId = rzpResult.razorpay_payment_id;
-    gatewaySignature = rzpResult.razorpay_signature;
+    try {
+      await loadRazorpayCheckoutScript();
+    } catch (sdkErr: any) {
+      try {
+        await api.post(`/payments/${encodeURIComponent(transaction.transactionReference)}/fail`, {
+          failureCode: "SDK_LOAD_FAILED",
+          failureReason: sdkErr?.message || "Failed to load Razorpay Checkout SDK.",
+        });
+      } catch {}
+      throw sdkErr;
+    }
+    try {
+      const rzpResult = await openRazorpayModal({
+        keyId,
+        amountPaise,
+        currency: currency || "INR",
+        orderId,
+        name: options.title || "Dealbranzo",
+        description:
+          options.description ||
+          transaction?.metadata?.description ||
+          "Dealbranzo Platform Payment",
+        prefill: options.prefill,
+        notes: {
+          transactionReference: transaction?.transactionReference,
+          purpose: options.purpose || transaction?.purpose,
+        },
+      });
+      gatewayOrderId = rzpResult.razorpay_order_id;
+      gatewayPaymentId = rzpResult.razorpay_payment_id;
+      gatewaySignature = rzpResult.razorpay_signature;
+    } catch (err: any) {
+      if (err?.isCancelled) {
+        try {
+          await api.post(`/payments/${encodeURIComponent(transaction.transactionReference)}/cancel`, {
+            reason: "Checkout dismissed by user",
+          });
+        } catch {}
+        return {
+          success: false,
+          cancelled: true,
+          isSandbox: Boolean(isSandbox),
+          transaction,
+          message: "Payment checkout was cancelled.",
+        };
+      }
+      try {
+        await api.post(`/payments/${encodeURIComponent(transaction.transactionReference)}/fail`, {
+          failureCode: err?.failureCode || "CHECKOUT_FAILED",
+          failureReason: err?.failureReason || err?.message || "Payment failed during checkout.",
+        });
+      } catch {}
+      throw err;
+    }
   }
 
   const verifyRes = await api.post<any>("/payments/verify", {
@@ -215,11 +320,11 @@ export async function executeRazorpayCheckout(
     gatewayOrderId,
     gatewayPaymentId,
     gatewaySignature,
-    billingDetails: params.prefill?.email
+    billingDetails: options.prefill?.email
       ? {
-          fullName: params.prefill.name || "FranchiseBridge Member",
-          email: params.prefill.email,
-          phone: params.prefill.contact,
+          fullName: options.prefill.name || "Dealbranzo Member",
+          email: options.prefill.email,
+          phone: options.prefill.contact,
         }
       : undefined,
   });
@@ -234,4 +339,92 @@ export async function executeRazorpayCheckout(
     transaction: verifyRes.data?.transaction || transaction,
     invoice: verifyRes.data?.invoice,
   };
+}
+
+export async function executeRazorpayCheckout(
+  params: WebCheckoutParams
+): Promise<WebCheckoutResponse> {
+  if (activeCheckoutPromise) {
+    return activeCheckoutPromise;
+  }
+
+  activeCheckoutPromise = (async () => {
+    const orderRes = await api.post<any>("/payments/order", {
+      purpose: params.purpose,
+      planId: params.planId,
+      packageId: params.packageId,
+      entityType: params.entityType,
+      entityId: params.entityId,
+      invoiceId: params.invoiceId,
+      billingInterval: params.billingInterval || "monthly",
+      customAmountINR: params.customAmountINR,
+      metadata: params.metadata,
+    });
+
+    if (!orderRes.success || !orderRes.data) {
+      throw new Error(orderRes.message || "Failed to initialize payment order.");
+    }
+
+    return completeRazorpayOrderSession(orderRes.data, params);
+  })().finally(() => {
+    activeCheckoutPromise = null;
+  });
+
+  return activeCheckoutPromise;
+}
+
+export async function retryRazorpayTransaction(
+  transactionReference: string,
+  options?: {
+    title?: string;
+    description?: string;
+    prefill?: { name?: string; email?: string; contact?: string };
+  }
+): Promise<WebCheckoutResponse> {
+  const retryRes = await api.post<any>(
+    `/payments/${encodeURIComponent(transactionReference)}/retry`,
+    {}
+  );
+  if (!retryRes.success || !retryRes.data) {
+    throw new Error(retryRes.message || "Failed to initialize payment retry.");
+  }
+  return completeRazorpayOrderSession(retryRes.data, options || {});
+}
+
+export async function downloadAuthorizedPdf(
+  apiRelativePath: string,
+  fallbackFilename: string
+): Promise<void> {
+  if (typeof window === "undefined") return;
+  const cleanPath = apiRelativePath.startsWith("/") ? apiRelativePath : `/${apiRelativePath}`;
+  const token = localStorage.getItem("fb_auth_token");
+  const base = API_V1_URL.replace(/\/v1$/, "");
+  const targetUrl = cleanPath.startsWith("/v1/")
+    ? `${base}${cleanPath}`
+    : `${API_V1_URL}${cleanPath}`;
+
+  const res = await fetch(targetUrl, {
+    method: "GET",
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    credentials: "include",
+  });
+
+  if (!res.ok) {
+    let msg = `Download failed (HTTP ${res.status})`;
+    try {
+      const json = await res.json();
+      if (json?.message) msg = json.message;
+    } catch {}
+    throw new Error(msg);
+  }
+
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = fallbackFilename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
 }

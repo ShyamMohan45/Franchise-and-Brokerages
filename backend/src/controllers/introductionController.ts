@@ -11,13 +11,24 @@ import { FranchiseListing } from '../models/FranchiseListing';
 import { BusinessProfile } from '../models/BusinessProfile';
 import { InvestorProfile } from '../models/InvestorProfile';
 import { User } from '../models/User';
+import { BrokerageDeal } from '../models/BrokerageDeal';
+import { AuditLog } from '../models/AuditLog';
+import { FranchiseApplication } from '../models/FranchiseApplication';
+import { Lead } from '../models/Lead';
 import { DealRoom } from '../models/DealRoom';
 import { DueDiligenceChecklist } from '../models/DueDiligenceChecklist';
 import { DEFAULT_11_DILIGENCE_ITEMS } from './dealRoomController';
+import { initializeTrustedSignatureParticipants } from '../utils/dealCompliance';
 import { NotificationService } from '../services/notificationService';
+import {
+  synchronizeBrokerAssignment,
+  validateActiveBroker,
+} from '../services/workflowOrchestrationService';
 import { EmailService } from '../services/emailService';
 import { sendError, sendSuccess } from '../utils/response';
 import { Logger } from '../utils/logger';
+import { isMutuallyConsentedIntroduction, redactContactPII } from '../utils/privacyAndAuth';
+import { getConfiguredCommissionDefaults } from '../services/commissionService';
 
 /**
  * Generates a unique tracking reference code: INTRO-YYYYMM-XXXXX
@@ -42,23 +53,37 @@ export function sanitizeIntroductionForUser(
     typeof intro.toObject === 'function'
       ? intro.toObject()
       : JSON.parse(JSON.stringify(intro));
-  const isPrivileged = userRole === 'admin' || userRole === 'super_admin' || userRole === 'broker';
+  const assignedBrokerId = (
+    introObj.assignedBroker?._id || introObj.assignedBroker
+  )?.toString();
+  const isAssignedBroker = userRole === 'broker' && assignedBrokerId === currentUserId;
+  const isPrivileged = userRole === 'admin' || userRole === 'super_admin' || isAssignedBroker;
 
-  // Privileged admins and brokers can view full context for mediation
+  // Only platform admins or the explicitly assigned broker may view full mediation context
   if (isPrivileged) {
     return introObj;
   }
 
-  const isMutual =
-    introObj.status === 'MUTUALLY_ACCEPTED' || introObj.status === 'DEAL_ROOM_CREATED';
+  const isMutual = isMutuallyConsentedIntroduction(introObj);
 
   const isFranchisor =
     (introObj.businessOwnerUser?._id || introObj.businessOwnerUser)?.toString() === currentUserId;
   const isInvestor =
     (introObj.investorUser?._id || introObj.investorUser)?.toString() === currentUserId;
 
-  // Mask investor details for franchisor if not yet mutually accepted
+  // Mask investor details & free-text PII for franchisor if not yet mutually accepted
   if (isFranchisor && !isMutual) {
+    const sensitiveNames = [
+      introObj.investorUser?.fullName,
+      introObj.investorUser?.email,
+      introObj.investorUser?.phone,
+      introObj.investorProfile?.fullName,
+      introObj.investorProfile?.email,
+      introObj.investorProfile?.phone,
+    ];
+    if (introObj.initialMessage) {
+      introObj.initialMessage = redactContactPII(introObj.initialMessage, sensitiveNames);
+    }
     if (introObj.investorUser && typeof introObj.investorUser === 'object') {
       const rawId = introObj.investorUser._id?.toString() || 'USER';
       const shortId = rawId.slice(-6).toUpperCase();
@@ -158,11 +183,14 @@ export async function createIntroductionRequest(req: AuthRequest, res: Response)
       if (!investorProfileId) {
         return sendError(res, 'investorProfileId is required to invite an investor.', 400);
       }
-      targetInvestorProfile = await InvestorProfile.findById(investorProfileId);
+      targetInvestorProfile = await InvestorProfile.findById(investorProfileId).populate('user', 'role');
       if (!targetInvestorProfile) {
         return sendError(res, 'Target investor profile not found.', 404);
       }
-      targetInvestorUserId = targetInvestorProfile.user;
+      if ((targetInvestorProfile.user as any)?.role !== 'investor') {
+        return sendError(res, 'Target profile does not belong to an authorized investor account.', 400);
+      }
+      targetInvestorUserId = (targetInvestorProfile.user as any)?._id || targetInvestorProfile.user;
 
       if (franchiseId) {
         targetFranchise = await FranchiseListing.findById(franchiseId);
@@ -182,13 +210,16 @@ export async function createIntroductionRequest(req: AuthRequest, res: Response)
         return sendError(res, 'Both franchiseId and investorProfileId are required for admin dispatch.', 400);
       }
       targetFranchise = await FranchiseListing.findById(franchiseId).populate('business');
-      targetInvestorProfile = await InvestorProfile.findById(investorProfileId);
+      targetInvestorProfile = await InvestorProfile.findById(investorProfileId).populate('user', 'role');
       if (!targetFranchise || !targetInvestorProfile) {
         return sendError(res, 'Franchise listing or investor profile not found.', 404);
       }
+      if ((targetInvestorProfile.user as any)?.role !== 'investor') {
+        return sendError(res, 'Target profile does not belong to an authorized investor account.', 400);
+      }
       targetBusiness = targetFranchise.business;
       targetBusinessOwnerId = targetFranchise.ownerUser || (targetBusiness as any)?.user;
-      targetInvestorUserId = targetInvestorProfile.user;
+      targetInvestorUserId = (targetInvestorProfile.user as any)?._id || targetInvestorProfile.user;
     } else {
       return sendError(res, 'Unauthorized role to initiate an introduction.', 403);
     }
@@ -218,17 +249,23 @@ export async function createIntroductionRequest(req: AuthRequest, res: Response)
       );
     }
 
-    // 3. Determine Initial Status and Consent Flags
+    // 3. Determine Initial Status and Consent Flags (attributed strictly to the actual party user)
     let initialStatus: IntroductionStatus = 'PENDING';
     const franchisorConsent = {
       consented: initiatedBy === 'franchisor',
+      consentedBy: initiatedBy === 'franchisor' ? req.user!._id : undefined,
       consentedAt: initiatedBy === 'franchisor' ? new Date() : undefined,
+      consentVersion: 1,
       notes: initiatedBy === 'franchisor' ? 'Initiated by franchisor' : undefined,
+      ipAddress: initiatedBy === 'franchisor' ? req.ip || '127.0.0.1' : undefined,
     };
     const investorConsent = {
       consented: initiatedBy === 'investor',
+      consentedBy: initiatedBy === 'investor' ? req.user!._id : undefined,
       consentedAt: initiatedBy === 'investor' ? new Date() : undefined,
+      consentVersion: 1,
       notes: initiatedBy === 'investor' ? 'Initiated by investor' : undefined,
+      ipAddress: initiatedBy === 'investor' ? req.ip || '127.0.0.1' : undefined,
     };
 
     if (initiatedBy === 'franchisor') {
@@ -295,7 +332,7 @@ export async function createIntroductionRequest(req: AuthRequest, res: Response)
       if (franchisorUserDoc.email) {
         EmailService.sendEmail({
           to: franchisorUserDoc.email,
-          subject: `FranchiseBridge - Introduction Request for ${targetFranchise.brandName}`,
+          subject: `Dealbranzo - Introduction Request for ${targetFranchise.brandName}`,
           html: `<p>Hello ${franchisorUserDoc.fullName || 'Franchisor'},</p>
                  <p>A qualified investor has expressed interest and requested an introduction for <strong>${targetFranchise.brandName}</strong> in <strong>${resolvedCity}</strong>.</p>
                  <p>Reference: <strong>${referenceNumber}</strong></p>
@@ -314,7 +351,7 @@ export async function createIntroductionRequest(req: AuthRequest, res: Response)
       if (investorUserDoc.email) {
         EmailService.sendEmail({
           to: investorUserDoc.email,
-          subject: `FranchiseBridge - Expansion Introduction from ${targetFranchise.brandName}`,
+          subject: `Dealbranzo - Expansion Introduction from ${targetFranchise.brandName}`,
           html: `<p>Hello ${investorUserDoc.fullName || 'Investor'},</p>
                  <p><strong>${targetFranchise.brandName}</strong> is actively expanding in <strong>${resolvedCity}</strong> and has invited you for an authorized introduction.</p>
                  <p>Reference: <strong>${referenceNumber}</strong></p>
@@ -327,7 +364,7 @@ export async function createIntroductionRequest(req: AuthRequest, res: Response)
         await NotificationService.createNotification({
           recipient: targetInvestorUserId,
           title: 'Curated Franchise Match Recommendation',
-          message: `FranchiseBridge advisory has curated an expansion match for you with ${targetFranchise.brandName}.`,
+          message: `Dealbranzo advisory has curated an expansion match for you with ${targetFranchise.brandName}.`,
           type: 'introduction_request',
           actionUrl: '/dashboard/investor',
         });
@@ -336,7 +373,7 @@ export async function createIntroductionRequest(req: AuthRequest, res: Response)
         await NotificationService.createNotification({
           recipient: targetBusinessOwnerId,
           title: 'Curated Investor Match Recommendation',
-          message: `FranchiseBridge advisory has recommended a candidate investor for ${targetFranchise.brandName}.`,
+          message: `Dealbranzo advisory has recommended a candidate investor for ${targetFranchise.brandName}.`,
           type: 'introduction_request',
           actionUrl: '/dashboard/business',
         });
@@ -384,7 +421,10 @@ export async function respondToIntroduction(req: AuthRequest, res: Response): Pr
       (intro.businessOwnerUser?._id || intro.businessOwnerUser)?.toString() === userId;
     const isInvestor =
       (intro.investorUser?._id || intro.investorUser)?.toString() === userId;
-    const isPrivileged = userRole === 'admin' || userRole === 'super_admin' || userRole === 'broker';
+    const isAdmin = userRole === 'admin' || userRole === 'super_admin';
+    const isAssignedBroker =
+      userRole === 'broker' && intro.assignedBroker?.toString() === userId;
+    const isPrivileged = isAdmin || isAssignedBroker;
 
     if (!isFranchisor && !isInvestor && !isPrivileged) {
       return sendError(res, 'Unauthorized to respond to this introduction request.', 403);
@@ -393,6 +433,15 @@ export async function respondToIntroduction(req: AuthRequest, res: Response): Pr
     // Terminal state protection
     if (['REJECTED', 'CANCELLED', 'DEAL_ROOM_CREATED'].includes(intro.status)) {
       return sendError(res, `Cannot respond to an introduction request in ${intro.status} state.`, 400);
+    }
+
+    // Prevent admins and brokers from impersonating investor or franchisor to grant consent
+    if (action === 'ACCEPT' && !isFranchisor && !isInvestor) {
+      return sendError(
+        res,
+        'Forbidden: Only the actual Investor and Franchisor parties may confirm their own introduction consent. Admins and brokers cannot impersonate either party.',
+        403
+      );
     }
 
     const now = new Date();
@@ -425,24 +474,34 @@ export async function respondToIntroduction(req: AuthRequest, res: Response): Pr
         timestamp: now,
       });
     } else if (action === 'ACCEPT') {
-      // Record Party Consent
-      if (isFranchisor || (isPrivileged && req.body.asParty === 'franchisor')) {
+      // Record Party Consent strictly for the authenticated party (no cross-party or admin impersonation)
+      if (isFranchisor) {
         intro.franchisorConsent = {
           consented: true,
+          consentedBy: req.user!._id,
           consentedAt: now,
+          consentVersion: (intro.franchisorConsent?.consentVersion || 0) + 1,
           notes: notes || undefined,
+          ipAddress: req.ip || '127.0.0.1',
         };
-      }
-      if (isInvestor || (isPrivileged && req.body.asParty === 'investor')) {
+      } else if (isInvestor) {
         intro.investorConsent = {
           consented: true,
+          consentedBy: req.user!._id,
           consentedAt: now,
+          consentVersion: (intro.investorConsent?.consentVersion || 0) + 1,
           notes: notes || undefined,
+          ipAddress: req.ip || '127.0.0.1',
         };
       }
 
-      // Check if Mutual Consent is Reached
-      if (intro.franchisorConsent?.consented && intro.investorConsent?.consented) {
+      // Require explicit consent timestamps from both actual parties before unlocking mutual consent
+      if (
+        intro.franchisorConsent?.consented &&
+        intro.franchisorConsent?.consentedAt &&
+        intro.investorConsent?.consented &&
+        intro.investorConsent?.consentedAt
+      ) {
         newStatus = 'MUTUALLY_ACCEPTED';
         intro.mutuallyAcceptedAt = now;
         intro.history.push({
@@ -453,11 +512,12 @@ export async function respondToIntroduction(req: AuthRequest, res: Response): Pr
           timestamp: now,
         });
 
-        // Notify both parties of mutual consent
+        // Notify both parties of mutual consent (deduplicated)
         const investorId = (intro.investorUser?._id || intro.investorUser)?.toString();
         const franchisorId = (intro.businessOwnerUser?._id || intro.businessOwnerUser)?.toString();
 
-        await NotificationService.createNotification({
+        await NotificationService.createDeduplicatedNotification({
+          dedupKey: `intro_mutual_accept_${intro._id}_${investorId}`,
           recipient: investorId,
           title: 'Mutual Introduction Confirmed!',
           message: `Both you and ${intro.brandName} have consented to connect. Direct contact details are now unlocked.`,
@@ -465,7 +525,8 @@ export async function respondToIntroduction(req: AuthRequest, res: Response): Pr
           actionUrl: '/dashboard/investor',
         });
 
-        await NotificationService.createNotification({
+        await NotificationService.createDeduplicatedNotification({
+          dedupKey: `intro_mutual_accept_${intro._id}_${franchisorId}`,
           recipient: franchisorId,
           title: 'Mutual Introduction Confirmed!',
           message: `Mutual introduction established for ${intro.brandName} in ${intro.targetCity}. Direct contact details are now unlocked.`,
@@ -479,15 +540,15 @@ export async function respondToIntroduction(req: AuthRequest, res: Response): Pr
         if (investorEmail) {
           EmailService.sendEmail({
             to: investorEmail,
-            subject: `FranchiseBridge - Introduction Confirmed with ${intro.brandName}`,
+            subject: `Dealbranzo - Introduction Confirmed with ${intro.brandName}`,
             html: `<p>Great news! Both you and <strong>${intro.brandName}</strong> have confirmed your introduction.</p>
-                   <p>Direct contact details are now unlocked in your FranchiseBridge dashboard. Our advisory team will assist with scheduling your introductory session.</p>`,
+                   <p>Direct contact details are now unlocked in your Dealbranzo dashboard. Our advisory team will assist with scheduling your introductory session.</p>`,
           }).catch((e) => Logger.error('[respondToIntroduction] Email error', e));
         }
         if (franchisorEmail) {
           EmailService.sendEmail({
             to: franchisorEmail,
-            subject: `FranchiseBridge - Mutual Introduction Confirmed (${intro.brandName})`,
+            subject: `Dealbranzo - Mutual Introduction Confirmed (${intro.brandName})`,
             html: `<p>Mutual consent established! You are now connected with the prospective partner for <strong>${intro.brandName}</strong>.</p>
                    <p>Review the partner profile and initialize a Deal Room to exchange disclosure documents.</p>`,
           }).catch((e) => Logger.error('[respondToIntroduction] Email error', e));
@@ -515,6 +576,50 @@ export async function respondToIntroduction(req: AuthRequest, res: Response): Pr
 
     intro.status = newStatus;
     await intro.save();
+
+    if (intro.relatedApplication) {
+      const linkedApp = await FranchiseApplication.findById(intro.relatedApplication);
+      if (linkedApp) {
+        if (newStatus === 'MUTUALLY_ACCEPTED') {
+          linkedApp.status = 'approved_for_deal';
+          linkedApp.statusHistory.push({
+            status: 'approved_for_deal',
+            changedBy: req.user!._id,
+            note: 'Mutual introduction consent established. Eligible for brokered Deal Room progression.',
+            timestamp: now,
+          });
+        } else if (newStatus === 'REJECTED' && linkedApp.status !== 'rejected') {
+          linkedApp.status = 'rejected';
+          linkedApp.rejectionReason = notes || 'Introduction request declined.';
+          linkedApp.rejectedAt = now;
+          linkedApp.rejectedBy = req.user!._id;
+          linkedApp.statusHistory.push({
+            status: 'rejected',
+            changedBy: req.user!._id,
+            note: `Introduction declined: ${notes || 'No reason provided.'}`,
+            timestamp: now,
+          });
+        }
+        await linkedApp.save();
+      }
+    }
+
+    if (intro.relatedLead && newStatus === 'MUTUALLY_ACCEPTED') {
+      await Lead.updateOne(
+        { _id: intro.relatedLead },
+        {
+          $set: { qualificationStatus: 'QUALIFIED', status: 'qualified' },
+          $push: {
+            activities: {
+              type: 'status_change',
+              summary: `Mutual introduction consent established (${intro.referenceNumber}).`,
+              performedBy: req.user!._id,
+              timestamp: now,
+            },
+          },
+        }
+      );
+    }
 
     const sanitized = sanitizeIntroductionForUser(intro, userId, userRole);
     return sendSuccess(res, sanitized, `Introduction request status updated to ${newStatus}`);
@@ -553,36 +658,272 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
       (intro.businessOwnerUser?._id || intro.businessOwnerUser)?.toString() === userId;
     const isInvestor =
       (intro.investorUser?._id || intro.investorUser)?.toString() === userId;
-    const isPrivileged = userRole === 'admin' || userRole === 'super_admin' || userRole === 'broker';
+    const isAssignedBroker =
+      userRole === 'broker' && intro.assignedBroker?.toString() === userId;
+    const isPrivileged = userRole === 'admin' || userRole === 'super_admin' || isAssignedBroker;
 
     if (!isFranchisor && !isInvestor && !isPrivileged) {
       return sendError(res, 'Unauthorized to open a Deal Room for this introduction.', 403);
     }
 
-    // Must be MUTUALLY_ACCEPTED or already DEAL_ROOM_CREATED
-    if (intro.status !== 'MUTUALLY_ACCEPTED' && intro.status !== 'DEAL_ROOM_CREATED') {
+    // Must be MUTUALLY_ACCEPTED (with valid timestamps) or already DEAL_ROOM_CREATED
+    if (!isMutuallyConsentedIntroduction(intro)) {
       return sendError(
         res,
-        `Deal Room creation requires mutual consent from both parties. Current status: ${intro.status}`,
+        `Deal Room creation requires verified mutual consent from both parties. Current status: ${intro.status}`,
         400
       );
     }
 
-    // Duplicate Prevention Check: If a deal room already exists, return existing
-    if (intro.dealRoom) {
-      const existingRoom = await DealRoom.findById(intro.dealRoom);
-      if (existingRoom) {
-        return sendSuccess(
-          res,
-          { dealRoom: existingRoom, introduction: intro },
-          'Deal Room already exists for this introduction.',
-          200
-        );
-      }
-    }
+    const franchiseObj: any = intro.franchise;
+    const franchiseListingId = franchiseObj?._id || intro.franchise;
+    const franchisorId = intro.businessOwnerUser?._id || intro.businessOwnerUser;
+    const investorId = intro.investorUser?._id || intro.investorUser;
 
-    const franchisorId = (intro.businessOwnerUser?._id || intro.businessOwnerUser);
-    const investorId = (intro.investorUser?._id || intro.investorUser);
+    // Resolve linked Application & Lead and strictly enforce active licensed broker assignment
+    const linkedApp = intro.relatedApplication
+      ? await FranchiseApplication.findById(intro.relatedApplication)
+      : await FranchiseApplication.findOne({
+          franchise: franchiseListingId,
+          investorUser: investorId,
+        }).sort({ createdAt: -1 });
+
+    const linkedLead = intro.relatedLead
+      ? await Lead.findById(intro.relatedLead)
+      : linkedApp?.relatedLead
+      ? await Lead.findById(linkedApp.relatedLead)
+      : null;
+
+    const candidateBrokerId =
+      intro.assignedBroker || linkedApp?.assignedBroker || linkedLead?.assignedBroker;
+    const validBroker = await validateActiveBroker(candidateBrokerId);
+    if (!validBroker) {
+      return res.status(400).json({
+        success: false,
+        code: 'BROKER_ASSIGNMENT_REQUIRED',
+        message: 'An active licensed broker must be assigned by Administration before opening a Deal Room.',
+      });
+    }
+    const resolvedBrokerId = validBroker._id;
+
+    // 1. Find or atomically create linked BrokerageDeal (concurrency-safe)
+    const resolveOrCreateDeal = async () => {
+      let deal = await BrokerageDeal.findOne({
+        $or: [
+          { introductionRef: intro._id },
+          {
+            franchiseListing: franchiseListingId,
+            businessOwner: franchisorId,
+            investor: investorId,
+            stage: { $nin: ['CLOSED_LOST', 'lost_cancelled'] },
+          },
+        ],
+      });
+
+      if (!deal) {
+        const commDefaults = await getConfiguredCommissionDefaults();
+        const dealValue = undefined;
+        const franchiseFee =
+          Number(franchiseObj?.initialFranchiseFee) > 0
+            ? Number(franchiseObj?.initialFranchiseFee)
+            : undefined;
+        const commissionRate = Number((commDefaults.defaultCommissionRatePercent / 100).toFixed(4));
+        const expectedCommission = 0;
+
+        try {
+          deal = await BrokerageDeal.create({
+            dealTitle: `${intro.brandName} - ${intro.targetCity} Franchise Deal`,
+            franchiseListing: franchiseListingId,
+            businessOwner: franchisorId,
+            investor: investorId,
+            introductionRef: intro._id,
+            applicationRef: linkedApp?._id || undefined,
+            relatedLead: linkedLead?._id || undefined,
+            dealValue,
+            franchiseFee,
+            commissionType: 'percentage',
+            commissionRate,
+            expectedCommission,
+            assignedBroker: resolvedBrokerId,
+            stage: 'DUE_DILIGENCE',
+            notes: `Automatically linked from mutually accepted introduction ${intro.referenceNumber}.`,
+            stageHistory: [
+              {
+                stage: 'DUE_DILIGENCE',
+                changedBy: req.user!._id,
+                note: `CRM Deal initialized from introduction ${intro.referenceNumber}`,
+                timestamp: new Date(),
+              },
+            ],
+            activities: [
+              {
+                type: 'stage_change',
+                summary: `CRM deal created automatically upon Deal Room opening (${intro.referenceNumber})`,
+                performedBy: req.user!._id,
+                timestamp: new Date(),
+              },
+            ],
+          });
+
+          await AuditLog.create({
+            actor: req.user!._id,
+            actorRole: userRole,
+            actorEmail: req.user!.email,
+            action: 'BROKERAGE_DEAL_CREATED',
+            entityType: 'BrokerageDeal',
+            entityId: deal._id.toString(),
+            details: {
+              introductionId: intro._id.toString(),
+              referenceNumber: intro.referenceNumber,
+              assignedBroker: resolvedBrokerId?.toString(),
+            },
+          });
+        } catch (err: any) {
+          if (err?.code === 11000) {
+            deal = await BrokerageDeal.findOne({ introductionRef: intro._id });
+          } else {
+            throw err;
+          }
+        }
+      } else if (!deal.introductionRef) {
+        deal.introductionRef = intro._id as any;
+        await deal.save();
+      }
+      return deal!;
+    };
+
+    const linkedDeal = await resolveOrCreateDeal();
+
+    // Helper to ensure checklist & trusted participants exist without Mongoose VersionError races
+    const ensureChecklistAndParticipants = async (roomDoc: any) => {
+      const updates: Record<string, any> = {};
+      if (!roomDoc.deal || roomDoc.deal.toString() !== linkedDeal._id.toString()) {
+        roomDoc.deal = linkedDeal._id;
+        roomDoc.dealRef = linkedDeal._id;
+        updates.deal = linkedDeal._id;
+        updates.dealRef = linkedDeal._id;
+      }
+      if (!roomDoc.introduction) {
+        roomDoc.introduction = intro._id;
+        updates.introduction = intro._id;
+      }
+      if (await initializeTrustedSignatureParticipants(roomDoc)) {
+        updates.signatureRequest = roomDoc.signatureRequest;
+      }
+      let checklist = await DueDiligenceChecklist.findOne({
+        $or: [{ dealRoom: roomDoc._id }, { deal: linkedDeal._id }],
+      });
+      if (!checklist) {
+        try {
+          checklist = await DueDiligenceChecklist.create({
+            deal: linkedDeal._id,
+            dealRoom: roomDoc._id,
+            brokerageDeal: linkedDeal._id,
+            franchiseListing: franchiseListingId,
+            investor: investorId,
+            businessOwner: franchisorId,
+            assignedBroker: resolvedBrokerId,
+            items: DEFAULT_11_DILIGENCE_ITEMS,
+            overallStatus: 'PENDING',
+            completionPercentage: 0,
+            riskSummary: 'Due diligence initialized. 11 core statutory, commercial, and operational checks pending review.',
+          });
+        } catch (chkErr: any) {
+          if (chkErr?.code === 11000) {
+            checklist = await DueDiligenceChecklist.findOne({
+              $or: [{ dealRoom: roomDoc._id }, { deal: linkedDeal._id }],
+            });
+          } else {
+            throw chkErr;
+          }
+        }
+      }
+      if (
+        checklist &&
+        (!roomDoc.dueDiligenceChecklist ||
+          roomDoc.dueDiligenceChecklist.toString() !== checklist._id.toString())
+      ) {
+        roomDoc.dueDiligenceChecklist = checklist._id;
+        updates.dueDiligenceChecklist = checklist._id;
+      }
+      if (Object.keys(updates).length > 0) {
+        await DealRoom.updateOne({ _id: roomDoc._id }, { $set: updates });
+      }
+      return (await DealRoom.findById(roomDoc._id)) || roomDoc;
+    };
+
+    const syncIntroRoomReference = async (roomId: any, noteText: string) => {
+      await IntroductionRequest.updateOne(
+        { _id: intro._id, status: { $ne: 'DEAL_ROOM_CREATED' } },
+        {
+          $set: {
+            dealRoom: roomId,
+            brokerageDeal: linkedDeal._id,
+            assignedBroker: resolvedBrokerId,
+            dealRoomCreatedAt: new Date(),
+            status: 'DEAL_ROOM_CREATED',
+          },
+          $push: {
+            history: {
+              status: 'DEAL_ROOM_CREATED',
+              changedBy: req.user!._id,
+              changedByRole: userRole,
+              note: noteText,
+              timestamp: new Date(),
+            },
+          },
+        }
+      );
+
+      if (linkedApp) {
+        linkedApp.dealRoom = roomId;
+        linkedApp.brokerageDeal = linkedDeal._id;
+        linkedApp.assignedBroker = resolvedBrokerId;
+        linkedApp.introductionRequest = intro._id;
+        if (linkedLead && !linkedApp.relatedLead) linkedApp.relatedLead = linkedLead._id;
+        if (linkedApp.status !== 'approved_for_deal' && linkedApp.status !== 'rejected' && linkedApp.status !== 'withdrawn') {
+          linkedApp.status = 'approved_for_deal';
+        }
+        linkedApp.statusHistory.push({
+          status: linkedApp.status,
+          changedBy: req.user!._id,
+          note: noteText,
+          timestamp: new Date(),
+        });
+        await linkedApp.save();
+      }
+
+      if (linkedLead) {
+        linkedLead.convertedToDeal = linkedDeal._id;
+        linkedLead.status = 'converted';
+        linkedLead.assignedBroker = resolvedBrokerId;
+        linkedLead.relatedIntroduction = intro._id;
+        await linkedLead.save();
+      }
+
+      return (await IntroductionRequest.findById(intro._id)) || intro;
+    };
+
+    // Duplicate Prevention Check: Return existing DealRoom if already linked by intro or deal
+    let existingRoom = intro.dealRoom
+      ? await DealRoom.findById(intro.dealRoom)
+      : await DealRoom.findOne({
+          $or: [{ introduction: intro._id }, { deal: linkedDeal._id }, { dealRef: linkedDeal._id }],
+        });
+
+    if (existingRoom) {
+      const syncedRoom = await ensureChecklistAndParticipants(existingRoom);
+      const updatedIntro = await syncIntroRoomReference(
+        syncedRoom._id,
+        `Deal Room linked: ${syncedRoom.roomName}`
+      );
+      return sendSuccess(
+        res,
+        { dealRoom: syncedRoom, deal: linkedDeal, introduction: updatedIntro },
+        'Deal Room already exists for this introduction.',
+        200
+      );
+    }
 
     // Default 5 expansion milestones for statutory compliance
     const initialMilestones = [
@@ -595,84 +936,113 @@ export async function createDealRoomFromIntroduction(req: AuthRequest, res: Resp
 
     const roomName = `${intro.brandName} - ${intro.targetCity} Expansion Deal Room`;
 
-    const newDealRoom = await DealRoom.create({
-      franchiseListing: intro.franchise?._id || intro.franchise,
-      franchisor: franchisorId,
-      businessOwner: franchisorId,
-      investor: investorId,
-      broker: intro.assignedBroker || req.user!._id,
-      assignedBroker: intro.assignedBroker || req.user!._id,
-      roomName,
-      targetTerritory: intro.targetCity,
-      stage: 'discovery_and_nda',
-      ndaSigned: true,
-      ndaSignedAt: new Date(),
-      completionPercentage: 0,
-      outstandingDocumentsCount: 11,
-      rejectedOrClarificationCount: 0,
-      legalDisclaimer:
-        'This Deal Room contains privileged proprietary commercial disclosures. All materials are protected under statutory confidentiality agreements.',
-      sharedDocuments: [],
-      messages: [
-        {
-          sender: req.user!._id,
-          senderRole: userRole,
-          text: `Welcome to the official Deal Room for ${intro.brandName} (${intro.targetCity}). This room serves as the secure vault for due diligence disclosures, territory review, and franchise agreement execution.`,
-          createdAt: new Date(),
-        },
-      ],
-      dealMilestones: initialMilestones,
+    let newDealRoom: any = null;
+    try {
+      newDealRoom = await DealRoom.create({
+        deal: linkedDeal._id,
+        dealRef: linkedDeal._id,
+        introduction: intro._id,
+        franchiseListing: franchiseListingId,
+        franchisor: franchisorId,
+        businessOwner: franchisorId,
+        investor: investorId,
+        broker: resolvedBrokerId,
+        assignedBroker: resolvedBrokerId,
+        roomName,
+        targetTerritory: intro.targetCity,
+        stage: 'discovery_and_nda',
+        ndaSigned: false,
+        ndaStatus: 'pending',
+        ndaVersion: 1,
+        completionPercentage: 0,
+        outstandingDocumentsCount: 11,
+        rejectedOrClarificationCount: 0,
+        legalDisclaimer:
+          'This Deal Room contains privileged proprietary commercial disclosures. All materials are protected under statutory confidentiality agreements.',
+        sharedDocuments: [],
+        messages: [
+          {
+            sender: req.user!._id,
+            senderRole: userRole,
+            text: `Welcome to the official Deal Room for ${intro.brandName} (${intro.targetCity}). This room serves as the secure vault for due diligence disclosures, territory review, and franchise agreement execution.`,
+            createdAt: new Date(),
+          },
+        ],
+        dealMilestones: initialMilestones,
+      });
+    } catch (err: any) {
+      if (err?.code === 11000) {
+        existingRoom = await DealRoom.findOne({
+          $or: [{ introduction: intro._id }, { deal: linkedDeal._id }, { dealRef: linkedDeal._id }],
+        });
+        if (existingRoom) {
+          const syncedRoom = await ensureChecklistAndParticipants(existingRoom);
+          const updatedIntro = await syncIntroRoomReference(
+            syncedRoom._id,
+            `Deal Room linked: ${syncedRoom.roomName}`
+          );
+          return sendSuccess(
+            res,
+            { dealRoom: syncedRoom, deal: linkedDeal, introduction: updatedIntro },
+            'Deal Room already exists for this introduction.',
+            200
+          );
+        }
+      }
+      throw err;
+    }
+
+    const syncedNewRoom = await ensureChecklistAndParticipants(newDealRoom);
+    const updatedIntro = await syncIntroRoomReference(
+      syncedNewRoom._id,
+      `Deal Room opened: ${roomName} (Room: ${syncedNewRoom._id}, Deal: ${linkedDeal._id})`
+    );
+
+    await AuditLog.create({
+      actor: req.user!._id,
+      actorRole: userRole,
+      actorEmail: req.user!.email,
+      action: 'DEAL_ROOM_CREATED',
+      entityType: 'DealRoom',
+      entityId: syncedNewRoom._id.toString(),
+      details: {
+        introductionId: intro._id.toString(),
+        dealId: linkedDeal._id.toString(),
+        roomName,
+      },
     });
 
-    // Initialize the 11-pillar DueDiligenceChecklist
-    const checklist = await DueDiligenceChecklist.create({
-      dealRoom: newDealRoom._id,
-      franchiseListing: intro.franchise?._id || intro.franchise,
-      investor: investorId,
-      businessOwner: franchisorId,
-      assignedBroker: intro.assignedBroker || req.user!._id,
-      items: DEFAULT_11_DILIGENCE_ITEMS,
-      overallStatus: 'PENDING',
-      completionPercentage: 0,
-      riskSummary: 'Due diligence initialized. 11 core statutory, commercial, and operational checks pending review.',
-    });
-
-    newDealRoom.dueDiligenceChecklist = checklist._id as any;
-    await newDealRoom.save();
-
-    // Link Deal Room to Introduction and update status
-    intro.dealRoom = newDealRoom._id as any;
-    intro.dealRoomCreatedAt = new Date();
-    intro.status = 'DEAL_ROOM_CREATED';
-    intro.history.push({
-      status: 'DEAL_ROOM_CREATED',
-      changedBy: req.user!._id,
-      changedByRole: userRole,
-      note: `Deal Room opened: ${roomName} (ID: ${newDealRoom._id})`,
-      timestamp: new Date(),
-    });
-    await intro.save();
-
-    // In-App Notification to both parties
-    await NotificationService.createNotification({
+    // In-App Notification to all participants (deduplicated)
+    await NotificationService.createDeduplicatedNotification({
+      dedupKey: `deal_room_created_${syncedNewRoom._id}_${investorId}`,
       recipient: investorId,
       title: 'Expansion Deal Room Initialized',
       message: `Your secure Deal Room for ${intro.brandName} is now active. Access due diligence documents and begin territory review.`,
-      type: 'deal_stage_changed',
-      actionUrl: `/deal-room/${newDealRoom._id}`,
+      type: 'deal_room_created',
+      actionUrl: `/deal-room/${syncedNewRoom._id}`,
     });
 
-    await NotificationService.createNotification({
+    await NotificationService.createDeduplicatedNotification({
+      dedupKey: `deal_room_created_${syncedNewRoom._id}_${franchisorId}`,
       recipient: franchisorId,
       title: 'Expansion Deal Room Initialized',
       message: `Deal Room active for ${intro.brandName} in ${intro.targetCity}. Start uploading disclosure manuals.`,
-      type: 'deal_stage_changed',
-      actionUrl: `/deal-room/${newDealRoom._id}`,
+      type: 'deal_room_created',
+      actionUrl: `/deal-room/${syncedNewRoom._id}`,
+    });
+
+    await NotificationService.createDeduplicatedNotification({
+      dedupKey: `deal_room_created_${syncedNewRoom._id}_${resolvedBrokerId}`,
+      recipient: resolvedBrokerId,
+      title: 'Deal Room Active for Assignment',
+      message: `Deal Room initialized for ${intro.brandName} (${intro.targetCity}). Due diligence checklist ready.`,
+      type: 'deal_room_created',
+      actionUrl: `/deal-room/${syncedNewRoom._id}`,
     });
 
     return sendSuccess(
       res,
-      { dealRoom: newDealRoom, introduction: intro },
+      { dealRoom: syncedNewRoom, deal: linkedDeal, introduction: updatedIntro },
       'Deal Room successfully established from authorized introduction.',
       201
     );
@@ -751,7 +1121,9 @@ export async function getIntroductionById(req: AuthRequest, res: Response): Prom
       (intro.businessOwnerUser?._id || intro.businessOwnerUser)?.toString() === userId;
     const isInvestor =
       (intro.investorUser?._id || intro.investorUser)?.toString() === userId;
-    const isPrivileged = userRole === 'admin' || userRole === 'super_admin' || userRole === 'broker';
+    const assignedBrokerId = (intro.assignedBroker?._id || intro.assignedBroker)?.toString();
+    const isAssignedBroker = userRole === 'broker' && assignedBrokerId === userId;
+    const isPrivileged = userRole === 'admin' || userRole === 'super_admin' || isAssignedBroker;
 
     if (!isFranchisor && !isInvestor && !isPrivileged) {
       return sendError(res, 'Unauthorized to view this introduction request.', 403);
@@ -772,6 +1144,9 @@ export async function getIntroductionById(req: AuthRequest, res: Response): Prom
 export async function getAdminIntroductions(req: AuthRequest, res: Response): Promise<any> {
   try {
     const query: any = {};
+    if (req.user!.role === 'broker') {
+      query.assignedBroker = req.user!._id;
+    }
     if (req.query.status) {
       query.status = req.query.status;
     }
@@ -821,13 +1196,27 @@ export async function mediateIntroduction(req: AuthRequest, res: Response): Prom
       return sendError(res, 'Invalid introduction ID.', 400);
     }
 
-    const intro = await IntroductionRequest.findById(id);
+    let intro = await IntroductionRequest.findById(id);
     if (!intro) {
       return sendError(res, 'Introduction request not found.', 404);
     }
 
     if (assignedBrokerId) {
-      intro.assignedBroker = assignedBrokerId;
+      if (req.user!.role !== 'admin' && req.user!.role !== 'super_admin') {
+        return sendError(res, 'Only Administrators may assign or reassign brokers.', 403);
+      }
+      await synchronizeBrokerAssignment({
+        brokerId: assignedBrokerId,
+        actor: {
+          _id: req.user!._id,
+          role: req.user!.role,
+          email: req.user!.email,
+          fullName: req.user!.fullName,
+        },
+        introductionId: intro._id,
+        note: adminMediationNotes,
+      });
+      intro = (await IntroductionRequest.findById(id)) || intro;
     }
     if (adminMediationNotes !== undefined) {
       intro.adminMediationNotes = adminMediationNotes;
@@ -850,6 +1239,6 @@ export async function mediateIntroduction(req: AuthRequest, res: Response): Prom
     return sendSuccess(res, intro, 'Introduction mediation recorded successfully');
   } catch (error: any) {
     Logger.error('[mediateIntroduction] Error', error);
-    return sendError(res, error.message || 'Failed to record mediation', 500);
+    return sendError(res, error.message || 'Failed to record mediation', error.statusCode || 500);
   }
 }

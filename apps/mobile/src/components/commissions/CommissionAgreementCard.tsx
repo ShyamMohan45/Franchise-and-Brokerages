@@ -26,12 +26,15 @@ export const CommissionAgreementCard: React.FC<CommissionAgreementCardProps> = (
     switch (status) {
       case 'ACTIVE':
         return <Badge label="ACTIVE" variant="gold" size="sm" />;
+      case 'APPROVED':
+        return <Badge label="APPROVED" variant="primary" size="sm" />;
       case 'COMPLETED':
         return <Badge label="COMPLETED" variant="success" size="sm" />;
       case 'PENDING_APPROVAL':
         return <Badge label="PENDING APPROVAL" variant="warning" size="sm" />;
+      case 'CANCELLED':
       case 'TERMINATED':
-        return <Badge label="TERMINATED" variant="danger" size="sm" />;
+        return <Badge label={status} variant="danger" size="sm" />;
       default:
         return <Badge label={status} variant="neutral" size="sm" />;
     }
@@ -66,23 +69,21 @@ export const CommissionAgreementCard: React.FC<CommissionAgreementCardProps> = (
         {/* Financial Ledger Snapshot */}
         <View style={styles.ledgerGrid}>
           <View style={styles.ledgerItem}>
-            <Text style={styles.ledgerLabel}>Expected Commission</Text>
+            <Text style={styles.ledgerLabel}>Expected / Earned</Text>
             <Text style={styles.ledgerValue}>{formatCurrency(agreement.expectedCommission)}</Text>
             <Text style={styles.rateText}>
-              {agreement.commissionType === 'percentage'
-                ? `${agreement.commissionRate}% rate`
-                : 'Fixed Fee'}
+              Earned: {formatCurrency(agreement.earnedCommission || 0)}
             </Text>
           </View>
 
           <View style={styles.ledgerDivider} />
 
           <View style={styles.ledgerItem}>
-            <Text style={styles.ledgerLabel}>Received Revenue</Text>
+            <Text style={styles.ledgerLabel}>Net Received</Text>
             <Text style={[styles.ledgerValue, { color: colors.success.DEFAULT }]}>
               {formatCurrency(agreement.receivedRevenue)}
             </Text>
-            <Text style={styles.rateText}>Verified UTR</Text>
+            <Text style={styles.rateText}>Verified</Text>
           </View>
 
           <View style={styles.ledgerDivider} />
@@ -97,7 +98,11 @@ export const CommissionAgreementCard: React.FC<CommissionAgreementCardProps> = (
             >
               {formatCurrency(agreement.pendingCommission)}
             </Text>
-            <Text style={styles.rateText}>To Be Invoiced</Text>
+            <Text style={styles.rateText}>
+              {agreement.commissionType === 'percentage'
+                ? `${agreement.commissionRate}%`
+                : 'Fixed Fee'}
+            </Text>
           </View>
         </View>
 

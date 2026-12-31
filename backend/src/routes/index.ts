@@ -22,6 +22,7 @@ import commissionRoutes from './commissionRoutes';
 import analyticsRoutes from './analyticsRoutes';
 import introductionRoutes from './introductionRoutes';
 import paymentRoutes from './paymentRoutes';
+import internalJobRoutes from './internalJobRoutes';
 
 const router = Router();
 
@@ -52,5 +53,6 @@ router.use('/subscriptions', paymentRoutes);
 router.use('/monetization', paymentRoutes);
 router.use('/analytics', analyticsRoutes);
 router.use('/reports', analyticsRoutes);
+router.use('/internal', internalJobRoutes);
 
 export default router;

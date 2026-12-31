@@ -4,9 +4,29 @@ export type CommissionCalculationBasis = 'deal_value' | 'franchise_fee' | 'fixed
 export type CommissionAgreementStatus =
   | 'DRAFT'
   | 'PENDING_APPROVAL'
+  | 'APPROVED'
   | 'ACTIVE'
   | 'COMPLETED'
+  | 'CANCELLED'
   | 'TERMINATED';
+
+export type PaymentVerificationStatus =
+  | 'INITIATED'
+  | 'PENDING'
+  | 'SUBMITTED_FOR_VERIFICATION'
+  | 'VERIFIED'
+  | 'FAILED'
+  | 'REFUNDED'
+  | 'PARTIALLY_REFUNDED'
+  | 'REVERSED'
+  | 'REJECTED';
+
+export interface CommissionConfig {
+  defaultCommissionRatePercent: number;
+  defaultCommissionRateDecimal: number;
+  defaultGstRatePercent: number;
+  currency: string;
+}
 
 export type MilestonePaymentStatus =
   | 'PENDING'
@@ -45,7 +65,10 @@ export interface CommissionPayment {
     fullName: string;
     email: string;
   };
-  status: 'PENDING' | 'VERIFIED' | 'REJECTED';
+  status: PaymentVerificationStatus;
+  refundedAmount?: number;
+  refundedAmountPaise?: number;
+  rejectionReason?: string;
   notes?: string;
   invoiceNumber?: string;
   createdAt: string;
@@ -97,12 +120,23 @@ export interface CommissionAgreement {
   expectedCommissionPaise: number;
   earnedCommission: number;
   earnedCommissionPaise: number;
+  invoicedAmount?: number;
+  invoicedAmountPaise?: number;
   receivedRevenue: number;
   receivedRevenuePaise: number;
+  refundedAmount?: number;
+  refundedAmountPaise?: number;
   pendingCommission: number;
   pendingCommissionPaise: number;
+  currency?: string;
+  dueDate?: string;
   milestones: CommissionMilestone[];
   payments?: CommissionPayment[];
+  approvalHistory?: Array<{
+    status: string;
+    actionAt: string;
+    notes?: string;
+  }>;
   status: CommissionAgreementStatus;
   termsAndConditions?: string;
   notes?: string;
@@ -120,7 +154,10 @@ export interface CommissionStatement {
   payer: string;
   summary: {
     totalExpected: number;
+    totalEarned?: number;
+    totalInvoiced?: number;
     totalReceived: number;
+    totalRefunded?: number;
     pendingBalance: number;
   };
   financialSummary: {
@@ -129,16 +166,21 @@ export interface CommissionStatement {
     commissionType: string;
     commissionRate?: number;
     expectedCommission: number;
+    earnedCommission?: number;
+    invoicedAmount?: number;
     receivedRevenue: number;
+    refundedAmount?: number;
     pendingCommission: number;
     paymentStatus: string;
   };
   milestones: CommissionMilestone[];
   payments: Array<{
+    _id?: string;
     paymentReference: string;
     paymentDate: string;
     paymentMethod: string;
     amount: number;
+    refundedAmount?: number;
     payerName: string;
     status: string;
     notes?: string;

@@ -44,6 +44,44 @@ export interface AdminBusinessItem {
   createdAt: string;
 }
 
+export interface AdminFranchiseItem {
+  _id: string;
+  brandName: string;
+  opportunityTitle?: string;
+  tagline?: string;
+  category: string;
+  industry?: string;
+  businessModel?: string;
+  franchiseModelType?: string;
+  totalInvestmentMin: number;
+  totalInvestmentMax: number;
+  initialFranchiseFee?: number;
+  royaltyPercentage?: number;
+  status: string;
+  isFeatured?: boolean;
+  rejectionReason?: string;
+  correctionNotes?: string;
+  summary?: string;
+  availableTerritories?: string[];
+  targetLocations?: string[];
+  business?: {
+    _id: string;
+    businessName?: string;
+    legalBusinessName?: string;
+    brandName?: string;
+    approvalStatus?: string;
+    numberOfOutlets?: number;
+  };
+  ownerUser?: {
+    _id: string;
+    fullName?: string;
+    email?: string;
+    phone?: string;
+  };
+  publishedAt?: string;
+  createdAt: string;
+}
+
 export interface AuditLogItem {
   _id: string;
   actor: string;

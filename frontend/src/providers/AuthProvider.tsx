@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useRouter } from "next/navigation";
 
@@ -13,6 +14,9 @@ export interface User {
   phone?: string;
   role: "guest" | "business_owner" | "brand_owner" | "investor" | "broker" | "admin" | "super_admin";
   status: string;
+  emailVerified?: boolean;
+  avatarUrl?: string;
+  createdAt?: string;
 }
 
 interface AuthContextType {
@@ -34,6 +38,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [investorProfile, setInvestorProfile] = useState<any | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const router = useRouter();
+  const queryClient = useQueryClient();
 
   const fetchCurrentUser = async () => {
     try {
@@ -57,9 +62,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const login = async (email: string, password: string) => {
-    const res = await api.post<{ user: User; token: string }>("/auth/login", { email, password });
+    const res = await api.post<{ user: User; token: string; refreshToken?: string }>("/auth/login", { email, password });
     if (res.success && res.data) {
-      api.saveAuth(res.data.token);
+      queryClient.clear();
+      api.saveAuth(res.data.token, res.data.refreshToken);
       setUser(res.data.user);
       await fetchCurrentUser();
       // Redirect based on role
@@ -76,17 +82,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const register = async (payload: { email: string; password: string; fullName: string; phone?: string; role: string }) => {
-    const res = await api.post<{ user: User; token: string }>("/auth/register", payload);
+    const res = await api.post<{ user: User; token: string; refreshToken?: string }>("/auth/register", payload);
     if (res.success && res.data) {
-      api.saveAuth(res.data.token);
+      queryClient.clear();
+      api.saveAuth(res.data.token, res.data.refreshToken);
       setUser(res.data.user);
       await fetchCurrentUser();
-      if (payload.role === "investor") {
+      const registeredRole = res.data.user.role;
+      if (registeredRole === "investor") {
         router.push("/dashboard/investor");
-      } else if (payload.role === "admin" || payload.role === "super_admin") {
-        router.push("/dashboard/admin");
-      } else if (payload.role === "broker") {
-        router.push("/dashboard/brokerage");
       } else {
         router.push("/dashboard/business");
       }
@@ -98,6 +102,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await api.post("/auth/logout");
     } finally {
       api.clearAuth();
+      queryClient.clear();
       setUser(null);
       setBusinessProfile(null);
       setInvestorProfile(null);

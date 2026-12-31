@@ -10,7 +10,10 @@ export async function getInvestorProfile(req: Request, res: Response): Promise<a
 }
 
 export async function updateInvestorProfile(req: Request, res: Response): Promise<any> {
-  const userId = req.user!._id;
+  if (!req.user || req.user.role !== 'investor') {
+    return sendError(res, 'Only investor accounts can create or update an investor profile.', 403);
+  }
+  const userId = req.user._id;
   const {
     fullName,
     email,
@@ -114,7 +117,7 @@ export async function updateInvestorProfile(req: Request, res: Response): Promis
 
 export async function getRecommendations(req: Request, res: Response): Promise<any> {
   const profile = await InvestorProfile.findOne({ user: req.user!._id });
-  const franchises = await FranchiseListing.find({ status: 'published' }).populate(
+  const franchises = await FranchiseListing.find({ status: { $in: ['published', 'PUBLISHED'] } }).populate(
     'business',
     'businessName logoUrl numberOfOutlets'
   );

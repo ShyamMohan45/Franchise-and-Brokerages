@@ -1,11 +1,25 @@
 /**
- * FranchiseBridge Mobile Application - Runtime & Logic Validation Test Suite
+ * Dealbranzo Mobile Application - Runtime & Logic Validation Test Suite
  * Validates all 6 user journeys, service serialization, security guards,
  * financial ledgers, and token lifecycle.
  */
 
+import { assertCheckoutTarget, resolveTarget, STAGING_API_URL, PRODUCTION_API_URL, MANUAL_LAN_IP } from '../config/target';
+import profiles from '../../eas.json';
+
 import { UserRole } from '../types/auth';
 import { CommissionAgreement } from '../types/commission';
+import {
+  formatMeetingIstDate,
+  formatMeetingIstTimeRange,
+  formatMeetingDuration,
+  toIstDateTimeInput,
+  fromIstDateTimeInput,
+  sanitizeMeetingHttpsUrl,
+  getMeetingActionPermissions,
+  buildMeetingHistoryTimeline,
+} from '../utils/meetingLifecycle';
+import { resolveMobileNotificationTarget } from '../utils/notificationRouting';
 
 interface TestResult {
   suite: string;
@@ -25,89 +39,42 @@ function assert(suite: string, test: string, condition: boolean, details: string
 }
 
 console.log('===============================================================');
-console.log(' FranchiseBridge Mobile App - Runtime Validation Test Suite');
+console.log(' Dealbranzo Mobile App - Runtime Validation Test Suite');
 console.log('===============================================================\n');
 
 // -------------------------------------------------------------
 // 1. ENVIRONMENT & NETWORK RESOLUTION TESTS
 // -------------------------------------------------------------
-const BACKEND_PORT = 5000;
-const API_PREFIX = '/api/v1';
-const MANUAL_LAN_IP = '172.22.82.210';
-const PRODUCTION_API_URL = 'https://franchisebridge-api-u54k.onrender.com/api/v1';
-
-function testResolveApi(
-  mode: 'auto' | 'emulator' | 'lan' | 'production' = 'auto',
-  platformOs: string = 'android',
-  envApiUrl?: string,
-  extraApiUrl?: string
-): string {
-  // 1. Explicit development overrides
-  if (mode === 'production') return PRODUCTION_API_URL;
-  if (mode === 'emulator') {
-    return platformOs === 'android'
-      ? `http://10.0.2.2:${BACKEND_PORT}${API_PREFIX}`
-      : `http://localhost:${BACKEND_PORT}${API_PREFIX}`;
-  }
-  if (mode === 'lan') {
-    return `http://${MANUAL_LAN_IP}:${BACKEND_PORT}${API_PREFIX}`;
-  }
-
-  // 2. Injected environment variable
-  if (envApiUrl) return envApiUrl;
-
-  // 3. Embedded extra config from app.json
-  if (extraApiUrl) return extraApiUrl;
-
-  // 4. Default Production HTTPS Fallback
-  return PRODUCTION_API_URL;
+function blocked(run: () => unknown) {
+  try { run(); return false; } catch { return true; }
 }
 
-assert(
-  'Environment Configuration',
-  'Default auto resolution selects production HTTPS URL',
-  testResolveApi('auto', 'android') === 'https://franchisebridge-api-u54k.onrender.com/api/v1',
-  'Default auto mode points to production Render cloud API over public internet'
-);
+for (const [name, profile] of Object.entries(profiles.build)) {
+  const { EXPO_PUBLIC_APP_ENV, EXPO_PUBLIC_API_URL } = profile.env;
+  const expected = name === 'production' ? PRODUCTION_API_URL : STAGING_API_URL;
+  assert('Build target', name, resolveTarget(EXPO_PUBLIC_APP_ENV, EXPO_PUBLIC_API_URL) === expected &&
+    EXPO_PUBLIC_API_URL === expected, 'EAS environment and endpoint match the profile');
+}
 
-assert(
-  'Environment Configuration',
-  'Production URL does not use localhost or private LAN IP',
-  !testResolveApi('auto', 'android').includes('localhost') &&
-    !testResolveApi('auto', 'android').includes('127.0.0.1') &&
-    !testResolveApi('auto', 'android').includes('172.22.') &&
-    !testResolveApi('auto', 'android').includes('192.168.'),
-  'Production fallback strictly avoids local loopbacks and unroutable LAN IPs'
-);
-
-assert(
-  'Environment Configuration',
-  'Explicit emulator Base URL resolves to 10.0.2.2 on Android',
-  testResolveApi('emulator', 'android') === 'http://10.0.2.2:5000/api/v1',
-  'Android Emulator explicitly requested uses 10.0.2.2 loopback alias'
-);
-
-assert(
-  'Environment Configuration',
-  'Explicit LAN mode Base URL resolves to MANUAL_LAN_IP',
-  testResolveApi('lan', 'android') === `http://${MANUAL_LAN_IP}:5000/api/v1`,
-  'Explicit LAN development override points to workstation LAN IP'
-);
-
-assert(
-  'Environment Configuration',
-  'Explicit EXPO_PUBLIC_API_URL overrides defaults in auto mode',
-  testResolveApi('auto', 'android', 'https://custom-api.franchisebridge.in/api/v1') ===
-    'https://custom-api.franchisebridge.in/api/v1',
-  'Custom cloud API endpoints take highest precedence in auto mode'
-);
-
-assert(
-  'Environment Configuration',
-  'Backend Health URL resolves to /api/v1/health',
-  `${PRODUCTION_API_URL}/health` === 'https://franchisebridge-api-u54k.onrender.com/api/v1/health',
-  'Health endpoint resolves to valid production URL'
-);
+assert('Environment', 'No production fallback', resolveTarget() === STAGING_API_URL, 'Unconfigured builds use staging');
+assert('Environment', 'Emulator', resolveTarget('staging', undefined, 'emulator', 'android', true) ===
+  'http://10.0.2.2:5000/api/v1', 'Local development override');
+assert('Environment', 'LAN', resolveTarget('staging', undefined, 'lan', 'android', true) ===
+  `http://${MANUAL_LAN_IP}:5000/api/v1`, 'LAN development override');
+assert('Environment', 'Reject mismatched builds', blocked(() => resolveTarget('staging', PRODUCTION_API_URL)) &&
+  blocked(() => resolveTarget('production', STAGING_API_URL)) &&
+  blocked(() => resolveTarget('staging', STAGING_API_URL + '.invalid')) &&
+  blocked(() => resolveTarget('unknown')), 'Wrong environment or URL rejected');
+assert('Environment', 'Reject runtime overrides', blocked(() => resolveTarget('staging', undefined, 'production')) &&
+  blocked(() => resolveTarget('production', undefined, 'lan')), 'Cannot switch out of build environment');
+assert('Environment', 'Production health URL', PRODUCTION_API_URL + '/health' ===
+  'https://franchisebridge-api-u54k.onrender.com/api/v1/health', 'Known production host');
+assert('Checkout', 'Mode separation', blocked(() => assertCheckoutTarget(STAGING_API_URL, 'rzp_live_fixture')) &&
+  blocked(() => assertCheckoutTarget(PRODUCTION_API_URL, 'rzp_test_fixture')) &&
+  blocked(() => assertCheckoutTarget(STAGING_API_URL, 'rzp_test_placeholder_key')) &&
+  blocked(() => assertCheckoutTarget(STAGING_API_URL)) &&
+  !blocked(() => assertCheckoutTarget(STAGING_API_URL, 'rzp_test_fixture')) &&
+  !blocked(() => assertCheckoutTarget(PRODUCTION_API_URL, 'rzp_live_fixture')), 'Only matching gateway keys allowed');
 
 assert(
   'Timeout & Error Handling',
@@ -435,6 +402,124 @@ assert(
   'Logout purges both user and token in-memory and triggers unauthenticated state',
   inMemoryToken === null && inMemoryUser === null,
   'Logout resets session to unauthenticated state immediately'
+);
+
+// -------------------------------------------------------------
+// 9. PHASE C.4B.5B MEETING LIFECYCLE MOBILE VALIDATION
+// -------------------------------------------------------------
+const mobileSampleIso = '2026-12-26T09:30:00.000Z';
+const mobileEndIso = '2026-12-26T10:15:00.000Z';
+assert(
+  'Meetings - IST Formatting & Roundtrip',
+  'Formats IST date/time/duration and roundtrips IST input',
+  formatMeetingIstDate(mobileSampleIso) === '26 Dec 2026' &&
+    formatMeetingIstTimeRange(mobileSampleIso, mobileEndIso) === '03:00 PM – 03:45 PM IST' &&
+    formatMeetingDuration(mobileSampleIso, mobileEndIso) === '45 minutes' &&
+    fromIstDateTimeInput(toIstDateTimeInput(mobileSampleIso)) === mobileSampleIso,
+  'IST conversion and duration formatting verified for mobile'
+);
+
+assert(
+  'Meetings - HTTPS URL Sanitization',
+  'Accepts HTTPS URLs and rejects http/javascript/invalid URLs',
+  sanitizeMeetingHttpsUrl('https://meet.google.com/xyz') === 'https://meet.google.com/xyz' &&
+    sanitizeMeetingHttpsUrl('http://meet.google.com/xyz') === null &&
+    sanitizeMeetingHttpsUrl('javascript:alert(1)') === null,
+  'Unsafe meeting links rejected'
+);
+
+const mobilePerms = getMeetingActionPermissions(
+  {
+    _id: 'm1',
+    title: 'FDD Session',
+    meetingType: 'fdd_review',
+    scheduledStartTime: mobileSampleIso,
+    scheduledEndTime: mobileEndIso,
+    agenda: 'Review FDD',
+    status: 'scheduled',
+    organizer: { _id: 'inv-1', fullName: 'Investor', role: 'investor' },
+    rescheduleHistory: [
+      {
+        version: 2,
+        newStartTime: mobileSampleIso,
+        newEndTime: mobileEndIso,
+        newMeetingUrl: 'https://meet.google.com/private-url',
+        reason: 'Updated time',
+        changedAt: '2026-12-25T10:00:00.000Z',
+      },
+    ],
+  },
+  { userId: 'inv-1', userRole: 'investor' },
+  new Date('2026-12-26T08:00:00.000Z')
+);
+const mobileHistoryForInvestor = buildMeetingHistoryTimeline(
+  {
+    _id: 'm1',
+    title: 'FDD Session',
+    meetingType: 'fdd_review',
+    scheduledStartTime: mobileSampleIso,
+    scheduledEndTime: mobileEndIso,
+    agenda: 'Review FDD',
+    status: 'rescheduled',
+    rescheduleHistory: [
+      {
+        version: 2,
+        newStartTime: mobileSampleIso,
+        newEndTime: mobileEndIso,
+        newMeetingUrl: 'https://meet.google.com/private-url',
+        reason: 'Updated time',
+        changedAt: '2026-12-25T10:00:00.000Z',
+      },
+    ],
+  },
+  false
+);
+assert(
+  'Meetings - RBAC & History Privacy',
+  'Investor organizer can manage own meeting but cannot complete/no-show or view staff URLs in history',
+  mobilePerms.canEditDetails === true &&
+    mobilePerms.canMarkCompleted === false &&
+    mobilePerms.canViewInternalNotes === false &&
+    mobileHistoryForInvestor[0].newMeetingUrl === null,
+  'Mobile meeting permissions and privacy verified'
+);
+
+// -------------------------------------------------------------
+// 10. PHASE C.4B.5C.2 MOBILE NOTIFICATION DEEP LINK ROUTING
+// -------------------------------------------------------------
+const mobileMeetingRoute = resolveMobileNotificationTarget(
+  {
+    _id: 'notif-meet-1',
+    recipient: 'inv-1',
+    type: 'upcoming_meeting',
+    title: 'Starts in 1 Hour',
+    message: 'Meeting soon',
+    isRead: false,
+    metadata: { dealRoomId: '65f0a1b2c3d4e5f60718293a', meetingId: '65f0a1b2c3d4e5f60718293b' },
+    createdAt: '2026-12-24T10:00:00.000Z',
+  },
+  'investor'
+);
+const mobileBlockedCommissionRoute = resolveMobileNotificationTarget(
+  {
+    _id: 'notif-comm-1',
+    recipient: 'inv-1',
+    type: 'commission_due',
+    title: 'Commission',
+    message: 'Broker commission',
+    isRead: false,
+    metadata: { entityType: 'commission', entityId: '65f0a1b2c3d4e5f60718293c' },
+    createdAt: '2026-12-24T10:00:00.000Z',
+  },
+  'investor'
+);
+assert(
+  'Notifications - Deep Link & Role Guard',
+  'Routes meeting reminders to /(deal-room)/[id]/meetings and blocks investor from broker commission routes',
+  mobileMeetingRoute?.pathname === '/(deal-room)/[id]/meetings' &&
+    mobileMeetingRoute?.params?.id === '65f0a1b2c3d4e5f60718293a' &&
+    mobileBlockedCommissionRoute === null,
+  'Mobile notification routing and RBAC isolation verified'
 );
 
 // -------------------------------------------------------------

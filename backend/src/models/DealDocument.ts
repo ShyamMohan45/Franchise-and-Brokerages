@@ -5,6 +5,7 @@ export type DealDocumentCategory =
   | 'FRANCHISE_DISCLOSURE'
   | 'FINANCIAL'
   | 'AGREEMENT_DRAFT'
+  | 'EXECUTED_AGREEMENT'
   | 'IDENTITY_BUSINESS'
   | 'PROPERTY_LOCATION'
   | 'DUE_DILIGENCE_EVIDENCE'
@@ -24,6 +25,7 @@ export interface IDocumentVersionInfo {
   storageKey: string;
   fileSize: number;
   mimeType: string;
+  contentHash?: string;
   uploadedBy: Types.ObjectId;
   uploadedAt: Date;
   changeNote?: string;
@@ -32,8 +34,30 @@ export interface IDocumentVersionInfo {
 export interface IDocumentAccessLog {
   user: Types.ObjectId;
   action: 'view' | 'download';
+  documentVersion?: number;
+  contentHash?: string;
   timestamp: Date;
   ipAddress?: string;
+}
+
+export interface IDocumentApprovalRecord {
+  status: DealDocumentStatus;
+  documentVersion: number;
+  contentHash?: string;
+  reviewedBy: Types.ObjectId;
+  reviewedAt: Date;
+  reviewerNotes?: string;
+  rejectionReason?: string;
+}
+
+export interface IAdditionalAuthorizedPillar {
+  itemId: string;
+  justification: string;
+  authorizedBy: Types.ObjectId;
+  authorizedByRole: string;
+  authorizedAt: Date;
+  documentVersion: number;
+  contentHash: string;
 }
 
 export interface IDealDocument extends Document {
@@ -48,18 +72,24 @@ export interface IDealDocument extends Document {
   uploadedAt: Date;
   fileSize: number;
   mimeType: string;
+  contentHash?: string;
   status: DealDocumentStatus;
   isInternalOnly: boolean;
   allowedRoles: Array<'investor' | 'business_owner' | 'brand_owner' | 'broker' | 'admin' | 'super_admin'>;
   currentVersion: number;
   versions: IDocumentVersionInfo[];
   reviewerNotes?: string;
+  rejectionReason?: string;
   reviewedBy?: Types.ObjectId;
   reviewedAt?: Date;
+  approvedVersion?: number;
+  approvedContentHash?: string;
+  approvalHistory?: IDocumentApprovalRecord[];
   accessHistory: IDocumentAccessLog[];
   isLegallyCertified: boolean;
   legalDisclaimer: string;
   relatedDiligenceItem?: string;
+  additionalAuthorizedPillars?: IAdditionalAuthorizedPillar[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -71,6 +101,7 @@ const documentVersionSchema = new Schema<IDocumentVersionInfo>(
     storageKey: { type: String, required: true },
     fileSize: { type: Number, required: true },
     mimeType: { type: String, required: true },
+    contentHash: { type: String },
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     uploadedAt: { type: Date, default: Date.now },
     changeNote: { type: String, default: '' },
@@ -82,6 +113,8 @@ const accessLogSchema = new Schema<IDocumentAccessLog>(
   {
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     action: { type: String, enum: ['view', 'download'], required: true },
+    documentVersion: { type: Number },
+    contentHash: { type: String },
     timestamp: { type: Date, default: Date.now },
     ipAddress: { type: String, default: '' },
   },
@@ -128,6 +161,7 @@ const dealDocumentSchema = new Schema<IDealDocument>(
         'FRANCHISE_DISCLOSURE',
         'FINANCIAL',
         'AGREEMENT_DRAFT',
+        'EXECUTED_AGREEMENT',
         'IDENTITY_BUSINESS',
         'PROPERTY_LOCATION',
         'DUE_DILIGENCE_EVIDENCE',
@@ -153,6 +187,9 @@ const dealDocumentSchema = new Schema<IDealDocument>(
       type: String,
       required: true,
     },
+    contentHash: {
+      type: String,
+    },
     status: {
       type: String,
       enum: ['PENDING', 'SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'SUPERSEDED'],
@@ -177,6 +214,10 @@ const dealDocumentSchema = new Schema<IDealDocument>(
       type: String,
       default: '',
     },
+    rejectionReason: {
+      type: String,
+      default: '',
+    },
     reviewedBy: {
       type: Schema.Types.ObjectId,
       ref: 'User',
@@ -184,6 +225,23 @@ const dealDocumentSchema = new Schema<IDealDocument>(
     reviewedAt: {
       type: Date,
     },
+    approvedVersion: {
+      type: Number,
+    },
+    approvedContentHash: {
+      type: String,
+    },
+    approvalHistory: [
+      {
+        status: { type: String, required: true },
+        documentVersion: { type: Number, required: true },
+        contentHash: { type: String },
+        reviewedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        reviewedAt: { type: Date, default: Date.now },
+        reviewerNotes: { type: String, default: '' },
+        rejectionReason: { type: String, default: '' },
+      },
+    ],
     accessHistory: [accessLogSchema],
     isLegallyCertified: {
       type: Boolean,
@@ -198,6 +256,18 @@ const dealDocumentSchema = new Schema<IDealDocument>(
       type: String,
       default: '',
     },
+    additionalAuthorizedPillars: [
+      {
+        _id: false,
+        itemId: { type: String, required: true },
+        justification: { type: String, required: true },
+        authorizedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        authorizedByRole: { type: String, required: true },
+        authorizedAt: { type: Date, default: Date.now },
+        documentVersion: { type: Number, required: true },
+        contentHash: { type: String, required: true },
+      },
+    ],
   },
   {
     timestamps: true,

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { AdminBrokerPayoutsSection } from "@/components/AdminBrokerPayoutsSection";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -23,19 +24,64 @@ import {
   ExternalLink,
   Mail,
   MessageSquare,
+  Search,
+  Send,
+  Star,
+  Eye,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
-import { api } from "@/lib/api";
+import { EmailVerificationBanner } from "@/components/auth/EmailVerificationBanner";
+import { api, API_V1_URL } from "@/lib/api";
+import { downloadAuthorizedPdf, formatRazorpayModeLabel } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
+import { DashboardTabs } from "@/components/ui/DashboardTabs";
 
 export default function AdminDashboardPage() {
   const { user, isLoading } = useAuth();
   const router = useRouter();
 
   const [activeTab, setActiveTab] = useState<
-    "metrics" | "revenue" | "pipeline" | "introductions" | "leads" | "businesses" | "enquiries" | "users" | "audit" | "settings"
+    "metrics" | "revenue" | "payouts" | "pipeline" | "applications" | "introductions" | "leads" | "businesses" | "franchises" | "enquiries" | "users" | "audit" | "settings"
   >("metrics");
+  const [adminApplications, setAdminApplications] = useState<any[]>([]);
+  const [applicationsMeta, setApplicationsMeta] = useState<{
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  }>({ page: 1, limit: 15, total: 0, totalPages: 1 });
+  const [appStatusFilter, setAppStatusFilter] = useState<string>("All");
+  const [appAssignedFilter, setAppAssignedFilter] = useState<string>("all");
+  const [appSearch, setAppSearch] = useState<string>("");
+  const [appSearchApplied, setAppSearchApplied] = useState<string>("");
+  const [appPage, setAppPage] = useState<number>(1);
+  const [applicationsLoading, setApplicationsLoading] = useState<boolean>(false);
+  const [activeBrokers, setActiveBrokers] = useState<any[]>([]);
+  const [selectedAppBroker, setSelectedAppBroker] = useState<Record<string, string>>({});
+  const [brokerAssignNote, setBrokerAssignNote] = useState<Record<string, string>>({});
+  const [selectedIntroBroker, setSelectedIntroBroker] = useState<Record<string, string>>({});
+  const [adminAppActionLoadingId, setAdminAppActionLoadingId] = useState<string | null>(null);
+  const [franchisesList, setFranchisesList] = useState<any[]>([]);
+  const [franchisesMeta, setFranchisesMeta] = useState<{
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    pendingCount: number;
+  }>({ page: 1, limit: 10, total: 0, totalPages: 1, pendingCount: 0 });
+  const [franchiseStatusFilter, setFranchiseStatusFilter] = useState<string>("All");
+  const [franchiseSearch, setFranchiseSearch] = useState<string>("");
+  const [franchiseSearchApplied, setFranchiseSearchApplied] = useState<string>("");
+  const [franchisePage, setFranchisePage] = useState<number>(1);
+  const [franchisesLoading, setFranchisesLoading] = useState<boolean>(false);
+  const [franchiseReviewModal, setFranchiseReviewModal] = useState<{
+    listing: any;
+    mode: "APPROVE_ONLY" | "APPROVE_PUBLISH" | "PUBLISH_NOW" | "REQUEST_CORRECTIONS" | "REJECT";
+  } | null>(null);
+  const [franchiseReviewReason, setFranchiseReviewReason] = useState<string>("");
+  const [franchiseReviewError, setFranchiseReviewError] = useState<string | null>(null);
+  const [franchiseReviewSubmitting, setFranchiseReviewSubmitting] = useState<boolean>(false);
   const [metrics, setMetrics] = useState<any | null>(null);
   const [revenueMetrics, setRevenueMetrics] = useState<any | null>(null);
   const [deals, setDeals] = useState<any[]>([]);
@@ -47,10 +93,31 @@ export default function AdminDashboardPage() {
   const [enquiryNotes, setEnquiryNotes] = useState<{ [id: string]: string }>({});
   const [enquiryFilter, setEnquiryFilter] = useState<string>("All");
   const [usersList, setUsersList] = useState<any[]>([]);
+  const [userSearch, setUserSearch] = useState("");
+  const [userRoleFilter, setUserRoleFilter] = useState("All");
+  const [userStatusFilter, setUserStatusFilter] = useState("All");
+  const [isBrokerModalOpen, setIsBrokerModalOpen] = useState(false);
+  const [brokerForm, setBrokerForm] = useState({
+    fullName: "",
+    email: "",
+    phone: "",
+    status: "active",
+    setupMode: "invite" as "invite" | "password",
+    password: "",
+  });
+  const [brokerFormError, setBrokerFormError] = useState<string | null>(null);
+  const [brokerActionLoading, setBrokerActionLoading] = useState(false);
+  const [brokerStatusTarget, setBrokerStatusTarget] = useState<{
+    user: any;
+    nextStatus: "active" | "suspended";
+  } | null>(null);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [settings, setSettings] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [revenueActionBusy, setRevenueActionBusy] = useState<
+    "overdue" | "reconcile" | "commissions_csv" | "revenue_csv" | null
+  >(null);
 
   // New Lead Modal state
   const [isLeadModalOpen, setIsLeadModalOpen] = useState(false);
@@ -77,17 +144,18 @@ export default function AdminDashboardPage() {
     async function loadAdminData() {
       try {
         setLoading(true);
-        const [metRes, dealRes, leadRes, bizRes, userRes, auditRes, setRes, introRes, revRes, enqRes] = await Promise.all([
+        const [metRes, dealRes, leadRes, bizRes, userRes, auditRes, setRes, introRes, revRes, enqRes, brokerRes] = await Promise.all([
           api.get<any>("/admin/dashboard"),
           api.get<any[]>("/admin/deals"),
           api.get<any[]>("/admin/leads"),
           api.get<any[]>("/admin/businesses"),
-          api.get<any[]>("/admin/users"),
+          api.get<any[]>("/admin/users", { limit: 100 }),
           api.get<any[]>("/admin/audit-logs"),
           api.get<any>("/admin/settings"),
           api.get<any[]>("/introductions/admin/all"),
           api.get<any>("/admin/revenue/dashboard"),
           api.get<any[]>("/admin/enquiries", { limit: 100 }),
+          api.get<any[]>("/admin/brokers").catch(() => ({ success: false, data: [] })),
         ]);
 
         if (metRes.success && metRes.data) setMetrics(metRes.data);
@@ -100,6 +168,7 @@ export default function AdminDashboardPage() {
         if (introRes.success && introRes.data) setAdminIntroductions(introRes.data);
         if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
         if (enqRes.success && enqRes.data) setContactEnquiries(enqRes.data);
+        if (brokerRes?.success && Array.isArray(brokerRes.data)) setActiveBrokers(brokerRes.data);
       } catch (err) {
         console.error("Admin data load error:", err);
       } finally {
@@ -110,6 +179,7 @@ export default function AdminDashboardPage() {
     if (typeof window !== "undefined") {
       const urlTab = new URLSearchParams(window.location.search).get("tab");
       if (urlTab === "enquiries") setActiveTab("enquiries");
+      if (urlTab === "franchises") setActiveTab("franchises");
     }
 
     if (user && (user.role === "admin" || user.role === "super_admin")) {
@@ -209,6 +279,83 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const fetchAdminApplications = async (
+    page = appPage,
+    status = appStatusFilter,
+    assigned = appAssignedFilter,
+    search = appSearchApplied
+  ) => {
+    try {
+      setApplicationsLoading(true);
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: "15",
+      });
+      if (status && status !== "All") params.set("status", status);
+      if (assigned && assigned !== "all") params.set("assigned", assigned);
+      if (search.trim()) params.set("search", search.trim());
+
+      const res = await api.get<any>(`/applications/admin/all?${params.toString()}`);
+      if (res.success) {
+        setAdminApplications(Array.isArray(res.data) ? res.data : []);
+        if (res.meta) {
+          setApplicationsMeta({
+            page: res.meta.page ?? page,
+            limit: res.meta.limit ?? 15,
+            total: res.meta.total ?? 0,
+            totalPages: Math.max(1, res.meta.totalPages ?? 1),
+          });
+        }
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to load applications pipeline." });
+    } finally {
+      setApplicationsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (user && (user.role === "admin" || user.role === "super_admin")) {
+      fetchAdminApplications(appPage, appStatusFilter, appAssignedFilter, appSearchApplied);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, appPage, appStatusFilter, appAssignedFilter, appSearchApplied]);
+
+  const handleAdminAssignBroker = async (
+    entityType: "application" | "introduction",
+    entityId: string,
+    brokerId: string,
+    note?: string
+  ) => {
+    if (!brokerId) {
+      setFeedback({ type: "error", text: "Please select an active licensed broker first." });
+      return;
+    }
+    try {
+      setAdminAppActionLoadingId(entityId);
+      const res = await api.post<any>("/admin/assign-broker", {
+        entityType,
+        entityId,
+        brokerId,
+        note: note?.trim() || undefined,
+      });
+      if (res.success) {
+        setFeedback({ type: "success", text: res.message || "Broker assigned across linked workflow records." });
+        await Promise.all([
+          fetchAdminApplications(appPage, appStatusFilter, appAssignedFilter, appSearchApplied),
+          fetchAdminIntroductions(),
+          refreshAdminSummaryMetrics(),
+        ]);
+      } else {
+        setFeedback({ type: "error", text: res.message || "Failed to assign broker." });
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to assign broker." });
+    } finally {
+      setAdminAppActionLoadingId(null);
+    }
+  };
+
   const handleAdminRefund = async (txId: string) => {
     const reason = prompt("Enter reason for processing this customer refund:");
     if (!reason) return;
@@ -221,6 +368,251 @@ export default function AdminDashboardPage() {
       }
     } catch (err: any) {
       setFeedback({ type: "error", text: err.message || "Failed to process refund." });
+    }
+  };
+
+  const handleRunOverdueCheck = async () => {
+    setRevenueActionBusy("overdue");
+    try {
+      const res = await api.post<any>("/payments/admin/invoices/check-overdue", {});
+      if (res.success) {
+        setFeedback({
+          type: "success",
+          text: `Invoice lifecycle audit complete: ${res.data?.overdueMarked ?? res.data?.overdueFlagged ?? 0} flagged overdue, ${res.data?.upcomingRemindersSent ?? res.data?.dueRemindersSent ?? 0} due reminders, ${res.data?.overdueRemindersSent ?? 0} overdue reminders dispatched.`,
+        });
+        const revRes = await api.get<any>("/admin/revenue/dashboard");
+        if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
+      } else {
+        setFeedback({ type: "error", text: res.message || "Failed to run overdue check." });
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err?.message || "Failed to run overdue check." });
+    } finally {
+      setRevenueActionBusy(null);
+    }
+  };
+
+  const handleReconcileStaleOrders = async () => {
+    setRevenueActionBusy("reconcile");
+    try {
+      const res = await api.post<any>("/payments/admin/reconcile-stale", { maxAgeMinutes: 15 });
+      if (res.success) {
+        setFeedback({
+          type: "success",
+          text: `Stale order reconciliation: ${res.data?.scanned || 0} scanned, ${res.data?.reconciledPaid || 0} settled, ${res.data?.expiredReleased || 0} released, ${res.data?.skippedProviderError || 0} skipped (provider unavailable).`,
+        });
+        const revRes = await api.get<any>("/admin/revenue/dashboard");
+        if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
+      } else {
+        setFeedback({ type: "error", text: res.message || "Failed to reconcile stale pending orders." });
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err?.message || "Failed to reconcile stale pending orders." });
+    } finally {
+      setRevenueActionBusy(null);
+    }
+  };
+
+  const handleAdminVerifyOfflinePayment = async (paymentId: string, action: "VERIFY" | "REJECT") => {
+    try {
+      const res = await api.patch<any>(`/commissions/payments/${paymentId}/verify`, {
+        action,
+        notes: action === "VERIFY" ? "Verified by Admin Revenue Desk" : "Rejected by Admin Revenue Desk",
+      });
+      if (res.success) {
+        setFeedback({
+          type: "success",
+          text: action === "VERIFY" ? "Offline UTR payment verified." : "Offline UTR submission rejected.",
+        });
+        const revRes = await api.get<any>("/admin/revenue/dashboard");
+        if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to verify offline payment." });
+    }
+  };
+
+  const handleAdminInvoiceStatus = async (invoiceId: string, status: string) => {
+    try {
+      const res = await api.patch<any>(`/payments/admin/invoices/${invoiceId}/status`, { status });
+      if (res.success) {
+        setFeedback({ type: "success", text: `Invoice status updated to ${status}.` });
+        const revRes = await api.get<any>("/admin/revenue/dashboard");
+        if (revRes.success && revRes.data) setRevenueMetrics(revRes.data);
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to update invoice status." });
+    }
+  };
+
+  const handleDownloadCsvReport = async (
+    endpoint: string,
+    filename: string,
+    busyKey: "commissions_csv" | "revenue_csv"
+  ) => {
+    setRevenueActionBusy(busyKey);
+    try {
+      const blob = await api.fetchBlob(endpoint);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      setFeedback({ type: "success", text: `Downloaded ${filename}.` });
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err?.message || "CSV export failed." });
+    } finally {
+      setRevenueActionBusy(null);
+    }
+  };
+
+  const fetchAdminFranchises = async (
+    page = franchisePage,
+    status = franchiseStatusFilter,
+    search = franchiseSearchApplied
+  ) => {
+    try {
+      setFranchisesLoading(true);
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: "10",
+      });
+      if (status && status !== "All") params.set("status", status);
+      if (search.trim()) params.set("search", search.trim());
+
+      const res = await api.get<any>(`/admin/franchises?${params.toString()}`);
+      if (res.success) {
+        setFranchisesList(Array.isArray(res.data) ? res.data : []);
+        if (res.meta) {
+          setFranchisesMeta({
+            page: res.meta.page ?? page,
+            limit: res.meta.limit ?? 10,
+            total: res.meta.total ?? 0,
+            totalPages: Math.max(1, res.meta.totalPages ?? 1),
+            pendingCount: res.meta.pendingCount ?? 0,
+          });
+        }
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to load franchise listings review queue." });
+    } finally {
+      setFranchisesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (user && (user.role === "admin" || user.role === "super_admin")) {
+      fetchAdminFranchises(franchisePage, franchiseStatusFilter, franchiseSearchApplied);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, franchisePage, franchiseStatusFilter, franchiseSearchApplied]);
+
+  const refreshAdminSummaryMetrics = async () => {
+    try {
+      const metRes = await api.get<any>("/admin/dashboard");
+      if (metRes.success) setMetrics(metRes.data);
+    } catch {
+      // Non-blocking refresh
+    }
+  };
+
+  const openFranchiseReviewModal = (
+    listing: any,
+    mode: "APPROVE_ONLY" | "APPROVE_PUBLISH" | "PUBLISH_NOW" | "REQUEST_CORRECTIONS" | "REJECT"
+  ) => {
+    setFranchiseReviewModal({ listing, mode });
+    setFranchiseReviewReason("");
+    setFranchiseReviewError(null);
+  };
+
+  const handleConfirmFranchiseAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!franchiseReviewModal) return;
+
+    const { listing, mode } = franchiseReviewModal;
+    const trimmedReason = franchiseReviewReason.trim();
+
+    if ((mode === "REJECT" || mode === "REQUEST_CORRECTIONS") && !trimmedReason) {
+      setFranchiseReviewError(
+        mode === "REJECT"
+          ? "Please enter a rejection reason before submitting."
+          : "Please provide correction notes for the franchisor."
+      );
+      return;
+    }
+
+    setFranchiseReviewSubmitting(true);
+    setFranchiseReviewError(null);
+    try {
+      let res: any;
+      if (mode === "APPROVE_ONLY") {
+        res = await api.post(`/franchises/${listing._id}/review`, {
+          action: "APPROVE",
+          publishImmediately: false,
+        });
+      } else if (mode === "APPROVE_PUBLISH") {
+        res = await api.post(`/franchises/${listing._id}/review`, {
+          action: "APPROVE",
+          publishImmediately: true,
+        });
+      } else if (mode === "PUBLISH_NOW") {
+        res = await api.post(`/franchises/${listing._id}/publish`, {});
+      } else if (mode === "REQUEST_CORRECTIONS") {
+        res = await api.post(`/franchises/${listing._id}/review`, {
+          action: "REQUEST_CORRECTIONS",
+          correctionNotes: trimmedReason,
+        });
+      } else {
+        res = await api.post(`/franchises/${listing._id}/review`, {
+          action: "REJECT",
+          rejectionReason: trimmedReason,
+        });
+      }
+
+      if (res?.success) {
+        const successText =
+          mode === "APPROVE_ONLY"
+            ? `"${listing.opportunityTitle || listing.brandName}" approved (ready for franchisor or admin publish).`
+            : mode === "APPROVE_PUBLISH" || mode === "PUBLISH_NOW"
+            ? `"${listing.opportunityTitle || listing.brandName}" is now published on the live marketplace.`
+            : mode === "REQUEST_CORRECTIONS"
+            ? `Correction notes sent to "${listing.brandName}".`
+            : `"${listing.opportunityTitle || listing.brandName}" has been rejected.`;
+        setFeedback({ type: "success", text: successText });
+        setFranchiseReviewModal(null);
+        await Promise.all([
+          fetchAdminFranchises(franchisePage, franchiseStatusFilter, franchiseSearchApplied),
+          refreshAdminSummaryMetrics(),
+        ]);
+      }
+    } catch (err: any) {
+      setFranchiseReviewError(err.message || "Failed to process franchise listing review action.");
+    } finally {
+      setFranchiseReviewSubmitting(false);
+    }
+  };
+
+  const handleQuickFranchisePatch = async (listing: any, payload: { status?: string; isFeatured?: boolean }) => {
+    try {
+      const res = await api.patch(`/admin/franchises/${listing._id}/status`, payload);
+      if (res.success) {
+        setFeedback({
+          type: "success",
+          text:
+            typeof payload.isFeatured === "boolean"
+              ? `"${listing.brandName}" ${payload.isFeatured ? "marked as featured" : "removed from featured"}.`
+              : `Franchise listing status updated.`,
+        });
+        await Promise.all([
+          fetchAdminFranchises(franchisePage, franchiseStatusFilter, franchiseSearchApplied),
+          refreshAdminSummaryMetrics(),
+        ]);
+      }
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Failed to update listing." });
     }
   };
 
@@ -250,22 +642,36 @@ export default function AdminDashboardPage() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
+      <EmailVerificationBanner />
       {/* Top Banner */}
       <div className="bg-[#0B1220] text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-900/60 border border-blue-700/50 text-blue-300 text-xs font-semibold">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-900/60 border border-blue-700/50 text-blue-200 text-xs font-semibold">
             <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-            Executive Brokerage CRM & Operations Control Hub
+            Executive Brokerage CRM &amp; Operations Control Hub
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
             Brokerage Central: {user?.fullName}
           </h1>
-          <p className="text-slate-300 text-xs sm:text-sm max-w-xl">
+          <p className="text-slate-200 text-xs sm:text-sm max-w-xl">
             Real-time pipeline analytics, franchisee matching, FDD compliance reviews, and deal commission management.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {franchisesMeta.pendingCount > 0 && (
+            <button
+              onClick={() => {
+                setFranchiseStatusFilter("PENDING");
+                setFranchisePage(1);
+                setActiveTab("franchises");
+              }}
+              className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-4 py-2.5 rounded-xl text-xs shadow transition-all flex items-center gap-1.5"
+            >
+              <Clock className="w-4 h-4 text-amber-300" />
+              Review Pending Listings ({franchisesMeta.pendingCount})
+            </button>
+          )}
           <button
             onClick={() => setIsLeadModalOpen(true)}
             className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-xs shadow transition-all flex items-center gap-1.5"
@@ -277,36 +683,67 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 overflow-x-auto gap-2 text-xs font-semibold">
-        {[
+      <DashboardTabs
+        activeTab={activeTab}
+        onChange={(id) => setActiveTab(id as any)}
+        tabs={[
           { id: "metrics", label: "Executive Analytics", icon: TrendingUp },
           { id: "revenue", label: "Monetization & Revenue", icon: DollarSign },
+          { id: "payouts", label: "Broker Payouts", icon: ShieldCheck },
           { id: "pipeline", label: `Deal Pipeline (${deals.length})`, icon: DollarSign },
+          {
+            id: "applications",
+            label: "Applications Pipeline",
+            icon: Briefcase,
+            badge: applicationsMeta.total,
+            badgeTone: "amber",
+          },
           { id: "introductions", label: `Introduction Desk (${adminIntroductions.length})`, icon: ShieldCheck },
           { id: "leads", label: `CRM Leads (${leads.length})`, icon: Briefcase },
           { id: "enquiries", label: `Contact Queries (${contactEnquiries.length})`, icon: MessageSquare },
           { id: "businesses", label: `Brands Review (${businesses.length})`, icon: Building2 },
+          {
+            id: "franchises",
+            label: "Franchise Listings Review",
+            icon: FileCheck2,
+            badge: franchisesMeta.pendingCount,
+            badgeTone: "amber",
+          },
           { id: "users", label: `Users & Roles (${usersList.length})`, icon: Users },
           { id: "audit", label: `Audit Trail (${auditLogs.length})`, icon: ListOrdered },
           { id: "settings", label: "Brokerage Policies", icon: Settings },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 py-3 px-4 border-b-2 transition-all whitespace-nowrap ${
-                activeTab === tab.id
-                  ? "border-blue-600 text-blue-600 bg-blue-50/50 rounded-t-lg"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+        ]}
+      />
+
+      {feedback && (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-3 px-4 py-3 rounded-xl border text-xs font-semibold ${
+            feedback.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-red-50 border-red-200 text-red-800"
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-xs font-bold opacity-70 hover:opacity-100 px-2 py-0.5"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* TAB: BROKER PAYOUTS & COMPENSATION */}
+      {activeTab === "payouts" && (
+        <AdminBrokerPayoutsSection
+          isSuperAdmin={user?.role === "super_admin"}
+          brokers={usersList.filter((u: any) => u.role === "broker")}
+          deals={deals}
+          onFeedback={setFeedback}
+        />
+      )}
 
       {/* TAB 1: EXECUTIVE ANALYTICS */}
       {activeTab === "metrics" && (
@@ -315,31 +752,39 @@ export default function AdminDashboardPage() {
             <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
               <span className="text-xs font-medium text-slate-400 uppercase">Active Deal Pipeline</span>
               <div className="text-3xl font-extrabold text-navy-900">
-                {formatCurrency(metrics?.pipelineValue || 22500000)}
+                {formatCurrency(metrics?.crmPipeline?.pipelineValue ?? metrics?.pipelineValue ?? 0)}
               </div>
-              <p className="text-[11px] text-slate-500">{metrics?.activeDealsCount || 2} deals currently in negotiation</p>
-            </div>
-
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-medium text-slate-400 uppercase">Projected Commissions</span>
-              <div className="text-3xl font-extrabold text-emerald-600">
-                {formatCurrency(metrics?.projectedCommission || 1125000)}
-              </div>
-              <p className="text-[11px] text-slate-500">Based on default 5% brokerage rate</p>
-            </div>
-
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-medium text-slate-400 uppercase">Total Users</span>
-              <div className="text-3xl font-extrabold text-navy-900">{metrics?.totalUsers || 7}</div>
               <p className="text-[11px] text-slate-500">
-                {metrics?.totalBusinessOwners || 3} Franchisors • {metrics?.totalInvestors || 2} Investors
+                {metrics?.crmPipeline?.activeDealsCount ?? 0} active • {metrics?.crmPipeline?.completedDealsCount ?? 0} closed won
               </p>
             </div>
 
             <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-medium text-slate-400 uppercase">Published Franchises</span>
-              <div className="text-3xl font-extrabold text-navy-900">{metrics?.publishedFranchises || 3}</div>
-              <p className="text-[11px] text-slate-500">{metrics?.totalApplications || 2} investor applications</p>
+              <span className="text-xs font-medium text-slate-400 uppercase">Expected vs Earned Commission</span>
+              <div className="text-3xl font-extrabold text-emerald-600">
+                {formatCurrency(metrics?.crmPipeline?.earnedCommission ?? 0)}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Expected: {formatCurrency(metrics?.crmPipeline?.expectedCommission ?? metrics?.crmPipeline?.projectedCommission ?? 0)} (Default {((settings?.defaultCommissionRate || 0.05) * 100).toFixed(1)}%)
+              </p>
+            </div>
+
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
+              <span className="text-xs font-medium text-slate-400 uppercase">Received vs Outstanding</span>
+              <div className="text-2xl font-extrabold text-blue-700">
+                {formatCurrency(metrics?.crmPipeline?.receivedCommission ?? 0)}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Outstanding: {formatCurrency(metrics?.crmPipeline?.outstandingCommission ?? 0)} • Refunded: {formatCurrency(metrics?.crmPipeline?.refundedAmount ?? 0)}
+              </p>
+            </div>
+
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
+              <span className="text-xs font-medium text-slate-400 uppercase">Platform Network</span>
+              <div className="text-3xl font-extrabold text-navy-900">{metrics?.users?.total ?? 0}</div>
+              <p className="text-[11px] text-slate-500">
+                {metrics?.users?.businessOwners ?? 0} Brands • {metrics?.users?.investors ?? 0} Investors • {metrics?.verificationQueues?.publishedFranchises ?? 0} Listings
+              </p>
             </div>
           </div>
         </div>
@@ -350,59 +795,138 @@ export default function AdminDashboardPage() {
         <div className="space-y-8">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-3">
             <div>
-              <h3 className="text-lg font-bold text-navy-900">
-                Monetization & Revenue Desk (Razorpay Gateway & Ledger)
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="text-lg font-bold text-navy-900">
+                  Monetization &amp; Revenue Desk (Razorpay Gateway &amp; Ledger)
+                </h3>
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  Mode: {(revenueMetrics?.razorpayMode || "test").toUpperCase()}
+                </span>
+              </div>
               <p className="text-xs text-slate-500">
-                Segregated revenue tracking: actual captured payments, subscriptions, brokerage success fees, pending receivables, failed payments, and refunds.
+                Segregated online Razorpay &amp; offline UTR collections, commissions, invoices, credit notes, and webhook audit events.
               </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={revenueActionBusy !== null}
+                onClick={handleRunOverdueCheck}
+                className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 disabled:opacity-60 text-amber-800 border border-amber-200 text-xs font-bold"
+              >
+                {revenueActionBusy === "overdue" ? "Checking..." : "Check Overdue & Send Reminders"}
+              </button>
+              <button
+                type="button"
+                disabled={revenueActionBusy !== null}
+                onClick={handleReconcileStaleOrders}
+                className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-800 border border-indigo-200 text-xs font-bold"
+              >
+                {revenueActionBusy === "reconcile" ? "Reconciling..." : "Reconcile Stale Orders"}
+              </button>
+              <button
+                type="button"
+                disabled={revenueActionBusy !== null}
+                onClick={() =>
+                  handleDownloadCsvReport("/reports/commissions/csv", "dealbranzo-commissions.csv", "commissions_csv")
+                }
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 border border-slate-200 text-xs font-bold"
+              >
+                {revenueActionBusy === "commissions_csv" ? "Exporting..." : "Commissions CSV"}
+              </button>
+              <button
+                type="button"
+                disabled={revenueActionBusy !== null}
+                onClick={() =>
+                  handleDownloadCsvReport("/reports/revenue/csv", "dealbranzo-revenue.csv", "revenue_csv")
+                }
+                className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 border border-slate-200 text-xs font-bold"
+              >
+                {revenueActionBusy === "revenue_csv" ? "Exporting..." : "Revenue CSV"}
+              </button>
             </div>
           </div>
 
           {/* Revenue Breakdown Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-bold text-slate-400 uppercase">Actual Captured Revenue</span>
-              <div className="text-3xl font-black text-emerald-600">
-                {formatCurrency(revenueMetrics?.capturedRevenueINR || 0)}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1.5">
+              <span className="text-xs font-bold text-slate-400 uppercase">Online Gateway Collections</span>
+              <div className="text-2xl font-black text-emerald-600">
+                {formatCurrency(revenueMetrics?.onlineCollectionINR ?? revenueMetrics?.capturedRevenueINR ?? 0)}
               </div>
               <p className="text-[11px] text-slate-500">
-                Verified digital payouts & settlements
+                Offline UTR Verified: {formatCurrency(revenueMetrics?.offlineCollectionINR || 0)}
               </p>
             </div>
 
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-bold text-slate-400 uppercase">Subscription MRR</span>
-              <div className="text-3xl font-black text-blue-600">
-                {formatCurrency(revenueMetrics?.subscriptionRevenueINR || 0)}
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1.5">
+              <span className="text-xs font-bold text-slate-400 uppercase">Subscription &amp; Featured</span>
+              <div className="text-2xl font-black text-blue-600">
+                {formatCurrency((revenueMetrics?.subscriptionRevenueINR || 0) + (revenueMetrics?.featuredListingRevenueINR || 0))}
               </div>
               <p className="text-[11px] text-slate-500">
-                {revenueMetrics?.activeSubscriptionsCount || 0} active franchisor & investor tiers
+                {revenueMetrics?.activeSubscriptionsCount || 0} active subs &bull; {revenueMetrics?.activeFeaturedListingsCount || 0} boosted
               </p>
             </div>
 
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-bold text-slate-400 uppercase">Brokerage Success Fees</span>
-              <div className="text-3xl font-black text-indigo-600">
-                {formatCurrency(revenueMetrics?.brokerageRevenueINR || 0)}
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1.5">
+              <span className="text-xs font-bold text-slate-400 uppercase">Earned vs Outstanding Fee</span>
+              <div className="text-2xl font-black text-indigo-600">
+                {formatCurrency(revenueMetrics?.earnedCommissionINR ?? revenueMetrics?.brokerageRevenueINR ?? 0)}
               </div>
               <p className="text-[11px] text-slate-500">
-                Projected: {formatCurrency(revenueMetrics?.projectedCommissionsINR || 0)}
+                Outstanding: <strong className="text-amber-600">{formatCurrency(revenueMetrics?.outstandingCommissionINR || 0)}</strong>
               </p>
             </div>
 
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-              <span className="text-xs font-bold text-slate-400 uppercase">Pending & Refunds</span>
-              <div className="text-2xl font-black text-slate-700">
-                <span className="text-amber-600">{formatCurrency(revenueMetrics?.pendingRevenueINR || 0)}</span>
-                <span className="text-xs font-normal text-slate-400 mx-1">/</span>
-                <span className="text-rose-600 text-lg">-{formatCurrency(revenueMetrics?.refundedRevenueINR || 0)}</span>
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1.5">
+              <span className="text-xs font-bold text-slate-400 uppercase">Risk &amp; Verification Queue</span>
+              <div className="text-lg font-black text-slate-800">
+                <span className="text-amber-600">{revenueMetrics?.pendingVerificationCount || 0} UTR</span>
+                <span className="text-slate-300 mx-1">/</span>
+                <span className="text-rose-600">{revenueMetrics?.overdueInvoicesCount || 0} Overdue</span>
               </div>
               <p className="text-[11px] text-slate-500">
-                Pending receivables • Total refunds processed
+                Failed Tx: {revenueMetrics?.failedPaymentsCount || 0} &bull; Refunded: {formatCurrency(revenueMetrics?.refundedRevenueINR || 0)}
               </p>
             </div>
           </div>
+
+          {/* Pending Offline UTR Verification Desk */}
+          {Array.isArray(revenueMetrics?.pendingOfflinePayments) && revenueMetrics.pendingOfflinePayments.length > 0 && (
+            <div className="bg-amber-50/40 rounded-2xl border border-amber-200 p-5 space-y-3">
+              <h4 className="text-sm font-bold text-amber-900">Pending Offline / UTR Commission Verifications</h4>
+              <div className="divide-y divide-amber-200/60 bg-white rounded-xl border border-amber-200 overflow-hidden">
+                {revenueMetrics.pendingOfflinePayments.map((cp: any) => (
+                  <div key={cp._id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs">
+                    <div>
+                      <span className="font-mono font-bold text-slate-900">{cp.paymentReference}</span>
+                      <span className="text-slate-500 ml-2">
+                        {cp.agreement?.agreementNumber || "Commission"} &bull; {cp.paymentMethod}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-slate-900">{formatCurrency(cp.amount || 0)}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleAdminVerifyOfflinePayment(cp._id, "VERIFY")}
+                        className="px-2.5 py-1 rounded bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-500"
+                      >
+                        Verify Receipt
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAdminVerifyOfflinePayment(cp._id, "REJECT")}
+                        className="px-2.5 py-1 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Payment Transactions Registry */}
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm space-y-4 p-6">
@@ -450,14 +974,41 @@ export default function AdminDashboardPage() {
                           <StatusBadge status={tx.status} />
                         </td>
                         <td className="px-4 py-3">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${tx.isSandbox ? "bg-amber-50 text-amber-700 border border-amber-200" : "bg-emerald-50 text-emerald-700 border border-emerald-200"}`}>
-                            {tx.isSandbox ? "Sandbox" : "Razorpay Live"}
-                          </span>
+                          {(() => {
+                            const modeLabel = formatRazorpayModeLabel(tx);
+                            const badgeClass =
+                              modeLabel === "Sandbox"
+                                ? "bg-amber-50 text-amber-700 border border-amber-200"
+                                : modeLabel === "Razorpay Test"
+                                  ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
+                                  : modeLabel === "Razorpay Live"
+                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                    : "bg-slate-100 text-slate-600 border border-slate-200";
+                            return (
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${badgeClass}`}>
+                                {modeLabel}
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="px-4 py-3 text-slate-500">
                           {formatDate(tx.createdAt)}
                         </td>
-                        <td className="px-4 py-3 text-right">
+                        <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                          {["captured", "partially_refunded", "refunded"].includes(tx.status) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadAuthorizedPdf(
+                                  `/payments/transactions/${tx._id}/receipt/pdf`,
+                                  `${tx.receiptNumber || tx.transactionReference}-receipt.pdf`
+                                ).catch((e) => setFeedback({ type: "error", text: e.message }))
+                              }
+                              className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                            >
+                              Receipt PDF
+                            </button>
+                          )}
                           {tx.status === "captured" && (
                             <button
                               onClick={() => handleAdminRefund(tx._id)}
@@ -476,6 +1027,105 @@ export default function AdminDashboardPage() {
                 </table>
               </div>
             )}
+          </div>
+
+          {/* Invoices Management & Webhook Audit Log */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-3">
+              <div>
+                <h4 className="text-sm font-bold text-navy-900">Recent Platform Invoices &amp; Credit Notes</h4>
+                <p className="text-xs text-slate-500">Download official PDFs or update invoice lifecycle statuses</p>
+              </div>
+              {(!revenueMetrics?.recentInvoices || revenueMetrics.recentInvoices.length === 0) ? (
+                <p className="text-xs text-slate-400 py-6 text-center">No invoices recorded yet.</p>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto">
+                  {revenueMetrics.recentInvoices.map((inv: any) => (
+                    <div key={inv._id} className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-slate-100 bg-slate-50 text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-navy-900">{inv.invoiceNumber}</span>
+                        <span className="ml-2 text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-100 text-blue-700">
+                          {inv.status}
+                        </span>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          Total: {formatCurrency(inv.totalAmount || 0)} &bull; Due: {formatCurrency(inv.outstandingBalance || 0)}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {inv.status === "draft" && (
+                          <button
+                            type="button"
+                            onClick={() => handleAdminInvoiceStatus(inv._id, "issued")}
+                            className="px-2 py-1 rounded bg-blue-600 text-white text-[10px] font-bold"
+                          >
+                            Issue
+                          </button>
+                        )}
+                        {!["paid", "cancelled", "void", "credit_note"].includes(inv.status) && (
+                          <button
+                            type="button"
+                            onClick={() => handleAdminInvoiceStatus(inv._id, "cancelled")}
+                            className="px-2 py-1 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadAuthorizedPdf(
+                              `/payments/invoices/${inv._id}/pdf`,
+                              `${inv.invoiceNumber}.pdf`
+                            ).catch((e) => setFeedback({ type: "error", text: e.message }))
+                          }
+                          className="px-2 py-1 rounded bg-white border border-slate-200 text-[10px] font-bold"
+                        >
+                          PDF
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-sm font-bold text-navy-900">Razorpay Webhook Event Audit</h4>
+                  <p className="text-xs text-slate-500">
+                    Processed: {revenueMetrics?.webhooksProcessedCount || 0} &bull; Failed: {revenueMetrics?.webhooksFailedCount || 0}
+                  </p>
+                </div>
+              </div>
+              {(!revenueMetrics?.recentWebhooks || revenueMetrics.recentWebhooks.length === 0) ? (
+                <p className="text-xs text-slate-400 py-6 text-center">No Razorpay webhook events logged yet.</p>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto">
+                  {revenueMetrics.recentWebhooks.map((wh: any) => (
+                    <div key={wh._id} className="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-100 bg-slate-50 text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-slate-800">{wh.eventType}</span>
+                        <div className="text-[10px] text-slate-500 font-mono">
+                          {wh.eventId} {wh.gatewayOrderId ? `• ${wh.gatewayOrderId}` : ""}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                          wh.processingStatus === "processed"
+                            ? "bg-emerald-100 text-emerald-700"
+                            : wh.processingStatus === "failed"
+                            ? "bg-rose-100 text-rose-700"
+                            : "bg-amber-100 text-amber-700"
+                        }`}
+                      >
+                        {wh.processingStatus}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -551,6 +1201,327 @@ export default function AdminDashboardPage() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* TAB: APPLICATIONS PIPELINE & BROKER ASSIGNMENT */}
+      {activeTab === "applications" && (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-lg font-bold text-navy-900">
+                Investor Applications &amp; Broker Assignment Pipeline
+              </h3>
+              <p className="text-xs text-slate-500">
+                Monitor marketplace enquiries, linked CRM leads, mutual consent introductions, and active broker assignments.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => fetchAdminApplications(appPage, appStatusFilter, appAssignedFilter, appSearchApplied)}
+              className="px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 self-start sm:self-auto"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh Queue
+            </button>
+          </div>
+
+          {/* Search & Filters */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setAppPage(1);
+                setAppSearchApplied(appSearch);
+              }}
+              className="flex flex-1 gap-2"
+            >
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={appSearch}
+                  onChange={(e) => setAppSearch(e.target.value)}
+                  placeholder="Search reference #, city, or brand..."
+                  className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-200"
+                />
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-slate-900 text-white text-xs font-bold rounded-xl"
+              >
+                Search
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={appStatusFilter}
+                onChange={(e) => {
+                  setAppPage(1);
+                  setAppStatusFilter(e.target.value);
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
+              >
+                <option value="All">All Statuses</option>
+                <option value="submitted">Submitted</option>
+                <option value="NEW">New</option>
+                <option value="shortlisted">Shortlisted</option>
+                <option value="ASSIGNED">Assigned</option>
+                <option value="under_review">Under Review</option>
+                <option value="approved_for_deal">Approved for Deal</option>
+                <option value="rejected">Rejected</option>
+              </select>
+
+              <select
+                value={appAssignedFilter}
+                onChange={(e) => {
+                  setAppPage(1);
+                  setAppAssignedFilter(e.target.value);
+                }}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold"
+              >
+                <option value="all">All Assignments</option>
+                <option value="unassigned">Unassigned Only</option>
+                <option value="assigned">Assigned Only</option>
+              </select>
+            </div>
+          </div>
+
+          {applicationsLoading ? (
+            <div className="bg-white p-10 rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
+              Loading applications workflow...
+            </div>
+          ) : adminApplications.length === 0 ? (
+            <div className="bg-white p-10 rounded-2xl border border-slate-200 text-center text-sm text-slate-500">
+              No franchise applications match the current filters.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {adminApplications.map((app) => {
+                const currentBrokerId =
+                  selectedAppBroker[app._id] ?? app.assignedBroker?._id ?? "";
+                const leadSummary = app.leadSummary;
+                const introSummary = app.introductionSummary;
+                const dealSummary = app.dealSummary;
+                const roomSummary = app.dealRoomSummary;
+                const isBusy = adminAppActionLoadingId === app._id;
+
+                return (
+                  <div
+                    key={app._id}
+                    className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200">
+                            {app.referenceNumber}
+                          </span>
+                          <h4 className="text-base font-bold text-navy-900">
+                            {app.franchise?.brandName || app.brandName || "Franchise Opportunity"}
+                          </h4>
+                          <span className="text-xs font-semibold text-slate-500">
+                            • City: {app.proposedLocationCity}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Investor: <strong className="text-slate-800">{app.investorUser?.fullName || app.investorProfile?.fullName || "Investor"}</strong>{" "}
+                          ({app.investorUser?.email || "N/A"}) • Budget:{" "}
+                          <strong className="text-slate-800">{formatCurrency(app.investmentBudget || 0)}</strong>
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {app.unifiedStatus && (
+                          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            {app.unifiedStatus}
+                          </span>
+                        )}
+                        <StatusBadge status={app.status} />
+                      </div>
+                    </div>
+
+                    {/* Linked Lifecycle Entities */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                      <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">CRM Lead</span>
+                        {leadSummary ? (
+                          <span className="font-semibold text-emerald-700">
+                            {leadSummary.status ? `${leadSummary.status} • ` : ""}
+                            {leadSummary.qualificationStatus || "Linked"}
+                          </span>
+                        ) : (
+                          <span className="text-amber-700 font-semibold">Pending Link</span>
+                        )}
+                      </div>
+
+                      <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">Introduction</span>
+                        {introSummary ? (
+                          <span className="font-semibold text-slate-800">
+                            {introSummary.referenceNumber} ({introSummary.status})
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">Not Initiated</span>
+                        )}
+                      </div>
+
+                      <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">Brokerage Deal</span>
+                        {dealSummary ? (
+                          <div className="space-y-1">
+                            <span className="font-semibold text-blue-700 block">
+                              {dealSummary.stage} (
+                              {dealSummary.dealValue === null || dealSummary.dealValue === undefined
+                                ? "Not Recorded"
+                                : formatCurrency(dealSummary.dealValue)}
+                              )
+                            </span>
+                            {(dealSummary.stage === "CLOSED_WON" || roomSummary?.stage === "deal_finalized") && (
+                              <Link
+                                href={`/dashboard/brokerage?createCommissionDealId=${dealSummary._id}`}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 hover:underline"
+                              >
+                                Create Commission Agreement →
+                              </Link>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-500">Not Converted Yet</span>
+                        )}
+                      </div>
+
+                      <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold uppercase text-slate-500 block">Deal Room</span>
+                        {roomSummary ? (
+                          <Link
+                            href={`/deal-room/${roomSummary._id}`}
+                            className="font-bold text-emerald-700 hover:underline inline-flex items-center gap-1"
+                          >
+                            {roomSummary.stage === "deal_finalized" || roomSummary.finalExecutionStatus === "approved"
+                              ? "Finalized"
+                              : roomSummary.stage === "commercially_confirmed"
+                              ? "Commercially Confirmed"
+                              : roomSummary.stage
+                              ? roomSummary.stage.replace(/_/g, " ")
+                              : "Active"}{" "}
+                            ({roomSummary.ndaStatus || "pending"} NDA) <ExternalLink className="w-3 h-3" />
+                          </Link>
+                        ) : (
+                          <span className="text-slate-500">
+                            {app.dealRoomEligible ? "Eligible to Open" : "Gated on Consent & Broker"}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Active Broker Assignment Control */}
+                    <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+                      <div className="space-y-0.5">
+                        <span className="font-bold text-slate-800 block">
+                          Assigned Licensed Broker:{" "}
+                          <span className={app.assignedBroker ? "text-blue-700" : "text-amber-700"}>
+                            {app.assignedBroker?.fullName || "Unassigned"}
+                          </span>
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          Only active users with role <code>broker</code> appear here. Assigning syncs Lead, Intro, Deal &amp; Deal Room.
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {dealSummary?.stage === "CLOSED_WON" || roomSummary?.stage === "deal_finalized" ? (
+                          <span className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 font-semibold">
+                            Broker reassignment locked after deal finalization
+                          </span>
+                        ) : (
+                          <>
+                            <select
+                              value={currentBrokerId}
+                              onChange={(e) =>
+                                setSelectedAppBroker((prev) => ({ ...prev, [app._id]: e.target.value }))
+                              }
+                              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-semibold"
+                            >
+                              <option value="">-- Select Active Broker --</option>
+                              {activeBrokers.map((b) => (
+                                <option key={b._id} value={b._id}>
+                                  {b.fullName} ({b.email})
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="text"
+                              value={brokerAssignNote[app._id] || ""}
+                              onChange={(e) =>
+                                setBrokerAssignNote((prev) => ({ ...prev, [app._id]: e.target.value }))
+                              }
+                              placeholder="Assignment / reassignment note..."
+                              className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy || !currentBrokerId}
+                              onClick={() =>
+                                handleAdminAssignBroker(
+                                  "application",
+                                  app._id,
+                                  currentBrokerId,
+                                  brokerAssignNote[app._id]
+                                )
+                              }
+                              className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl disabled:opacity-50"
+                            >
+                              {isBusy ? "Saving..." : app.assignedBroker ? "Reassign Broker" : "Assign Broker"}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {app.dealRoomEligible && !roomSummary?._id && introSummary?._id && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleAdminCreateDealRoom(introSummary._id)}
+                          className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-sm"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Initialize Authorized Deal Room
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {applicationsMeta.totalPages > 1 && (
+                <div className="flex items-center justify-between pt-2 text-xs text-slate-600">
+                  <span>
+                    Page {applicationsMeta.page} of {applicationsMeta.totalPages} ({applicationsMeta.total} total)
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={appPage <= 1}
+                      onClick={() => setAppPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-bold disabled:opacity-50"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      disabled={appPage >= applicationsMeta.totalPages}
+                      onClick={() => setAppPage((p) => p + 1)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-bold disabled:opacity-50"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -665,10 +1636,52 @@ export default function AdminDashboardPage() {
                       </div>
                     </div>
 
-                    {/* Admin Mediation Notes Form */}
-                    <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2 text-xs">
+                    {/* Assigned Broker Control & Admin Mediation Notes Form */}
+                    <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-700">
+                          Assigned Broker:{" "}
+                          <span className={intro.assignedBroker ? "text-blue-700" : "text-amber-700"}>
+                            {intro.assignedBroker?.fullName || "Unassigned"}
+                          </span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={selectedIntroBroker[intro._id] ?? intro.assignedBroker?._id ?? intro.assignedBroker ?? ""}
+                            onChange={(e) =>
+                              setSelectedIntroBroker((prev) => ({ ...prev, [intro._id]: e.target.value }))
+                            }
+                            className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                          >
+                            <option value="">-- Select Active Broker --</option>
+                            {activeBrokers.map((b) => (
+                              <option key={b._id} value={b._id}>
+                                {b.fullName}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={
+                              adminAppActionLoadingId === intro._id ||
+                              !(selectedIntroBroker[intro._id] ?? intro.assignedBroker?._id ?? intro.assignedBroker)
+                            }
+                            onClick={() =>
+                              handleAdminAssignBroker(
+                                "introduction",
+                                intro._id,
+                                selectedIntroBroker[intro._id] ?? intro.assignedBroker?._id ?? intro.assignedBroker
+                              )
+                            }
+                            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs disabled:opacity-50"
+                          >
+                            Assign Broker
+                          </button>
+                        </div>
+                      </div>
+
                       <label className="block text-[11px] font-bold text-slate-700 uppercase">
-                        Brokerage Mediation Notes & Observations
+                        Brokerage Mediation Notes &amp; Observations
                       </label>
                       <div className="flex gap-2">
                         <input
@@ -692,13 +1705,19 @@ export default function AdminDashboardPage() {
                     {/* Actions */}
                     <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
                       {intro.status === "MUTUALLY_ACCEPTED" && (
-                        <button
-                          onClick={() => handleAdminCreateDealRoom(intro._id)}
-                          className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shadow-sm"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Initialize Authorized Deal Room
-                        </button>
+                        intro.assignedBroker ? (
+                          <button
+                            onClick={() => handleAdminCreateDealRoom(intro._id)}
+                            className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shadow-sm"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Initialize Authorized Deal Room
+                          </button>
+                        ) : (
+                          <span className="px-3 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-xs font-semibold">
+                            Assign an active broker above before initializing a Deal Room
+                          </span>
+                        )
                       )}
 
                       {intro.status === "DEAL_ROOM_CREATED" && intro.dealRoom && (
@@ -777,7 +1796,7 @@ export default function AdminDashboardPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <StatusBadge status={biz.approvalStatus} />
-                    {biz.approvalStatus !== "approved" && (
+                    {!["approved", "APPROVED"].includes(String(biz.approvalStatus || "")) && (
                       <button
                         onClick={() => handleUpdateBusinessStatus(biz._id, "approved")}
                         className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-1.5 rounded-lg"
@@ -792,6 +1811,331 @@ export default function AdminDashboardPage() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* TAB: FRANCHISE LISTINGS REVIEW */}
+      {activeTab === "franchises" && (
+        <div className="space-y-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+            <div>
+              <div className="flex items-center gap-2.5">
+                <h3 className="text-lg font-bold text-navy-900">Franchise Listings Compliance Review</h3>
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                  {franchisesMeta.pendingCount} Pending Review
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Review submitted franchise opportunities, verify associated brand approval, and control marketplace publication.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setFranchisePage(1);
+                  setFranchiseSearchApplied(franchiseSearch);
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Search brand, title..."
+                    value={franchiseSearch}
+                    onChange={(e) => setFranchiseSearch(e.target.value)}
+                    className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-white w-48 sm:w-56"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
+                >
+                  Search
+                </button>
+              </form>
+
+              <button
+                type="button"
+                onClick={() => fetchAdminFranchises(franchisePage, franchiseStatusFilter, franchiseSearchApplied)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${franchisesLoading ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          {/* Status Filter Strip */}
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              { id: "All", label: "All Listings" },
+              { id: "PENDING", label: `Pending Review (${franchisesMeta.pendingCount})` },
+              { id: "SUBMITTED", label: "Submitted" },
+              { id: "UNDER_REVIEW", label: "Under Review / Corrections" },
+              { id: "APPROVED", label: "Approved (Unpublished)" },
+              { id: "PUBLISHED", label: "Published Live" },
+              { id: "REJECTED", label: "Rejected" },
+              { id: "DRAFT", label: "Draft" },
+            ].map((filterOpt) => (
+              <button
+                key={filterOpt.id}
+                type="button"
+                onClick={() => {
+                  setFranchiseStatusFilter(filterOpt.id);
+                  setFranchisePage(1);
+                }}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
+                  franchiseStatusFilter === filterOpt.id
+                    ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                    : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                }`}
+              >
+                {filterOpt.label}
+              </button>
+            ))}
+          </div>
+
+          {franchisesLoading ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-500 font-medium">
+              Loading franchise listings...
+            </div>
+          ) : franchisesList.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-2">
+              <FileCheck2 className="w-8 h-8 text-slate-400 mx-auto" />
+              <h4 className="text-sm font-bold text-navy-900">No franchise listings match this filter</h4>
+              <p className="text-xs text-slate-500">Try clearing search terms or switching to All Listings.</p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {franchisesList.map((item) => {
+                const statusUpper = String(item.status || "DRAFT").toUpperCase();
+                const isPublished = statusUpper === "PUBLISHED";
+                const isApproved = statusUpper === "APPROVED";
+                const isRejected = statusUpper === "REJECTED";
+                const isDraft = statusUpper === "DRAFT";
+                const isArchived = statusUpper === "ARCHIVED";
+                const brandStatus = String(item.business?.approvalStatus || "unknown");
+                const isBrandApproved = ["approved", "APPROVED"].includes(brandStatus);
+                const canApproveOrReject = !isDraft && !isArchived && !isPublished;
+
+                return (
+                  <div
+                    key={item._id}
+                    className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-sm"
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600">
+                            {item.brandName} • {item.category}
+                          </span>
+                          {item.isFeatured && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                              <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
+                              Featured
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="text-base font-extrabold text-navy-900">
+                          {item.opportunityTitle || item.tagline || `${item.brandName} Franchise Opportunity`}
+                        </h4>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                          <span>
+                            Brand Entity:{" "}
+                            <strong className="text-slate-700">
+                              {item.business?.businessName || item.business?.legalBusinessName || item.brandName}
+                            </strong>
+                          </span>
+                          <span>•</span>
+                          <span className="inline-flex items-center gap-1">
+                            Brand KYC:{" "}
+                            <StatusBadge status={brandStatus} showDot={false} />
+                          </span>
+                          <span>•</span>
+                          <span>
+                            Owner: {item.ownerUser?.fullName || "Franchisor"} ({item.ownerUser?.email || "—"})
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <StatusBadge status={item.status} />
+                      </div>
+                    </div>
+
+                    {!isBrandApproved && (
+                      <div className="bg-amber-50 border border-amber-200 text-amber-900 px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2">
+                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>
+                          Associated Brand Profile is currently <strong>{brandStatus}</strong>. Brand approval is required before this listing can be approved or published.
+                        </span>
+                      </div>
+                    )}
+
+                    {item.summary && (
+                      <p className="text-xs text-slate-600 leading-relaxed">{item.summary}</p>
+                    )}
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 p-3.5 rounded-xl border border-slate-100">
+                      <div>
+                        <span className="text-[11px] text-slate-400 block">Investment Range</span>
+                        <span className="font-bold text-navy-900">
+                          {formatCurrency(item.totalInvestmentMin || 0)} – {formatCurrency(item.totalInvestmentMax || 0)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-400 block">Franchise Fee</span>
+                        <span className="font-bold text-navy-900">{formatCurrency(item.initialFranchiseFee || 0)}</span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-400 block">Model &amp; Royalty</span>
+                        <span className="font-bold text-navy-900">
+                          {item.businessModel || item.franchiseModelType || "FOFO"} • {item.royaltyPercentage ?? 0}%
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[11px] text-slate-400 block">Locations / Space</span>
+                        <span className="font-bold text-navy-900 truncate block">
+                          {(item.availableTerritories?.length ? item.availableTerritories : item.targetLocations)?.join(", ") || "Pan-India"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {item.rejectionReason && (
+                      <div className="bg-rose-50 border border-rose-200 text-rose-800 p-3 rounded-xl text-xs">
+                        <strong>Rejection Reason:</strong> {item.rejectionReason}
+                      </div>
+                    )}
+
+                    {item.correctionNotes && (
+                      <div className="bg-amber-50 border border-amber-200 text-amber-800 p-3 rounded-xl text-xs">
+                        <strong>Correction Notes:</strong> {item.correctionNotes}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                      <span className="text-[11px] text-slate-400">
+                        Listing ID: <span className="font-mono">{item._id}</span>
+                        {item.publishedAt ? ` • Published ${formatDate(item.publishedAt)}` : ""}
+                      </span>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canApproveOrReject && !isApproved && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openFranchiseReviewModal(item, "APPROVE_ONLY")}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Approve Only
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openFranchiseReviewModal(item, "APPROVE_PUBLISH")}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              Approve &amp; Publish
+                            </button>
+                          </>
+                        )}
+
+                        {isApproved && (
+                          <button
+                            type="button"
+                            onClick={() => openFranchiseReviewModal(item, "PUBLISH_NOW")}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            Publish Now
+                          </button>
+                        )}
+
+                        {canApproveOrReject && (
+                          <button
+                            type="button"
+                            onClick={() => openFranchiseReviewModal(item, "REQUEST_CORRECTIONS")}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-semibold"
+                          >
+                            Request Corrections
+                          </button>
+                        )}
+
+                        {canApproveOrReject && !isRejected && (
+                          <button
+                            type="button"
+                            onClick={() => openFranchiseReviewModal(item, "REJECT")}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            Reject
+                          </button>
+                        )}
+
+                        {isPublished && (
+                          <>
+                            <Link
+                              href={`/franchises/${item._id}`}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Marketplace
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickFranchisePatch(item, { isFeatured: !item.isFeatured })}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold"
+                            >
+                              <Star className="w-3.5 h-3.5" />
+                              {item.isFeatured ? "Unfeature" : "Feature"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickFranchisePatch(item, { status: "archived" })}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 text-xs font-semibold"
+                            >
+                              Archive
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Pagination */}
+          {franchisesMeta.totalPages > 1 && (
+            <div className="flex items-center justify-between pt-2 text-xs text-slate-600">
+              <span>
+                Showing page {franchisesMeta.page} of {franchisesMeta.totalPages} ({franchisesMeta.total} total listings)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={franchisesMeta.page <= 1}
+                  onClick={() => setFranchisePage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-50 font-semibold"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={franchisesMeta.page >= franchisesMeta.totalPages}
+                  onClick={() => setFranchisePage((p) => Math.min(franchisesMeta.totalPages, p + 1))}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-50 font-semibold"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -905,42 +2249,421 @@ export default function AdminDashboardPage() {
       )}
 
       {/* TAB 5: USERS & ROLES */}
-      {activeTab === "users" && (
-        <div className="space-y-6">
-          <div className="border-b border-slate-100 pb-3">
-            <h3 className="text-lg font-bold text-navy-900">User Management</h3>
-            <p className="text-xs text-slate-500">Platform users across all stakeholder roles</p>
-          </div>
+      {activeTab === "users" && (() => {
+        const isSuperAdmin = user?.role === "super_admin";
+        const activeBrokerCount = usersList.filter((u) => u.role === "broker" && u.status === "active").length;
+        const totalBrokerCount = usersList.filter((u) => u.role === "broker").length;
+        const filteredUsers = usersList.filter((u) => {
+          const matchesRole = userRoleFilter === "All" || u.role === userRoleFilter;
+          const matchesStatus = userStatusFilter === "All" || u.status === userStatusFilter;
+          const q = userSearch.trim().toLowerCase();
+          const matchesSearch =
+            !q ||
+            (u.fullName || "").toLowerCase().includes(q) ||
+            (u.email || "").toLowerCase().includes(q) ||
+            (u.phone || "").toLowerCase().includes(q);
+          return matchesRole && matchesStatus && matchesSearch;
+        });
 
-          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
-            <table className="min-w-full divide-y divide-slate-200 text-xs">
-              <thead className="bg-slate-50 text-slate-500 uppercase font-semibold">
-                <tr>
-                  <th className="px-6 py-3 text-left">User</th>
-                  <th className="px-6 py-3 text-left">Role</th>
-                  <th className="px-6 py-3 text-left">Status</th>
-                  <th className="px-6 py-3 text-left">Registered</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {usersList.map((u) => (
-                  <tr key={u._id} className="hover:bg-slate-50">
-                    <td className="px-6 py-4 font-semibold text-navy-900">
-                      {u.fullName}
-                      <span className="block text-slate-400 font-normal">{u.email}</span>
-                    </td>
-                    <td className="px-6 py-4 capitalize font-medium">{u.role.replace("_", " ")}</td>
-                    <td className="px-6 py-4">
-                      <StatusBadge status={u.status} />
-                    </td>
-                    <td className="px-6 py-4 text-slate-500">{formatDate(u.createdAt)}</td>
-                  </tr>
+        const refreshUsersAndBrokers = async () => {
+          const [userRes, brokerRes, metRes, auditRes] = await Promise.all([
+            api.get<any[]>("/admin/users", { limit: 100 }),
+            api.get<any[]>("/admin/brokers").catch(() => ({ success: false, data: [] })),
+            api.get<any>("/admin/dashboard").catch(() => ({ success: false, data: null })),
+            api.get<any[]>("/admin/audit-logs").catch(() => ({ success: false, data: [] })),
+          ]);
+          if (userRes.success && userRes.data) setUsersList(userRes.data);
+          if (brokerRes?.success && Array.isArray(brokerRes.data)) setActiveBrokers(brokerRes.data);
+          if (metRes?.success && metRes.data) setMetrics(metRes.data);
+          if (auditRes?.success && Array.isArray(auditRes.data)) setAuditLogs(auditRes.data);
+        };
+
+        const handleCreateBroker = async (e: React.FormEvent) => {
+          e.preventDefault();
+          setBrokerFormError(null);
+          if (!isSuperAdmin) {
+            setBrokerFormError("Only Super Administrators can provision broker accounts.");
+            return;
+          }
+          setBrokerActionLoading(true);
+          try {
+            const payload: Record<string, any> = {
+              fullName: brokerForm.fullName.trim(),
+              email: brokerForm.email.trim().toLowerCase(),
+              phone: brokerForm.phone.trim(),
+              status: brokerForm.status,
+              setupMode: brokerForm.setupMode,
+            };
+            if (brokerForm.setupMode === "password") {
+              payload.password = brokerForm.password;
+            }
+            const res = await api.post<any>("/admin/brokers", payload);
+            if (!res.success) {
+              setBrokerFormError(res.message || "Failed to provision broker account.");
+              return;
+            }
+            await refreshUsersAndBrokers();
+            setIsBrokerModalOpen(false);
+            setBrokerForm({
+              fullName: "",
+              email: "",
+              phone: "",
+              status: "active",
+              setupMode: "invite",
+              password: "",
+            });
+            setFeedback({
+              type: "success",
+              text: res.message || "Broker account provisioned successfully.",
+            });
+          } catch (err: any) {
+            setBrokerFormError(err?.message || "Failed to provision broker account.");
+          } finally {
+            setBrokerActionLoading(false);
+          }
+        };
+
+        const handleConfirmBrokerStatus = async () => {
+          if (!brokerStatusTarget) return;
+          setBrokerActionLoading(true);
+          try {
+            const res = await api.patch<any>(
+              `/admin/brokers/${brokerStatusTarget.user._id}/status`,
+              { status: brokerStatusTarget.nextStatus }
+            );
+            if (!res.success) {
+              setFeedback({
+                type: "error",
+                text: res.message || "Failed to update broker status.",
+              });
+              return;
+            }
+            await refreshUsersAndBrokers();
+            setFeedback({
+              type: "success",
+              text: res.message || "Broker status updated successfully.",
+            });
+            setBrokerStatusTarget(null);
+          } catch (err: any) {
+            setFeedback({
+              type: "error",
+              text: err?.message || "Failed to update broker status.",
+            });
+          } finally {
+            setBrokerActionLoading(false);
+          }
+        };
+
+        return (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-lg font-bold text-navy-900">User &amp; Broker Management</h3>
+                <p className="text-xs text-slate-500">
+                  {usersList.length} total users • {activeBrokerCount} active brokers ({totalBrokerCount} total brokers)
+                </p>
+              </div>
+              {isSuperAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBrokerFormError(null);
+                    setIsBrokerModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-colors"
+                >
+                  + Add Broker
+                </button>
+              ) : (
+                <span className="text-[11px] font-medium px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200">
+                  Super Admin required to provision or manage brokers
+                </span>
+              )}
+            </div>
+
+            {/* Search & Filters */}
+            <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search by name, email, or phone..."
+                className="w-full md:w-72 px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <div className="flex flex-wrap gap-2 items-center">
+                {["All", "broker", "investor", "business_owner", "admin", "super_admin"].map((roleOpt) => (
+                  <button
+                    key={roleOpt}
+                    type="button"
+                    onClick={() => setUserRoleFilter(roleOpt)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold capitalize transition-colors ${
+                      userRoleFilter === roleOpt
+                        ? "bg-navy-900 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {roleOpt === "All" ? "All Roles" : roleOpt.replace("_", " ")}
+                  </button>
                 ))}
-              </tbody>
-            </table>
+                <select
+                  value={userStatusFilter}
+                  onChange={(e) => setUserStatusFilter(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg text-[11px] font-semibold border border-slate-200 bg-white text-slate-700"
+                >
+                  <option value="All">All Statuses</option>
+                  <option value="active">Active</option>
+                  <option value="pending_verification">Pending Verification</option>
+                  <option value="suspended">Suspended</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto shadow-sm">
+              <table className="min-w-full divide-y divide-slate-200 text-xs">
+                <thead className="bg-slate-50 text-slate-500 uppercase font-semibold">
+                  <tr>
+                    <th className="px-6 py-3 text-left">User</th>
+                    <th className="px-6 py-3 text-left">Phone</th>
+                    <th className="px-6 py-3 text-left">Role</th>
+                    <th className="px-6 py-3 text-left">Status</th>
+                    <th className="px-6 py-3 text-left">Registered</th>
+                    <th className="px-6 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredUsers.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-6 py-8 text-center text-slate-400">
+                        No users match your search or filter criteria.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredUsers.map((u) => {
+                      const isSelf = u._id === user?._id;
+                      const isBroker = u.role === "broker";
+                      return (
+                        <tr key={u._id} className="hover:bg-slate-50">
+                          <td className="px-6 py-4 font-semibold text-navy-900">
+                            {u.fullName}
+                            <span className="block text-slate-400 font-normal">{u.email}</span>
+                          </td>
+                          <td className="px-6 py-4 text-slate-600">{u.phone || "—"}</td>
+                          <td className="px-6 py-4 capitalize font-medium">{u.role.replace("_", " ")}</td>
+                          <td className="px-6 py-4">
+                            <StatusBadge status={u.status} />
+                          </td>
+                          <td className="px-6 py-4 text-slate-500">{formatDate(u.createdAt)}</td>
+                          <td className="px-6 py-4 text-right">
+                            {isSuperAdmin && isBroker && !isSelf ? (
+                              u.status === "active" ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setBrokerStatusTarget({ user: u, nextStatus: "suspended" })
+                                  }
+                                  className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold border border-rose-200 transition-colors"
+                                >
+                                  Deactivate
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setBrokerStatusTarget({ user: u, nextStatus: "active" })
+                                  }
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold border border-emerald-200 transition-colors"
+                                >
+                                  Activate
+                                </button>
+                              )
+                            ) : (
+                              <span className="text-[11px] text-slate-400">
+                                {isSelf ? "Current session" : "Protected"}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Provision Broker Modal */}
+            {isBrokerModalOpen && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <div>
+                      <h4 className="text-base font-bold text-navy-900">Provision New Broker</h4>
+                      <p className="text-xs text-slate-500">
+                        Creates a dedicated broker account without modifying existing users.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsBrokerModalOpen(false)}
+                      className="text-slate-400 hover:text-slate-700 text-sm font-bold"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  {brokerFormError && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
+                      {brokerFormError}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleCreateBroker} className="space-y-3 text-xs">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Full Name *</label>
+                      <input
+                        type="text"
+                        required
+                        value={brokerForm.fullName}
+                        onChange={(e) => setBrokerForm((p) => ({ ...p, fullName: e.target.value }))}
+                        placeholder="e.g. Aarav Mehta"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Email Address *</label>
+                      <input
+                        type="email"
+                        required
+                        value={brokerForm.email}
+                        onChange={(e) => setBrokerForm((p) => ({ ...p, email: e.target.value }))}
+                        placeholder="broker@dealbranzo.cv"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Phone Number *</label>
+                      <input
+                        type="tel"
+                        required
+                        value={brokerForm.phone}
+                        onChange={(e) => setBrokerForm((p) => ({ ...p, phone: e.target.value }))}
+                        placeholder="+91 98765 43210"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Account Status</label>
+                        <select
+                          value={brokerForm.status}
+                          onChange={(e) => setBrokerForm((p) => ({ ...p, status: e.target.value }))}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900 bg-white"
+                        >
+                          <option value="active">Active</option>
+                          <option value="pending_verification">Pending Verification</option>
+                          <option value="suspended">Suspended</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Credential Setup</label>
+                        <select
+                          value={brokerForm.setupMode}
+                          onChange={(e) =>
+                            setBrokerForm((p) => ({
+                              ...p,
+                              setupMode: e.target.value as "invite" | "password",
+                            }))
+                          }
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900 bg-white"
+                        >
+                          <option value="invite">Send Setup Invite</option>
+                          <option value="password">Set Initial Password</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {brokerForm.setupMode === "password" && (
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Initial Password (min 8 chars) *
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={8}
+                          value={brokerForm.password}
+                          onChange={(e) => setBrokerForm((p) => ({ ...p, password: e.target.value }))}
+                          placeholder="Strong temporary password"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 text-slate-900"
+                        />
+                      </div>
+                    )}
+
+                    <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setIsBrokerModalOpen(false)}
+                        className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={brokerActionLoading}
+                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold disabled:opacity-50"
+                      >
+                        {brokerActionLoading ? "Provisioning..." : "Create Broker"}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+
+            {/* Activate / Deactivate Broker Confirmation Modal */}
+            {brokerStatusTarget && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-6 space-y-4">
+                  <h4 className="text-base font-bold text-navy-900">
+                    {brokerStatusTarget.nextStatus === "suspended"
+                      ? "Deactivate Broker Account?"
+                      : "Activate Broker Account?"}
+                  </h4>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {brokerStatusTarget.nextStatus === "suspended"
+                      ? `Deactivating ${brokerStatusTarget.user.fullName} (${brokerStatusTarget.user.email}) will immediately revoke their protected access and remove them from new assignment dropdowns while preserving historical deal assignments.`
+                      : `Activating ${brokerStatusTarget.user.fullName} (${brokerStatusTarget.user.email}) will restore their protected broker access and make them eligible in the Applications Pipeline assignment dropdown.`}
+                  </p>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setBrokerStatusTarget(null)}
+                      className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={brokerActionLoading}
+                      onClick={handleConfirmBrokerStatus}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold text-white disabled:opacity-50 ${
+                        brokerStatusTarget.nextStatus === "suspended"
+                          ? "bg-rose-600 hover:bg-rose-700"
+                          : "bg-emerald-600 hover:bg-emerald-700"
+                      }`}
+                    >
+                      {brokerActionLoading
+                        ? "Updating..."
+                        : brokerStatusTarget.nextStatus === "suspended"
+                        ? "Confirm Deactivate"
+                        : "Confirm Activate"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* TAB 6: AUDIT TRAIL */}
       {activeTab === "audit" && (
@@ -1092,6 +2815,125 @@ export default function AdminDashboardPage() {
                   className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold"
                 >
                   Save Lead
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Franchise Listing Review / Confirmation Modal */}
+      {franchiseReviewModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-7 shadow-2xl border border-slate-200 space-y-5">
+            <div className="flex justify-between items-start border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-navy-900">
+                  {franchiseReviewModal.mode === "APPROVE_ONLY"
+                    ? "Confirm Listing Approval"
+                    : franchiseReviewModal.mode === "APPROVE_PUBLISH"
+                    ? "Confirm Approval & Marketplace Publication"
+                    : franchiseReviewModal.mode === "PUBLISH_NOW"
+                    ? "Publish Approved Listing"
+                    : franchiseReviewModal.mode === "REQUEST_CORRECTIONS"
+                    ? "Request Listing Corrections"
+                    : "Reject Franchise Listing"}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {franchiseReviewModal.listing.brandName} —{" "}
+                  {franchiseReviewModal.listing.opportunityTitle || "Franchise Opportunity"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFranchiseReviewModal(null)}
+                className="text-slate-400 hover:text-slate-600 text-lg font-bold"
+              >
+                &times;
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmFranchiseAction} className="space-y-4 text-xs">
+              {(franchiseReviewModal.mode === "APPROVE_ONLY" ||
+                franchiseReviewModal.mode === "APPROVE_PUBLISH" ||
+                franchiseReviewModal.mode === "PUBLISH_NOW") && (
+                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1.5">
+                  <p className="font-bold">
+                    {franchiseReviewModal.mode === "APPROVE_ONLY"
+                      ? "Approve listing without publishing yet?"
+                      : "Approve and make this opportunity visible to investors?"}
+                  </p>
+                  <p className="text-emerald-800">
+                    {franchiseReviewModal.mode === "APPROVE_ONLY"
+                      ? "The listing will move to APPROVED status. Either the brand owner or an admin can publish it to the marketplace afterward."
+                      : "The listing will immediately enter PUBLISHED status, appear in the public Franchise Marketplace, and become eligible for investor matching."}
+                  </p>
+                </div>
+              )}
+
+              {(franchiseReviewModal.mode === "REQUEST_CORRECTIONS" ||
+                franchiseReviewModal.mode === "REJECT") && (
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1.5">
+                    {franchiseReviewModal.mode === "REJECT"
+                      ? "Rejection Reason (Required) *"
+                      : "Required Correction Notes (Required) *"}
+                  </label>
+                  <textarea
+                    rows={4}
+                    required
+                    placeholder={
+                      franchiseReviewModal.mode === "REJECT"
+                        ? "Explain why this franchise listing does not meet compliance or platform requirements..."
+                        : "Specify exact updates needed (e.g., franchise fee breakdown, FDD disclosures, territory clarity)..."
+                    }
+                    value={franchiseReviewReason}
+                    onChange={(e) => {
+                      setFranchiseReviewReason(e.target.value);
+                      if (franchiseReviewError) setFranchiseReviewError(null);
+                    }}
+                    className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              )}
+
+              {franchiseReviewError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                  {franchiseReviewError}
+                </div>
+              )}
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={franchiseReviewSubmitting}
+                  onClick={() => setFranchiseReviewModal(null)}
+                  className="px-4 py-2 rounded-lg bg-slate-100 text-slate-600 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={franchiseReviewSubmitting}
+                  className={`px-5 py-2 rounded-lg text-white font-semibold disabled:opacity-60 ${
+                    franchiseReviewModal.mode === "REJECT"
+                      ? "bg-rose-600 hover:bg-rose-700"
+                      : franchiseReviewModal.mode === "REQUEST_CORRECTIONS"
+                      ? "bg-amber-600 hover:bg-amber-700"
+                      : "bg-emerald-600 hover:bg-emerald-700"
+                  }`}
+                >
+                  {franchiseReviewSubmitting
+                    ? "Processing..."
+                    : franchiseReviewModal.mode === "APPROVE_ONLY"
+                    ? "Confirm Approve Only"
+                    : franchiseReviewModal.mode === "APPROVE_PUBLISH"
+                    ? "Confirm Approve & Publish"
+                    : franchiseReviewModal.mode === "PUBLISH_NOW"
+                    ? "Confirm Publish Now"
+                    : franchiseReviewModal.mode === "REQUEST_CORRECTIONS"
+                    ? "Send Correction Request"
+                    : "Confirm Reject"}
                 </button>
               </div>
             </form>

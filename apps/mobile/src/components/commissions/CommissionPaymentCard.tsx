@@ -1,20 +1,60 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { colors, typography, spacing, borderRadius } from '../../theme';
+import { colors, typography, spacing } from '../../theme';
 import { Card } from '../Card';
-import { Badge } from '../Badge';
+import { Badge, BadgeVariant } from '../Badge';
 import { CommissionPayment } from '../../types/commission';
 
 interface CommissionPaymentCardProps {
   payment: CommissionPayment;
+  canAdminVerify?: boolean;
+  canAdminRefund?: boolean;
+  onVerify?: () => void;
+  onReject?: () => void;
+  onRefund?: () => void;
+  onDownloadReceipt?: () => void;
 }
 
-export const CommissionPaymentCard: React.FC<CommissionPaymentCardProps> = ({ payment }) => {
+export const CommissionPaymentCard: React.FC<CommissionPaymentCardProps> = ({
+  payment,
+  canAdminVerify = false,
+  canAdminRefund = false,
+  onVerify,
+  onReject,
+  onRefund,
+  onDownloadReceipt,
+}) => {
   const formatCurrency = (val?: number) => {
     if (!val) return '₹0';
     return `₹${val.toLocaleString('en-IN')}`;
   };
+
+  const getBadgeVariant = (status?: string): BadgeVariant => {
+    switch (status) {
+      case 'VERIFIED':
+        return 'success';
+      case 'SUBMITTED_FOR_VERIFICATION':
+      case 'PENDING':
+      case 'INITIATED':
+      case 'PARTIALLY_REFUNDED':
+        return 'warning';
+      case 'REJECTED':
+      case 'FAILED':
+      case 'REFUNDED':
+      case 'REVERSED':
+        return 'danger';
+      default:
+        return 'gold';
+    }
+  };
+
+  const isPendingVerification = ['INITIATED', 'PENDING', 'SUBMITTED_FOR_VERIFICATION'].includes(
+    payment.status
+  );
+  const remainingRefundable = Math.max(0, (payment.amount || 0) - (payment.refundedAmount || 0));
+  const isRefundable =
+    ['VERIFIED', 'PARTIALLY_REFUNDED'].includes(payment.status) && remainingRefundable > 0;
 
   return (
     <Card style={styles.card} padding="md">
@@ -24,8 +64,8 @@ export const CommissionPaymentCard: React.FC<CommissionPaymentCardProps> = ({ pa
           <Text style={styles.refText}>{payment.paymentReference}</Text>
         </View>
         <Badge
-          label={payment.status || 'VERIFIED'}
-          variant={payment.status === 'VERIFIED' ? 'success' : 'gold'}
+          label={(payment.status || 'SUBMITTED_FOR_VERIFICATION').replace(/_/g, ' ')}
+          variant={getBadgeVariant(payment.status)}
           size="sm"
         />
       </View>
@@ -33,6 +73,11 @@ export const CommissionPaymentCard: React.FC<CommissionPaymentCardProps> = ({ pa
       <View style={styles.middleRow}>
         <View>
           <Text style={styles.amountText}>{formatCurrency(payment.amount)}</Text>
+          {typeof payment.refundedAmount === 'number' && payment.refundedAmount > 0 && (
+            <Text style={styles.refundText}>
+              Refunded / Reversed: {formatCurrency(payment.refundedAmount)}
+            </Text>
+          )}
           <Text style={styles.methodText}>
             Via {payment.paymentMethod?.toUpperCase() || 'BANK TRANSFER'} • Paid by {payment.payerName}
           </Text>
@@ -49,6 +94,34 @@ export const CommissionPaymentCard: React.FC<CommissionPaymentCardProps> = ({ pa
           </Text>
         )}
       </View>
+
+      {(canAdminVerify && isPendingVerification) ||
+      (canAdminRefund && isRefundable) ||
+      (onDownloadReceipt && ['VERIFIED', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(payment.status)) ? (
+        <View style={styles.adminActionRow}>
+          {onDownloadReceipt &&
+            ['VERIFIED', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(payment.status) && (
+              <TouchableOpacity style={styles.verifyBtn} onPress={onDownloadReceipt}>
+                <Text style={styles.verifyBtnText}>Receipt PDF</Text>
+              </TouchableOpacity>
+            )}
+          {canAdminVerify && isPendingVerification && (
+            <>
+              <TouchableOpacity style={styles.verifyBtn} onPress={onVerify}>
+                <Text style={styles.verifyBtnText}>Verify Payment</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.rejectBtn} onPress={onReject}>
+                <Text style={styles.rejectBtnText}>Reject</Text>
+              </TouchableOpacity>
+            </>
+          )}
+          {canAdminRefund && isRefundable && (
+            <TouchableOpacity style={styles.refundBtn} onPress={onRefund}>
+              <Text style={styles.refundBtnText}>Refund / Reverse</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      ) : null}
     </Card>
   );
 };
@@ -106,5 +179,55 @@ const styles = StyleSheet.create({
     color: colors.primary.DEFAULT,
     fontSize: 11,
     maxWidth: '55%',
+  },
+  refundText: {
+    ...typography.captionBold,
+    color: colors.danger.DEFAULT,
+    fontSize: 11,
+    marginTop: 2,
+  },
+  adminActionRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    marginTop: spacing.sm,
+    paddingTop: spacing.xs,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  verifyBtn: {
+    flex: 1,
+    backgroundColor: colors.success.DEFAULT,
+    paddingVertical: 7,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  verifyBtnText: {
+    ...typography.captionBold,
+    color: '#FFFFFF',
+    fontSize: 11,
+  },
+  rejectBtn: {
+    paddingHorizontal: spacing.md,
+    backgroundColor: '#FEE2E2',
+    paddingVertical: 7,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  rejectBtnText: {
+    ...typography.captionBold,
+    color: colors.danger.DEFAULT,
+    fontSize: 11,
+  },
+  refundBtn: {
+    flex: 1,
+    backgroundColor: '#FEF3C7',
+    paddingVertical: 7,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  refundBtnText: {
+    ...typography.captionBold,
+    color: '#92400E',
+    fontSize: 11,
   },
 });

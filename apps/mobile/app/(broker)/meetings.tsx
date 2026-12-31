@@ -24,8 +24,10 @@ import { MeetingStatus } from '../../src/types/crm';
 const STATUS_FILTERS = [
   { label: 'All', value: 'ALL' },
   { label: 'Scheduled', value: 'scheduled' },
+  { label: 'Rescheduled', value: 'rescheduled' },
   { label: 'Completed', value: 'completed' },
   { label: 'Cancelled', value: 'cancelled' },
+  { label: 'No-Show', value: 'no_show' },
 ];
 
 const MEETING_TYPES = [
@@ -64,9 +66,13 @@ export default function BrokerMeetingsScreen() {
     setStatusFilter(status);
   };
 
-  const handleUpdateStatus = async (id: string, status: MeetingStatus) => {
+  const handleUpdateStatus = async (
+    id: string,
+    status: MeetingStatus,
+    expectedVersion?: number
+  ) => {
     try {
-      await updateMeetingStatus(id, status);
+      await updateMeetingStatus(id, status, undefined, expectedVersion);
       Alert.alert('Status Updated', `Meeting marked as ${status}`);
     } catch (err: any) {
       Alert.alert('Update Failed', err?.message || 'Unable to update meeting');
@@ -192,7 +198,9 @@ export default function BrokerMeetingsScreen() {
             renderItem={({ item }) => (
               <MeetingCard
                 meeting={item}
-                onUpdateStatus={(status) => handleUpdateStatus(item._id, status)}
+                onUpdateStatus={(status) =>
+                  handleUpdateStatus(item._id, status, item.meetingVersion)
+                }
               />
             )}
             contentContainerStyle={styles.listContent}

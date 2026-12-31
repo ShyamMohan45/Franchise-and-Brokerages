@@ -142,13 +142,19 @@ export default function BrokerDealDetailScreen() {
             <View style={styles.financialGrid}>
               <View style={styles.financialItem}>
                 <Text style={styles.financialLabel}>Deal Value</Text>
-                <Text style={styles.financialValue}>{formatCurrency(deal.dealValue)}</Text>
+                <Text style={styles.financialValue}>
+                  {deal.dealValue === null || deal.dealValue === undefined
+                    ? 'Not Recorded'
+                    : formatCurrency(deal.dealValue)}
+                </Text>
               </View>
               <View style={styles.financialDivider} />
               <View style={styles.financialItem}>
                 <Text style={styles.financialLabel}>Expected Commission</Text>
                 <Text style={[styles.financialValue, { color: colors.accent.gold }]}>
-                  {formatCurrency(deal.expectedCommission)}
+                  {deal.expectedCommission === null || deal.expectedCommission === undefined
+                    ? 'Not Recorded'
+                    : formatCurrency(deal.expectedCommission)}
                 </Text>
                 <Text style={styles.commissionRate}>({deal.commissionRate || 0}% rate)</Text>
               </View>

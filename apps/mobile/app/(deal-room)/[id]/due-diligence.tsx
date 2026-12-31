@@ -21,6 +21,7 @@ import {
   UpdateDiligenceModal,
 } from '../../../src/components';
 import { useDueDiligence } from '../../../src/hooks/useDueDiligence';
+import { useDocuments } from '../../../src/hooks/useDocuments';
 import { useAuth } from '../../../src/hooks/useAuth';
 import { DueDiligenceCategoryItem } from '../../../src/types/dealRoom';
 
@@ -53,6 +54,7 @@ export default function DealRoomDueDiligenceScreen() {
     flaggedCount,
     completionPercentage,
   } = useDueDiligence(id || '');
+  const { documents } = useDocuments(id || '');
 
   const isBrokerOrAdmin =
     user?.role === 'broker' || user?.role === 'admin' || user?.role === 'super_admin';
@@ -194,6 +196,7 @@ export default function DealRoomDueDiligenceScreen() {
         <UpdateDiligenceModal
           visible={isUpdateModalOpen}
           item={selectedItem}
+          documents={documents}
           onClose={() => setIsUpdateModalOpen(false)}
           onUpdate={updateItem}
           isInternalPrivileged={isBrokerOrAdmin}

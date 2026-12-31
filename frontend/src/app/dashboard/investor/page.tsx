@@ -34,10 +34,21 @@ import {
   CreditCard,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
+import { EmailVerificationBanner } from "@/components/auth/EmailVerificationBanner";
 import { api, resolveAssetUrl } from "@/lib/api";
 import { executeRazorpayCheckout } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
+import { DashboardTabs } from "@/components/ui/DashboardTabs";
+import {
+  formatMeetingIstDate,
+  formatMeetingIstTimeRange,
+  formatMeetingDuration,
+  getMeetingTypeLabel,
+  getMeetingStatusMeta,
+  isTerminalMeetingStatus,
+  sanitizeMeetingHttpsUrl,
+} from "@/lib/meetingLifecycle";
 
 export default function InvestorDashboardPage() {
   const { user, isLoading } = useAuth();
@@ -91,9 +102,15 @@ export default function InvestorDashboardPage() {
   };
 
   useEffect(() => {
-    if (!isLoading && !user) {
-      router.push("/login");
-      return;
+    if (!isLoading) {
+      if (!user) {
+        router.push("/login");
+        return;
+      }
+      if (user.role !== "investor" && user.role !== "admin" && user.role !== "super_admin") {
+        router.push("/");
+        return;
+      }
     }
 
     async function loadData() {
@@ -155,26 +172,36 @@ export default function InvestorDashboardPage() {
     if (user) loadData();
   }, [user, isLoading, router]);
 
-  const fetchMyIntroductions = async () => {
+  const fetchMyIntroductionsAndApplications = async () => {
     try {
-      const res = await api.get<any[]>("/introductions/my");
-      if (res.success && res.data) {
-        setIntroductions(res.data);
+      const [introRes, appRes] = await Promise.all([
+        api.get<any[]>("/introductions/my"),
+        api.get<any[]>("/applications/my"),
+      ]);
+      if (introRes.success && introRes.data) {
+        setIntroductions(introRes.data);
+      }
+      if (appRes.success && appRes.data) {
+        setApplications(appRes.data);
       }
     } catch (err) {
-      console.error("Failed to fetch introductions", err);
+      console.error("Failed to fetch introductions/applications", err);
     }
   };
 
   const handleRespondIntro = async (introId: string, action: "ACCEPT" | "REJECT") => {
     try {
-      const res = await api.post<any>(`/introductions/${introId}/respond`, { action });
+      const notes =
+        action === "REJECT"
+          ? prompt("Optional: share a reason for declining this introduction:") || "Declined by investor"
+          : undefined;
+      const res = await api.post<any>(`/introductions/${introId}/respond`, { action, notes });
       if (res.success) {
         setFeedback({
           type: "success",
           text: `Introduction request ${action === "ACCEPT" ? "accepted" : "declined"}.`,
         });
-        fetchMyIntroductions();
+        await fetchMyIntroductionsAndApplications();
       } else {
         setFeedback({ type: "error", text: res.message || "Failed to update response." });
       }
@@ -188,6 +215,7 @@ export default function InvestorDashboardPage() {
       const res = await api.post<any>(`/introductions/${introId}/deal-room`, {});
       if (res.success && res.data?.dealRoom) {
         setFeedback({ type: "success", text: "Deal Room established! Opening room..." });
+        await fetchMyIntroductionsAndApplications();
         router.push(`/deal-room/${res.data.dealRoom._id}`);
       } else {
         setFeedback({ type: "error", text: res.message || "Failed to initialize Deal Room." });
@@ -262,7 +290,7 @@ export default function InvestorDashboardPage() {
         purpose: "investor_premium",
         planId: "investor_premium",
         billingInterval,
-        title: "FranchiseBridge Investor Pro",
+        title: "Dealbranzo Investor Pro",
         description: `Investor Pro & Intelligence (${billingInterval === "yearly" ? "Annual" : "Monthly"})`,
         prefill: {
           name: profile?.fullName || user?.fullName || "",
@@ -303,17 +331,18 @@ export default function InvestorDashboardPage() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
+      <EmailVerificationBanner />
       {/* Top Banner */}
-      <div className="bg-gradient-to-r from-navy-950 via-slate-900 to-amber-950 text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <div className="bg-gradient-to-r from-[#0B1220] via-slate-900 to-amber-950 text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-950/80 border border-amber-700/50 text-amber-300 text-xs font-semibold">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-950/80 border border-amber-700/50 text-amber-200 text-xs font-semibold">
             <Briefcase className="w-3.5 h-3.5 text-amber-400" />
             Franchise Investor Portal
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
             Welcome, {profile?.fullName || user?.fullName || "Investor"}
           </h1>
-          <p className="text-slate-300 text-xs sm:text-sm max-w-xl">
+          <p className="text-slate-200 text-xs sm:text-sm max-w-xl">
             Track your multi-unit franchise enquiries, calibrate investment criteria, and access verified brand disclosures.
           </p>
         </div>
@@ -396,8 +425,11 @@ export default function InvestorDashboardPage() {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex border-b border-slate-200 overflow-x-auto gap-2 text-xs font-semibold">
-        {[
+      <DashboardTabs
+        activeTab={activeTab}
+        accent="amber"
+        onChange={(id) => setActiveTab(id as any)}
+        tabs={[
           { id: "recommendations", label: `Recommended (${recommendations.length})`, icon: Sparkles },
           { id: "matching", label: `Smart Weighted Matching (${smartMatches.length})`, icon: Target },
           { id: "due_diligence", label: "Due Diligence Checklist (13 Pillars)", icon: CheckSquare },
@@ -407,24 +439,8 @@ export default function InvestorDashboardPage() {
           { id: "profile", label: "Investment Criteria", icon: UserCheck },
           { id: "meetings", label: `Meetings (${meetings.length})`, icon: Calendar },
           { id: "membership", label: "Pro Membership & Billing", icon: CreditCard },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 py-3 px-4 border-b-2 transition-all whitespace-nowrap ${
-                activeTab === tab.id
-                  ? "border-amber-500 text-amber-600 bg-amber-50/50 rounded-t-lg"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+        ]}
+      />
 
       {/* TAB 1: RECOMMENDATIONS & MULTI-UNIT MATCHER */}
       {activeTab === "recommendations" && (
@@ -586,7 +602,7 @@ export default function InvestorDashboardPage() {
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          Investment: <span className="font-semibold text-slate-800">{formatCurrency(f?.investmentRange?.min)} - {formatCurrency(f?.investmentRange?.max)}</span> • Space: {f?.spaceRequiredSqFt?.min}-{f?.spaceRequiredSqFt?.max} sq.ft
+                          Investment: <span className="font-semibold text-slate-800">{formatCurrency(f?.totalInvestmentMin ?? f?.investmentRange?.min)} - {formatCurrency(f?.totalInvestmentMax ?? f?.investmentRange?.max)}</span> • Space: {f?.commercialSpaceMinSqFt ?? f?.spaceRequiredSqFt?.min ?? "-"}-{f?.commercialSpaceMaxSqFt ?? f?.spaceRequiredSqFt?.max ?? "-"} sq.ft
                         </p>
                       </div>
                     </div>
@@ -650,12 +666,60 @@ export default function InvestorDashboardPage() {
                       >
                         Brand Details
                       </Link>
-                      <Link
-                        href="/deal-room"
-                        className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 transition shadow-sm flex items-center gap-1.5"
-                      >
-                        Enter Deal Room <ArrowRight className="w-3.5 h-3.5" />
-                      </Link>
+                      {(() => {
+                        const fId = f?._id?.toString();
+                        const linkedApp = applications.find(
+                          (a) => (a.franchise?._id || a.franchise)?.toString() === fId
+                        );
+                        const linkedIntro = introductions.find(
+                          (i) => (i.franchise?._id || i.franchise)?.toString() === fId
+                        );
+                        const roomId =
+                          linkedApp?.dealRoomSummary?._id ||
+                          linkedIntro?.dealRoom?._id ||
+                          linkedIntro?.dealRoom;
+
+                        if (roomId) {
+                          return (
+                            <Link
+                              href={`/deal-room/${roomId}`}
+                              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 transition shadow-sm flex items-center gap-1.5"
+                            >
+                              Enter Deal Room <ArrowRight className="w-3.5 h-3.5" />
+                            </Link>
+                          );
+                        }
+                        if (linkedApp?.dealRoomEligible && linkedIntro?._id) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleCreateDealRoom(linkedIntro._id)}
+                              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 transition shadow-sm flex items-center gap-1.5"
+                            >
+                              Open Deal Room <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          );
+                        }
+                        if (linkedApp || linkedIntro) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab("applications")}
+                              className="px-4 py-2 rounded-xl text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition flex items-center gap-1.5"
+                            >
+                              {linkedApp?.unifiedStatus || "Track Application"}
+                            </button>
+                          );
+                        }
+                        return (
+                          <Link
+                            href={`/franchises/${f?.slug}`}
+                            className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 transition shadow-sm flex items-center gap-1.5"
+                          >
+                            Apply Now <ArrowRight className="w-3.5 h-3.5" />
+                          </Link>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -926,7 +990,15 @@ export default function InvestorDashboardPage() {
                 You haven't submitted any franchise applications yet. Explore the marketplace to begin.
               </div>
             ) : (
-              applications.map((app) => (
+              applications.map((app) => {
+                const introSummary = app.introductionSummary;
+                const roomSummary = app.dealRoomSummary;
+                const awaitsInvestorIntroConsent =
+                  Boolean(introSummary?.franchisorConsent?.consented) &&
+                  !introSummary?.investorConsent?.consented &&
+                  !["REJECTED", "CANCELLED"].includes(introSummary?.status);
+
+                return (
                 <div key={app._id} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-sm hover:border-slate-300 transition-all">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
                     <div>
@@ -939,22 +1011,39 @@ export default function InvestorDashboardPage() {
                             Ref: {app.referenceNumber}
                           </span>
                         )}
+                        {app.unifiedStatus && (
+                          <span
+                            className={`text-[11px] px-2.5 py-0.5 rounded-full font-bold border ${
+                              app.unifiedStatus === "Rejected" || app.unifiedStatus === "Withdrawn"
+                                ? "bg-rose-50 text-rose-700 border-rose-200"
+                                : app.unifiedStatus === "Deal Room Available"
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : app.unifiedStatus === "Broker Assigned" || app.unifiedStatus === "Introduction Accepted"
+                                ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                : "bg-amber-50 text-amber-800 border-amber-200"
+                            }`}
+                          >
+                            {app.unifiedStatus}
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-slate-500">
                         <span>Target: <strong className="text-slate-700">{app.proposedLocationCity || "Unspecified"}</strong></span>
                         <span>•</span>
                         <span>{app.unitsInterested || 1} Unit(s)</span>
-                        {app.assignedBroker && (
-                          <>
-                            <span>•</span>
-                            <span className="text-blue-700 font-medium">
-                              Assigned Advisor: {app.assignedBroker.name || app.assignedBroker.email}
-                            </span>
-                          </>
+                        <span>•</span>
+                        {app.assignedBroker ? (
+                          <span className="text-blue-700 font-semibold">
+                            Assigned Broker: {app.assignedBroker.fullName || app.assignedBroker.name || app.assignedBroker.email}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">
+                            Broker: <strong>Unassigned (Pending Brokerage Assignment)</strong>
+                          </span>
                         )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
                       <StatusBadge status={app.status} />
                       {(app.franchise?.slug || app.franchise?._id) && (
                         <Link
@@ -992,6 +1081,73 @@ export default function InvestorDashboardPage() {
                     </div>
                   </div>
 
+                  {app.rejectionReason && (
+                    <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800">
+                      <strong>Decision Note:</strong> {app.rejectionReason}
+                    </div>
+                  )}
+
+                  {/* Context-Aware Workflow Actions */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
+                    <div className="text-slate-500">
+                      {introSummary ? (
+                        <span>
+                          Introduction Ref: <strong className="font-mono text-slate-700">{introSummary.referenceNumber}</strong>{" "}
+                          ({introSummary.status?.replace(/_/g, " ")})
+                        </span>
+                      ) : (
+                        <span>Direct listing enquiry — awaiting brand review &amp; introduction request</span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {awaitsInvestorIntroConsent && introSummary?._id && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleRespondIntro(introSummary._id, "REJECT")}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 font-bold"
+                          >
+                            Decline Intro
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRespondIntro(introSummary._id, "ACCEPT")}
+                            className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-sm"
+                          >
+                            Accept Introduction &amp; Unlock Contacts
+                          </button>
+                        </>
+                      )}
+
+                      {app.isMutuallyConsented && !app.assignedBroker && !roomSummary?._id && (
+                        <span className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                          Awaiting Broker Assignment to Open Deal Room
+                        </span>
+                      )}
+
+                      {app.dealRoomEligible && !roomSummary?._id && introSummary?._id && (
+                        <button
+                          type="button"
+                          onClick={() => handleCreateDealRoom(introSummary._id)}
+                          className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 shadow-sm"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Initialize Deal Room
+                        </button>
+                      )}
+
+                      {roomSummary?._id && (
+                        <Link
+                          href={`/deal-room/${roomSummary._id}`}
+                          className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1.5 shadow-sm"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Enter Active Deal Room
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+
                   {/* Status Timeline */}
                   <div className="bg-slate-50 p-4 rounded-xl space-y-2 border border-slate-100 text-xs">
                     <span className="font-bold text-slate-700 block uppercase tracking-wider text-[11px]">
@@ -1016,7 +1172,8 @@ export default function InvestorDashboardPage() {
                     </div>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -1588,28 +1745,50 @@ export default function InvestorDashboardPage() {
                 No meetings scheduled at this time.
               </div>
             ) : (
-              meetings.map((m) => (
-                <div key={m._id} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-3 shadow-sm">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-base font-bold text-navy-900">{m.title}</h4>
-                    <StatusBadge status={m.status} />
+              meetings.map((m) => {
+                const statusMeta = getMeetingStatusMeta(m.status);
+                const safeJoinUrl = !isTerminalMeetingStatus(m.status)
+                  ? sanitizeMeetingHttpsUrl(m.meetingUrl)
+                  : null;
+                return (
+                  <div key={m._id} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-3 shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="text-base font-bold text-navy-900">{m.title}</h4>
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                          {getMeetingTypeLabel(m.meetingType)}
+                        </span>
+                      </div>
+                      <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${statusMeta.badgeClass}`}>
+                        {statusMeta.label}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span>📅 {formatMeetingIstDate(m.scheduledStartTime)}</span>
+                      <span>🕒 {formatMeetingIstTimeRange(m.scheduledStartTime, m.scheduledEndTime)}</span>
+                      <span>⏱ {formatMeetingDuration(m.scheduledStartTime, m.scheduledEndTime)}</span>
+                    </div>
+                    <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                      Agenda: {m.agenda}
+                    </p>
+                    {m.status === "cancelled" && m.cancellationReason && (
+                      <p className="text-xs text-rose-700 bg-rose-50 p-2.5 rounded-xl border border-rose-200">
+                        Cancellation Reason: {m.cancellationReason}
+                      </p>
+                    )}
+                    {safeJoinUrl && (
+                      <a
+                        href={safeJoinUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-block bg-blue-600 text-white text-xs font-semibold px-4 py-2 rounded-lg"
+                      >
+                        Join Meeting
+                      </a>
+                    )}
                   </div>
-                  <div className="text-xs text-slate-600">📅 {new Date(m.scheduledStartTime).toLocaleString()}</div>
-                  <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-100">
-                    Agenda: {m.agenda}
-                  </p>
-                  {m.meetingUrl && (
-                    <a
-                      href={m.meetingUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-block bg-blue-600 text-white text-xs font-semibold px-4 py-2 rounded-lg"
-                    >
-                      Join Meeting
-                    </a>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -1683,7 +1862,18 @@ export default function InvestorDashboardPage() {
           </div>
 
           <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-4">
-            <h4 className="text-base font-bold text-navy-900">Payment History</h4>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div>
+                <h4 className="text-base font-bold text-navy-900">Commission Payables, Invoices &amp; Receipts</h4>
+                <p className="text-xs text-slate-500">
+                  Review GST-inclusive brokerage fee agreements, pay balances via Razorpay, and download PDF invoices/receipts.
+                </p>
+              </div>
+              <Link href="/payments" className="text-xs font-bold text-blue-600 hover:underline">
+                Open Full Billing Center &rarr;
+              </Link>
+            </div>
+            <h4 className="text-base font-bold text-navy-900 pt-2">Payment History</h4>
             {paymentHistory.length === 0 ? (
               <p className="text-xs text-slate-500">No Razorpay transactions recorded yet.</p>
             ) : (

@@ -37,9 +37,19 @@ export function useMeetings(initialStatus?: string) {
     fetchMeetings(selectedStatus);
   }, [selectedStatus, fetchMeetings]);
 
-  const updateStatus = async (id: string, status: MeetingStatus, notes?: string) => {
+  const updateStatus = async (
+    id: string,
+    status: MeetingStatus,
+    notes?: string,
+    expectedVersion?: number
+  ) => {
     try {
-      const updated = await CrmService.updateMeetingStatus(id, status, notes);
+      const updated = await CrmService.updateMeetingStatus(
+        id,
+        status,
+        notes,
+        expectedVersion
+      );
       setMeetings((prev) => prev.map((m) => (m._id === id ? updated : m)));
       return updated;
     } catch (err: any) {

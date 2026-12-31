@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
+import crypto from 'crypto';
 import mongoose, { Types } from 'mongoose';
-import { User } from '../models/User';
+import { User, UserRole, UserStatus } from '../models/User';
+import { hashPassword } from '../utils/password';
 import { BusinessProfile } from '../models/BusinessProfile';
 import { InvestorProfile } from '../models/InvestorProfile';
 import { FranchiseListing } from '../models/FranchiseListing';
@@ -18,6 +20,16 @@ import { EmailService } from '../services/emailService';
 import { env } from '../config/env';
 import { sendSuccess, sendError } from '../utils/response';
 import { Logger } from '../utils/logger';
+import {
+  validateMandatoryDueDiligence,
+  initializeTrustedSignatureParticipants,
+  hasAllRequiredConfirmations,
+  syncDealRoomAndCrmClosure,
+} from '../utils/dealCompliance';
+import { assertClosureEligibilityForDeal } from '../services/agreementService';
+import { getValidInvestorUserIds } from '../utils/privacyAndAuth';
+import { getFinancialSummaryAggregation } from '../services/commissionService';
+import { synchronizeBrokerAssignment } from '../services/workflowOrchestrationService';
 
 // ----------------------------------------------------------------------------
 // 1. Operational Dashboard Metrics
@@ -41,6 +53,7 @@ export async function getDashboardMetrics(req: Request, res: Response): Promise<
     finalizedDealRooms,
     activeDeals,
     completedDeals,
+    financialSummary,
     openEnquiries,
     recentEnquiries,
     recentAuditLogs,
@@ -53,7 +66,9 @@ export async function getDashboardMetrics(req: Request, res: Response): Promise<
     BusinessProfile.countDocuments({
       approvalStatus: { $in: ['under_review', 'SUBMITTED', 'revision_requested', 'DRAFT'] },
     }),
-    InvestorProfile.countDocuments({ isVerified: false }),
+    getValidInvestorUserIds().then((ids) =>
+      InvestorProfile.countDocuments({ isVerified: false, user: { $in: ids } })
+    ),
     FranchiseListing.countDocuments({
       status: { $in: ['under_review', 'pending_approval', 'submitted', 'SUBMITTED', 'UNDER_REVIEW'] },
     }),
@@ -64,8 +79,9 @@ export async function getDashboardMetrics(req: Request, res: Response): Promise<
     DealRoom.countDocuments(),
     DealRoom.countDocuments({ stage: { $nin: ['deal_finalized', 'cancelled'] } }),
     DealRoom.countDocuments({ stage: 'deal_finalized' }),
-    BrokerageDeal.find({ stage: { $nin: ['deal_closed', 'lost_cancelled'] } }),
-    BrokerageDeal.find({ stage: 'deal_closed' }),
+    BrokerageDeal.find({ stage: { $nin: ['CLOSED_WON', 'deal_closed', 'CLOSED_LOST', 'lost_cancelled'] } }),
+    BrokerageDeal.find({ stage: { $in: ['CLOSED_WON', 'deal_closed'] } }),
+    getFinancialSummaryAggregation(),
     ContactEnquiry.countDocuments({ status: { $in: ['new', 'reviewed'] } }),
     ContactEnquiry.find().sort({ createdAt: -1 }).limit(5),
     AuditLog.find()
@@ -74,12 +90,9 @@ export async function getDashboardMetrics(req: Request, res: Response): Promise<
       .limit(8),
   ]);
 
-  const pipelineValue = activeDeals.reduce((sum, deal) => sum + (deal.dealValue || 0), 0);
-  const projectedCommission = activeDeals.reduce((sum, deal) => sum + (deal.expectedCommission || 0), 0);
-  const earnedCommission = completedDeals.reduce(
-    (sum, deal) => sum + (deal.actualCommissionEarned || deal.expectedCommission || 0),
-    0
-  );
+  const pipelineValue = financialSummary.pipelineValue;
+  const projectedCommission = financialSummary.expectedCommission;
+  const earnedCommission = financialSummary.earnedCommission;
 
   return sendSuccess(res, {
     users: {
@@ -106,11 +119,18 @@ export async function getDashboardMetrics(req: Request, res: Response): Promise<
       finalized: finalizedDealRooms,
     },
     crmPipeline: {
+      totalDealsCount: financialSummary.totalDeals,
       activeDealsCount: activeDeals.length,
       completedDealsCount: completedDeals.length,
+      closedLostDealsCount: financialSummary.closedLostDealsCount,
       pipelineValue,
+      totalWonValue: financialSummary.totalWonValue,
       projectedCommission,
+      expectedCommission: financialSummary.expectedCommission,
       earnedCommission,
+      receivedCommission: financialSummary.receivedCommission,
+      outstandingCommission: financialSummary.outstandingCommission,
+      refundedAmount: financialSummary.refundedAmount,
     },
     support: {
       openEnquiries,
@@ -137,6 +157,7 @@ export async function getUsers(req: Request, res: Response): Promise<any> {
     filter.$or = [
       { email: { $regex: search, $options: 'i' } },
       { fullName: { $regex: search, $options: 'i' } },
+      { phone: { $regex: search, $options: 'i' } },
     ];
   }
 
@@ -163,6 +184,33 @@ export async function updateUserRoleAndStatus(req: Request, res: Response): Prom
     return sendError(res, 'User not found', 404);
   }
 
+  // Security Guard: Prevent self-role or self-status modification
+  if (user._id.toString() === req.user!._id.toString()) {
+    return sendError(
+      res,
+      'Security violation: You cannot modify your own role or account status.',
+      403
+    );
+  }
+
+  const allowedRoles: UserRole[] = [
+    'guest',
+    'business_owner',
+    'brand_owner',
+    'investor',
+    'broker',
+    'admin',
+    'super_admin',
+  ];
+  const allowedStatuses: UserStatus[] = ['active', 'pending_verification', 'suspended'];
+
+  if (role && !allowedRoles.includes(role)) {
+    return sendError(res, 'Invalid role specified.', 400);
+  }
+  if (status && !allowedStatuses.includes(status)) {
+    return sendError(res, 'Invalid status specified.', 400);
+  }
+
   // Security Guard: Prevent demoting, reassigning, or suspending the primary Super Admin account
   const isTargetSuperAdmin =
     user.role === 'super_admin' || user.email === 'broker.admin@franchisebridge.com';
@@ -184,11 +232,30 @@ export async function updateUserRoleAndStatus(req: Request, res: Response): Prom
     );
   }
 
+  // Security Guard: Prevent generic user management from bypassing dedicated broker provisioning
+  if (role === 'broker' && user.role !== 'broker') {
+    return sendError(
+      res,
+      'Security violation: Existing users cannot be promoted to broker via generic user management. Use dedicated broker provisioning.',
+      403
+    );
+  }
+
   const previousRole = user.role;
   const previousStatus = user.status;
 
-  if (role) user.role = role;
-  if (status) user.status = status;
+  if (role && role !== previousRole) {
+    user.role = role;
+    user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+    user.refreshTokenHash = undefined;
+  }
+  if (status) {
+    user.status = status;
+    if (status === 'suspended') {
+      user.tokenVersion = (user.tokenVersion ?? 0) + 1;
+      user.refreshTokenHash = undefined;
+    }
+  }
   await user.save();
 
   await AuditLog.create({
@@ -220,7 +287,8 @@ export async function getAdminInvestors(req: Request, res: Response): Promise<an
   const verification = req.query.verification as string;
   const search = req.query.search as string;
 
-  const filter: any = {};
+  const validInvestorIds = await getValidInvestorUserIds();
+  const filter: any = { user: { $in: validInvestorIds } };
   if (verification === 'verified') filter.isVerified = true;
   if (verification === 'unverified') filter.isVerified = false;
   if (verification && ['pending', 'rejected', 'needs_clarification'].includes(verification)) {
@@ -306,8 +374,8 @@ export async function updateInvestorVerification(req: Request, res: Response): P
       EmailService.sendEmail({
         to: userDoc.email,
         subject: isVerified
-          ? 'FranchiseBridge - Investor Identity Verified'
-          : 'FranchiseBridge - Investor Verification Status Update',
+          ? 'Dealbranzo - Investor Identity Verified'
+          : 'Dealbranzo - Investor Verification Status Update',
         html: `<p>Hello ${investor.fullName || 'Investor'},</p>
                <p>${
                  isVerified
@@ -419,7 +487,30 @@ export async function getAdminFranchises(req: Request, res: Response): Promise<a
   const search = req.query.search as string;
 
   const filter: any = {};
-  if (status && status !== 'All') filter.status = status;
+  if (status && status !== 'All') {
+    const normalized = String(status).trim().toUpperCase();
+    if (normalized === 'PENDING' || normalized === 'PENDING_REVIEW') {
+      filter.status = {
+        $in: ['SUBMITTED', 'submitted', 'UNDER_REVIEW', 'under_review', 'pending_approval', 'changes_requested'],
+      };
+    } else if (normalized === 'DRAFT') {
+      filter.status = { $in: ['DRAFT', 'draft'] };
+    } else if (normalized === 'SUBMITTED') {
+      filter.status = { $in: ['SUBMITTED', 'submitted', 'pending_approval'] };
+    } else if (normalized === 'UNDER_REVIEW') {
+      filter.status = { $in: ['UNDER_REVIEW', 'under_review', 'changes_requested'] };
+    } else if (normalized === 'APPROVED') {
+      filter.status = { $in: ['APPROVED', 'approved'] };
+    } else if (normalized === 'PUBLISHED') {
+      filter.status = { $in: ['PUBLISHED', 'published'] };
+    } else if (normalized === 'REJECTED') {
+      filter.status = { $in: ['REJECTED', 'rejected'] };
+    } else if (normalized === 'ARCHIVED') {
+      filter.status = { $in: ['ARCHIVED', 'archived'] };
+    } else {
+      filter.status = { $in: [status, status.toUpperCase(), status.toLowerCase()] };
+    }
+  }
   if (industry && industry !== 'All') filter.industry = industry;
   if (search) {
     filter.$or = [
@@ -429,28 +520,50 @@ export async function getAdminFranchises(req: Request, res: Response): Promise<a
     ];
   }
 
-  const total = await FranchiseListing.countDocuments(filter);
-  const listings = await FranchiseListing.find(filter)
-    .populate('business', 'businessName legalBusinessName numberOfOutlets')
-    .populate('ownerUser', 'fullName email phone')
-    .sort({ createdAt: -1 })
-    .skip((page - 1) * limit)
-    .limit(limit);
+  const [total, pendingCount, listings] = await Promise.all([
+    FranchiseListing.countDocuments(filter),
+    FranchiseListing.countDocuments().where('status').in(['SUBMITTED', 'submitted', 'UNDER_REVIEW', 'under_review', 'pending_approval', 'changes_requested']),
+    FranchiseListing.find(filter)
+      .populate('business', 'businessName legalBusinessName brandName category approvalStatus headquarters numberOfOutlets')
+      .populate('ownerUser', 'fullName email phone')
+      .populate('reviewedBy', 'fullName email')
+      .populate('approvedBy', 'fullName email')
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit),
+  ]);
 
   return sendSuccess(res, listings, 'Franchise listings retrieved', 200, {
     page,
     limit,
     total,
     totalPages: Math.ceil(total / limit),
+    pendingCount,
   });
 }
 
+const CANONICAL_LISTING_STATUS: Record<string, string> = {
+  draft: 'DRAFT',
+  submitted: 'SUBMITTED',
+  pending_approval: 'SUBMITTED',
+  under_review: 'UNDER_REVIEW',
+  changes_requested: 'UNDER_REVIEW',
+  approved: 'APPROVED',
+  rejected: 'REJECTED',
+  published: 'PUBLISHED',
+  archived: 'ARCHIVED',
+};
+
 export async function updateFranchiseListingStatus(req: Request, res: Response): Promise<any> {
+  if (!req.user || !['admin', 'super_admin'].includes(req.user.role)) {
+    return sendError(res, 'Forbidden: Only administrators can update franchise listing status.', 403);
+  }
+
   const { id } = req.params;
   const { status, isFeatured, rejectionReason, correctionNotes } = req.body;
 
-  const validStatuses = ['draft', 'under_review', 'changes_requested', 'published', 'rejected', 'archived'];
-  if (status && !validStatuses.includes(status.toLowerCase())) {
+  const validStatuses = Object.keys(CANONICAL_LISTING_STATUS);
+  if (status && !validStatuses.includes(String(status).toLowerCase())) {
     return sendError(res, `Invalid listing status. Must be one of: [${validStatuses.join(', ')}]`, 400);
   }
 
@@ -460,20 +573,80 @@ export async function updateFranchiseListingStatus(req: Request, res: Response):
   }
 
   const previousStatus = listing.status;
+  const previousCanonical = CANONICAL_LISTING_STATUS[String(previousStatus || '').toLowerCase()] || String(previousStatus || '').toUpperCase();
+  const canonicalTarget = status ? CANONICAL_LISTING_STATUS[String(status).toLowerCase()] : undefined;
 
-  if (status) {
-    listing.status = status;
+  const trimmedRejectionReason = typeof rejectionReason === 'string' ? rejectionReason.trim() : '';
+  const trimmedCorrectionNotes = typeof correctionNotes === 'string' ? correctionNotes.trim() : '';
+
+  const statusChanged = Boolean(canonicalTarget && canonicalTarget !== previousCanonical);
+  if (canonicalTarget && !statusChanged && typeof isFeatured !== 'boolean') {
+    return sendError(res, `Listing is already in ${canonicalTarget} status.`, 400);
+  }
+
+  if (canonicalTarget && statusChanged) {
+    if (previousCanonical === 'ARCHIVED' && canonicalTarget !== 'DRAFT') {
+      return sendError(res, 'Archived listings can only be restored to DRAFT before review.', 400);
+    }
+
+    if (canonicalTarget === 'PUBLISHED' && previousCanonical !== 'APPROVED') {
+      return sendError(
+        res,
+        'Unapproved listings cannot be published directly. Approve the listing first through the compliance review workflow.',
+        400
+      );
+    }
+
+    if (canonicalTarget === 'APPROVED') {
+      if (!['SUBMITTED', 'UNDER_REVIEW'].includes(previousCanonical)) {
+        return sendError(res, 'Listing must be submitted or under review before approval.', 400);
+      }
+    }
+
+    if (canonicalTarget === 'APPROVED' || canonicalTarget === 'PUBLISHED') {
+      const business = await BusinessProfile.findById(listing.business);
+      if (!business || !['approved', 'APPROVED'].includes(String(business.approvalStatus))) {
+        return sendError(
+          res,
+          'Associated brand profile must be approved before approving or publishing this listing.',
+          400
+        );
+      }
+    }
+
+    if (canonicalTarget === 'REJECTED' && !trimmedRejectionReason) {
+      return sendError(res, 'A rejection reason is required when rejecting a franchise listing.', 400);
+    }
+
+    if (canonicalTarget === 'UNDER_REVIEW' && !trimmedCorrectionNotes) {
+      return sendError(res, 'Correction notes are required when requesting revisions.', 400);
+    }
+
+    listing.status = canonicalTarget as any;
     listing.reviewedBy = req.user!._id;
     listing.reviewedAt = new Date();
 
-    if ((status === 'published' || status === 'PUBLISHED') && !listing.publishedAt) {
-      listing.publishedAt = new Date();
+    if (canonicalTarget === 'APPROVED') {
       listing.approvedBy = req.user!._id;
+      listing.rejectionReason = undefined;
+      listing.correctionNotes = undefined;
+    } else if (canonicalTarget === 'PUBLISHED') {
+      listing.approvedBy = listing.approvedBy || req.user!._id;
+      if (!listing.publishedAt) listing.publishedAt = new Date();
+      listing.rejectionReason = undefined;
+      listing.correctionNotes = undefined;
+    } else if (canonicalTarget === 'REJECTED') {
+      listing.rejectionReason = trimmedRejectionReason;
+      listing.correctionNotes = undefined;
+    } else if (canonicalTarget === 'UNDER_REVIEW') {
+      listing.correctionNotes = trimmedCorrectionNotes;
+      listing.rejectionReason = undefined;
     }
+  } else {
+    if (rejectionReason !== undefined) listing.rejectionReason = rejectionReason;
+    if (correctionNotes !== undefined) listing.correctionNotes = correctionNotes;
   }
 
-  if (rejectionReason !== undefined) listing.rejectionReason = rejectionReason;
-  if (correctionNotes !== undefined) listing.correctionNotes = correctionNotes;
   if (typeof isFeatured === 'boolean') listing.isFeatured = isFeatured;
 
   await listing.save();
@@ -488,21 +661,21 @@ export async function updateFranchiseListingStatus(req: Request, res: Response):
     details: {
       brandName: listing.brandName,
       previousStatus,
-      newStatus: status,
+      newStatus: canonicalTarget || previousStatus,
       isFeatured,
-      rejectionReason,
-      correctionNotes,
+      rejectionReason: trimmedRejectionReason || undefined,
+      correctionNotes: trimmedCorrectionNotes || undefined,
     },
   });
 
-  // Notify Brand Owner
+  // Notify Brand Owner only when status actually transitions (prevents duplicate notifications)
   const owner: any = listing.ownerUser;
-  if (owner) {
+  if (owner && statusChanged && canonicalTarget) {
     await NotificationService.createNotification({
       recipient: owner._id || owner,
       title: `Franchise Listing Update: ${listing.brandName}`,
-      message: `Your opportunity listing for ${listing.brandName} is now ${status}.${
-        rejectionReason ? ' Notes: ' + rejectionReason : ''
+      message: `Your opportunity listing for ${listing.brandName} is now ${canonicalTarget}.${
+        trimmedRejectionReason ? ' Reason: ' + trimmedRejectionReason : trimmedCorrectionNotes ? ' Notes: ' + trimmedCorrectionNotes : ''
       }`,
       type: 'system',
       actionUrl: '/dashboard/business',
@@ -517,13 +690,14 @@ export async function updateFranchiseListingStatus(req: Request, res: Response):
 // ----------------------------------------------------------------------------
 export async function getAdminMatchmaking(req: Request, res: Response): Promise<any> {
   const { franchiseId, investorId } = req.query;
+  const validInvestorIds = await getValidInvestorUserIds();
 
   // Case A: Specific Franchise -> Rank Compatible Investors
   if (franchiseId && mongoose.Types.ObjectId.isValid(franchiseId as string)) {
     const franchise = await FranchiseListing.findById(franchiseId);
     if (!franchise) return sendError(res, 'Franchise listing not found', 404);
 
-    const investors = await InvestorProfile.find()
+    const investors = await InvestorProfile.find({ user: { $in: validInvestorIds } })
       .populate('user', 'status createdAt')
       .limit(50);
 
@@ -609,7 +783,7 @@ export async function getAdminMatchmaking(req: Request, res: Response): Promise<
   const activeFranchises = await FranchiseListing.find({
     status: { $in: ['published', 'PUBLISHED'] },
   }).limit(10);
-  const activeInvestors = await InvestorProfile.find().limit(10);
+  const activeInvestors = await InvestorProfile.find({ user: { $in: validInvestorIds } }).limit(10);
 
   return sendSuccess(res, {
     totalFranchisesForMatching: activeFranchises.length,
@@ -638,6 +812,11 @@ export async function recommendAdminMatch(req: Request, res: Response): Promise<
 
   if (!franchise || !investor) {
     return sendError(res, 'Franchise or investor profile not found.', 404);
+  }
+
+  const investorUserRole = (investor.user as any)?.role;
+  if (investorUserRole && investorUserRole !== 'investor') {
+    return sendError(res, 'Target profile does not belong to an authorized investor account.', 400);
   }
 
   // Check if introduction already exists
@@ -670,7 +849,7 @@ export async function recommendAdminMatch(req: Request, res: Response): Promise<
     targetCity: investor.city || franchise.expansionLocations?.[0] || 'Pan-India',
     investmentBudget: investor.investmentBudgetMax || franchise.totalInvestmentMin,
     availableLiquidCapital: investor.liquidCapital || 0,
-    initialMessage: initialMessage || 'FranchiseBridge Administrative Desk recommended strategic expansion match.',
+    initialMessage: initialMessage || 'Dealbranzo Administrative Desk recommended strategic expansion match.',
     isRecommendedByAdmin: true,
     adminDispatchedAt: new Date(),
     history: [
@@ -703,7 +882,7 @@ export async function recommendAdminMatch(req: Request, res: Response): Promise<
   await NotificationService.createNotification({
     recipient: franchise.ownerUser,
     title: 'New Admin Recommended Expansion Match',
-    message: `FranchiseBridge administrators recommended an investor match for ${franchise.brandName} in ${intro.targetCity}.`,
+    message: `Dealbranzo administrators recommended an investor match for ${franchise.brandName} in ${intro.targetCity}.`,
     type: 'introduction_request',
     actionUrl: '/dashboard/business',
   });
@@ -814,6 +993,241 @@ export async function getBrokers(req: Request, res: Response): Promise<any> {
   return sendSuccess(res, brokers);
 }
 
+const WEAK_BROKER_PASSWORDS = new Set([
+  'password',
+  'password123',
+  'password123!',
+  'admin123',
+  'admin123!',
+  'broker123',
+  'broker123!',
+  '12345678',
+  'changeme',
+  'franchisebridge',
+]);
+
+function normalizePhoneDigits(phone: string): string {
+  return phone.replace(/\D/g, '');
+}
+
+function sanitizeBrokerUser(user: any) {
+  return {
+    _id: user._id,
+    fullName: user.fullName,
+    email: user.email,
+    phone: user.phone,
+    role: user.role,
+    status: user.status,
+    emailVerified: user.emailVerified,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
+
+export async function createBroker(req: Request, res: Response): Promise<any> {
+  if (!req.user || req.user.role !== 'super_admin') {
+    return sendError(res, 'Only Super Administrators can provision broker accounts.', 403);
+  }
+
+  const rawFullName = typeof req.body?.fullName === 'string' ? req.body.fullName.trim() : '';
+  const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+  const requestedStatus: UserStatus =
+    req.body?.status === 'pending_verification' || req.body?.status === 'suspended'
+      ? req.body.status
+      : 'active';
+  const setupMode: 'invite' | 'password' =
+    req.body?.setupMode === 'password' || (typeof req.body?.password === 'string' && req.body.password.length > 0)
+      ? 'password'
+      : 'invite';
+  const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (rawFullName.length < 2) {
+    return sendError(res, 'Full name is required (minimum 2 characters).', 422);
+  }
+  if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+    return sendError(res, 'A valid email address is required.', 422);
+  }
+  const phoneDigits = normalizePhoneDigits(rawPhone);
+  if (!rawPhone || phoneDigits.length < 7 || phoneDigits.length > 15) {
+    return sendError(res, 'A valid phone number (7 to 15 digits) is required.', 422);
+  }
+
+  if (setupMode === 'password') {
+    if (rawPassword.length < 8) {
+      return sendError(res, 'Initial password must be at least 8 characters.', 422);
+    }
+    if (WEAK_BROKER_PASSWORDS.has(rawPassword.toLowerCase())) {
+      return sendError(res, 'Please choose a stronger password for this broker account.', 422);
+    }
+  }
+
+  // Prevent duplicate email or auto-promoting existing investor/franchisor/admin accounts
+  const existingEmail = await User.findOne({ email: rawEmail }).select('_id role');
+  if (existingEmail) {
+    return sendError(
+      res,
+      'An account with this email address already exists. Existing accounts are never auto-promoted.',
+      409
+    );
+  }
+
+  // Prevent duplicate phone number across existing accounts
+  const existingPhoneExact = await User.findOne({ phone: rawPhone }).select('_id');
+  if (existingPhoneExact) {
+    return sendError(res, 'An account with this phone number already exists.', 409);
+  }
+  const phoneTail = phoneDigits.slice(-10);
+  if (phoneTail.length >= 7) {
+    const candidates = await User.find({ phone: { $exists: true, $ne: '' } }).select('_id phone');
+    const phoneConflict = candidates.find(
+      (c) => c.phone && normalizePhoneDigits(c.phone) === phoneDigits
+    );
+    if (phoneConflict) {
+      return sendError(res, 'An account with this phone number already exists.', 409);
+    }
+  }
+
+  const passwordToHash =
+    setupMode === 'password' ? rawPassword : crypto.randomBytes(32).toString('hex');
+  const passwordHash = await hashPassword(passwordToHash);
+
+  let passwordResetToken: string | undefined;
+  let passwordResetExpires: Date | undefined;
+  let rawInviteToken: string | undefined;
+
+  if (setupMode === 'invite') {
+    rawInviteToken = crypto.randomBytes(32).toString('hex');
+    passwordResetToken = crypto.createHash('sha256').update(rawInviteToken).digest('hex');
+    passwordResetExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  }
+
+  try {
+    const broker = await User.create({
+      fullName: rawFullName,
+      email: rawEmail,
+      phone: rawPhone,
+      normalizedPhone: phoneDigits,
+      passwordHash,
+      role: 'broker',
+      status: requestedStatus,
+      emailVerified: setupMode === 'password' && requestedStatus === 'active',
+      passwordResetToken,
+      passwordResetExpires,
+    });
+
+    let invitationSent = false;
+    if (setupMode === 'invite' && rawInviteToken) {
+      const setupUrl = `${env.CLIENT_URL}/reset-password?token=${rawInviteToken}`;
+      invitationSent = await EmailService.sendBrokerInvitationEmail(
+        broker.email,
+        broker.fullName,
+        setupUrl
+      );
+    }
+
+    await AuditLog.create({
+      actor: req.user._id,
+      actorRole: req.user.role,
+      actorEmail: req.user.email,
+      action: 'BROKER_PROVISIONED',
+      entityType: 'User',
+      entityId: broker._id.toString(),
+      details: {
+        targetUserId: broker._id,
+        targetEmail: broker.email,
+        targetRole: 'broker',
+        status: broker.status,
+        setupMode,
+        invitationSent,
+      },
+    });
+
+    return sendSuccess(
+      res,
+      {
+        ...sanitizeBrokerUser(broker),
+        setupMode,
+        invitationSent,
+      },
+      setupMode === 'invite'
+        ? 'Broker account provisioned and password setup invitation queued.'
+        : 'Broker account provisioned successfully.',
+      201
+    );
+  } catch (err: any) {
+    if (err?.code === 11000) {
+      return sendError(res, 'An account with this email or phone already exists.', 409);
+    }
+    throw err;
+  }
+}
+
+export async function updateBrokerStatus(req: Request, res: Response): Promise<any> {
+  if (!req.user || req.user.role !== 'super_admin') {
+    return sendError(res, 'Only Super Administrators can activate or deactivate brokers.', 403);
+  }
+
+  const { id } = req.params;
+  if (!Types.ObjectId.isValid(id)) {
+    return sendError(res, 'Invalid broker user ID.', 400);
+  }
+
+  const nextStatus = req.body?.status;
+  if (nextStatus !== 'active' && nextStatus !== 'suspended') {
+    return sendError(res, "Status must be 'active' or 'suspended'.", 400);
+  }
+
+  const broker = await User.findById(id);
+  if (!broker) {
+    return sendError(res, 'Broker account not found.', 404);
+  }
+
+  if (broker._id.toString() === req.user._id.toString()) {
+    return sendError(res, 'Security violation: You cannot modify your own account status.', 403);
+  }
+
+  if (broker.role !== 'broker') {
+    return sendError(
+      res,
+      'Target user is not a broker account. Existing investors, franchisors, or admins cannot be managed via broker status.',
+      400
+    );
+  }
+
+  const previousStatus = broker.status;
+  broker.status = nextStatus;
+  if (nextStatus === 'suspended') {
+    broker.tokenVersion = (broker.tokenVersion ?? 0) + 1;
+    broker.refreshTokenHash = undefined;
+  }
+  await broker.save();
+
+  await AuditLog.create({
+    actor: req.user._id,
+    actorRole: req.user.role,
+    actorEmail: req.user.email,
+    action: 'BROKER_STATUS_UPDATED',
+    entityType: 'User',
+    entityId: broker._id.toString(),
+    details: {
+      targetUserId: broker._id,
+      targetEmail: broker.email,
+      previousStatus,
+      newStatus: broker.status,
+      reason: typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined,
+    },
+  });
+
+  return sendSuccess(
+    res,
+    sanitizeBrokerUser(broker),
+    nextStatus === 'active'
+      ? 'Broker account activated. Now eligible for assignments.'
+      : 'Broker account deactivated. Protected access revoked and assignment history preserved.'
+  );
+}
+
 export async function assignBroker(req: Request, res: Response): Promise<any> {
   const { entityType, entityId, brokerId, note } = req.body;
 
@@ -821,74 +1235,47 @@ export async function assignBroker(req: Request, res: Response): Promise<any> {
     return sendError(res, 'entityType, entityId, and brokerId are required.', 400);
   }
 
-  const broker = await User.findOne({ _id: brokerId, role: 'broker' });
-  if (!broker) {
-    return sendError(res, 'Authorized broker not found.', 404);
-  }
-
-  let entityTitle = '';
-
-  if (entityType === 'introduction') {
-    const intro = await IntroductionRequest.findById(entityId);
-    if (!intro) return sendError(res, 'Introduction request not found', 404);
-    intro.assignedBroker = broker._id;
-    intro.history.push({
-      status: intro.status,
-      changedBy: req.user!._id,
-      changedByRole: req.user!.role,
-      note: `Assigned to broker ${broker.fullName}. ${note || ''}`,
-      timestamp: new Date(),
-    });
-    await intro.save();
-    entityTitle = `Introduction ${intro.referenceNumber}`;
-  } else if (entityType === 'deal_room') {
-    const room = await DealRoom.findById(entityId);
-    if (!room) return sendError(res, 'Deal room not found', 404);
-    room.assignedBroker = broker._id;
-    room.broker = broker._id;
-    await room.save();
-    entityTitle = `Deal Room: ${room.roomName}`;
-  } else if (entityType === 'deal') {
-    const deal = await BrokerageDeal.findById(entityId);
-    if (!deal) return sendError(res, 'Deal not found', 404);
-    deal.assignedBroker = broker._id;
-    await deal.save();
-    entityTitle = `Deal: ${deal.dealTitle}`;
-  } else if (entityType === 'lead') {
-    const lead = await Lead.findById(entityId);
-    if (!lead) return sendError(res, 'Lead not found', 404);
-    lead.assignedBroker = broker._id;
-    await lead.save();
-    entityTitle = `Lead: ${lead.fullName}`;
-  } else {
+  const supportedTypes = ['application', 'introduction', 'deal_room', 'deal', 'lead'];
+  if (!supportedTypes.includes(entityType)) {
     return sendError(res, `Unsupported entityType: ${entityType}`, 400);
   }
 
-  // Notify Broker
-  await NotificationService.createNotification({
-    recipient: broker._id,
-    title: 'New Brokerage Assignment',
-    message: `You have been assigned to mediate ${entityTitle}. ${note || ''}`,
-    type: 'lead_assigned',
-    actionUrl: '/dashboard/brokerage',
-  });
-
-  await AuditLog.create({
-    actor: req.user!._id,
-    actorRole: req.user!.role,
-    actorEmail: req.user!.email,
-    action: 'BROKER_ASSIGNED',
-    entityType,
-    entityId,
-    details: {
-      brokerId: broker._id,
-      brokerName: broker.fullName,
-      brokerEmail: broker.email,
+  try {
+    const syncParams: any = {
+      brokerId,
+      actor: {
+        _id: req.user!._id,
+        role: req.user!.role,
+        email: req.user!.email,
+        fullName: req.user!.fullName,
+      },
       note,
-    },
-  });
+    };
+    if (entityType === 'application') syncParams.applicationId = entityId;
+    if (entityType === 'introduction') syncParams.introductionId = entityId;
+    if (entityType === 'deal_room') syncParams.dealRoomId = entityId;
+    if (entityType === 'deal') syncParams.dealId = entityId;
+    if (entityType === 'lead') syncParams.leadId = entityId;
 
-  return sendSuccess(res, { entityType, entityId, brokerId, brokerName: broker.fullName }, 'Broker assigned successfully');
+    const result = await synchronizeBrokerAssignment(syncParams);
+    if (!result.application && !result.introduction && !result.dealRoom && !result.deal && !result.lead) {
+      return sendError(res, `${entityType} record not found`, 404);
+    }
+
+    return sendSuccess(
+      res,
+      {
+        entityType,
+        entityId,
+        brokerId: result.broker._id,
+        brokerName: result.broker.fullName,
+        isReassignment: result.isReassignment,
+      },
+      result.isReassignment ? 'Broker reassigned successfully across workflow records' : 'Broker assigned successfully'
+    );
+  } catch (err: any) {
+    return sendError(res, err.message || 'Failed to assign broker', err.statusCode || 500);
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -1038,7 +1425,7 @@ export async function getPlatformAnalytics(req: Request, res: Response): Promise
     ]),
     DealRoom.aggregate([{ $group: { _id: '$stage', count: { $sum: 1 } } }]),
     IntroductionRequest.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
-    BrokerageDeal.find({ stage: { $nin: ['deal_closed', 'lost_cancelled'] } }),
+    BrokerageDeal.find({ stage: { $nin: ['CLOSED_WON', 'deal_closed', 'CLOSED_LOST', 'lost_cancelled'] } }),
   ]);
 
   const totalGrossPipeline = activeDeals.reduce((sum, d) => sum + (d.dealValue || 0), 0);
@@ -1175,31 +1562,104 @@ export async function createDeal(req: Request, res: Response): Promise<any> {
 
 export async function updateDeal(req: Request, res: Response): Promise<any> {
   const { id } = req.params;
-  const { stage, stageChangeNote, ...data } = req.body;
+  const { stage, stageChangeNote, actualCommissionEarned: _ignoredCommission, paymentStatus: _ignoredPaymentStatus, ...data } = req.body;
 
   const deal = await BrokerageDeal.findById(id);
   if (!deal) {
     return sendError(res, 'Deal not found', 404);
   }
 
-  if (stage && stage !== deal.stage) {
-    deal.stage = stage;
-    deal.stageHistory.push({
-      stage,
-      changedBy: req.user!._id,
-      note: stageChangeNote || `Moved to ${stage.replace('_', ' ')}`,
-      timestamp: new Date(),
-    });
+  const oldStage = deal.stage;
+  const isClosingWon = stage === 'CLOSED_WON' || stage === 'deal_closed';
+  const isAlreadyClosedWon = oldStage === 'CLOSED_WON' || oldStage === 'deal_closed';
 
-    if (stage === 'deal_closed') {
-      deal.closedAt = new Date();
-      if (!deal.actualCommissionEarned) {
-        deal.actualCommissionEarned = deal.expectedCommission;
+  if (isClosingWon && isAlreadyClosedWon) {
+    return sendSuccess(res, deal, 'Deal is already closed won; duplicate closure ignored.');
+  }
+
+  const linkedRoom = await DealRoom.findOne({ $or: [{ deal: deal._id }, { dealRef: deal._id }] });
+
+  if (isClosingWon) {
+    const ddCheck = await validateMandatoryDueDiligence({
+      dealId: deal._id,
+      dealRoomId: linkedRoom?._id,
+    });
+    if (!ddCheck.passed) {
+      return res.status(400).json({
+        success: false,
+        message: ddCheck.message,
+        data: {
+          completionPercentage: ddCheck.completionPercentage,
+          overallStatus: ddCheck.overallStatus,
+          outstanding: ddCheck.outstanding,
+        },
+      });
+    }
+
+    if (linkedRoom) {
+      await initializeTrustedSignatureParticipants(linkedRoom);
+      const closureCheck = await assertClosureEligibilityForDeal({ deal, room: linkedRoom });
+      if (!closureCheck.allowed) {
+        return res.status(closureCheck.statusCode).json({
+          success: false,
+          code: closureCheck.code,
+          message: closureCheck.message,
+          data: {
+            dealRoomId: linkedRoom._id,
+            agreementVersion: linkedRoom.signatureRequest?.agreementVersion || 1,
+            signatureStatus: linkedRoom.signatureRequest?.status || 'draft',
+          },
+        });
       }
     }
   }
 
   Object.assign(deal, data);
+
+  if (stage && stage !== deal.stage) {
+    if (isClosingWon) {
+      await deal.save();
+      const synced = await syncDealRoomAndCrmClosure({
+        room: linkedRoom,
+        dealId: deal._id,
+        actorId: req.user!._id,
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+        source: 'admin_deal_update',
+        note: stageChangeNote,
+      });
+
+      await AuditLog.create({
+        actor: req.user!._id,
+        actorRole: req.user!.role,
+        actorEmail: req.user!.email,
+        action: 'BROKERAGE_DEAL_UPDATED',
+        entityType: 'BrokerageDeal',
+        entityId: deal._id.toString(),
+        details: { oldStage, newStage: 'CLOSED_WON' },
+      });
+
+      return sendSuccess(res, synced.deal || deal, 'Deal closed and synchronized with Deal Room');
+    }
+
+    deal.stage = stage;
+    deal.stageHistory.push({
+      stage,
+      previousStage: oldStage,
+      changedBy: req.user!._id,
+      note: stageChangeNote || `Moved to ${stage.replace('_', ' ')}`,
+      timestamp: new Date(),
+    });
+
+    if (stage === 'CLOSED_LOST' || stage === 'lost_cancelled') {
+      deal.closedAt = new Date();
+      if (linkedRoom && linkedRoom.stage !== 'cancelled') {
+        linkedRoom.stage = 'cancelled';
+        await linkedRoom.save();
+      }
+    }
+  }
+
   await deal.save();
 
   await AuditLog.create({
@@ -1209,7 +1669,7 @@ export async function updateDeal(req: Request, res: Response): Promise<any> {
     action: 'BROKERAGE_DEAL_UPDATED',
     entityType: 'BrokerageDeal',
     entityId: deal._id.toString(),
-    details: { newStage: stage },
+    details: { oldStage, newStage: stage },
   });
 
   return sendSuccess(res, deal, 'Deal updated successfully');

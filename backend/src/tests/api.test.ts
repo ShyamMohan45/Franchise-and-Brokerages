@@ -4,8 +4,57 @@ import mongoose from 'mongoose';
 import { app } from '../app';
 import { env } from '../config/env';
 import { FranchiseListing } from '../models/FranchiseListing';
+import { User } from '../models/User';
+import { hashPassword } from '../utils/password';
 
 let dbAvailable = false;
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+export function assertIsolatedTestDbConnection(params: {
+  nodeEnv?: string;
+  vitest?: string;
+  uri?: string;
+  host?: string;
+  hosts?: Array<string | { host?: string }>;
+  dbName?: string;
+}): void {
+  const isTestEnv = params.nodeEnv === 'test' || Boolean(params.vitest);
+  if (!isTestEnv) {
+    throw new Error('Refusing synthetic fixture: explicit test execution environment is required.');
+  }
+
+  const uri = String(params.uri || '').trim();
+  if (!uri || !/^mongodb:\/\//i.test(uri) || /^mongodb\+srv:\/\//i.test(uri)) {
+    throw new Error('Refusing synthetic fixture: non-standard or SRV MongoDB URI is forbidden.');
+  }
+  if (/prod|staging|atlas|mongodb\.net/i.test(uri)) {
+    throw new Error('Refusing synthetic fixture: remote/staging/production URI markers detected.');
+  }
+
+  const host = String(params.host || '').trim().toLowerCase();
+  if (!host || !LOOPBACK_HOSTS.has(host)) {
+    throw new Error(`Refusing synthetic fixture: connected host "${host || 'unknown'}" is not local loopback.`);
+  }
+
+  if (Array.isArray(params.hosts) && params.hosts.length > 0) {
+    for (const h of params.hosts) {
+      const hostStr = String(typeof h === 'string' ? h : h?.host || '').trim().toLowerCase();
+      if (!hostStr || !LOOPBACK_HOSTS.has(hostStr)) {
+        throw new Error(`Refusing synthetic fixture: cluster host "${hostStr || 'unknown'}" is not local loopback.`);
+      }
+    }
+  }
+
+  const dbName = String(params.dbName || '').trim();
+  if (
+    !dbName ||
+    /prod|staging|live|atlas/i.test(dbName) ||
+    !/^(franchisebridge_)?[a-z0-9_-]*(test|isolated)[a-z0-9_-]*$/i.test(dbName)
+  ) {
+    throw new Error(`Refusing synthetic fixture: database "${dbName || 'unknown'}" is not an isolated test database.`);
+  }
+}
 
 beforeAll(async () => {
   if (mongoose.connection.readyState === 0) {
@@ -18,6 +67,29 @@ beforeAll(async () => {
     }
   } else {
     dbAvailable = mongoose.connection.readyState === 1;
+  }
+  if (dbAvailable) {
+    assertIsolatedTestDbConnection({
+      nodeEnv: process.env.NODE_ENV,
+      vitest: process.env.VITEST,
+      uri: env.MONGODB_URI,
+      host: mongoose.connection.host,
+      hosts: (mongoose.connection as any)?.client?.options?.hosts,
+      dbName: mongoose.connection.name,
+    });
+    const existingAdmin = await User.findOne({ email: 'broker.admin@franchisebridge.com' });
+    if (!existingAdmin) {
+      const passwordHash = await hashPassword('Password123!');
+      await User.create({
+        fullName: 'Broker Admin',
+        email: 'broker.admin@franchisebridge.com',
+        phone: '+91 90000 00099',
+        passwordHash,
+        role: 'admin',
+        status: 'active',
+        emailVerified: true,
+      });
+    }
   }
 }, 5000);
 
@@ -33,15 +105,85 @@ describe('FranchiseBridge Enterprise Backend API Test Suite', () => {
   let brandOwnerToken: string;
   let testListingId: string;
 
-  it('GET /health & GET /api/v1/health should return 200 with service info and versioning', async () => {
+  it('Test DB isolation guard rejects non-test env, remote/Atlas/staging/prod hosts, and ambiguous connections', () => {
+    expect(() =>
+      assertIsolatedTestDbConnection({
+        nodeEnv: 'test',
+        vitest: 'true',
+        uri: 'mongodb://127.0.0.1:27095/franchisebridge_c4b6b4_isolated',
+        host: '127.0.0.1',
+        hosts: [{ host: '127.0.0.1' }],
+        dbName: 'franchisebridge_c4b6b4_isolated',
+      })
+    ).not.toThrow();
+
+    expect(() =>
+      assertIsolatedTestDbConnection({
+        nodeEnv: 'production',
+        vitest: undefined,
+        uri: 'mongodb://127.0.0.1:27017/franchisebridge_test',
+        host: '127.0.0.1',
+        dbName: 'franchisebridge_test',
+      })
+    ).toThrow(/explicit test execution environment/i);
+
+    expect(() =>
+      assertIsolatedTestDbConnection({
+        nodeEnv: 'test',
+        vitest: 'true',
+        uri: 'mongodb://db.example.com:27017/franchisebridge_test',
+        host: 'db.example.com',
+        dbName: 'franchisebridge_test',
+      })
+    ).toThrow(/not local loopback/i);
+
+    expect(() =>
+      assertIsolatedTestDbConnection({
+        nodeEnv: 'test',
+        vitest: 'true',
+        uri: 'mongodb+srv://cluster0.mongodb.net/franchisebridge_test',
+        host: 'cluster0.mongodb.net',
+        dbName: 'franchisebridge_test',
+      })
+    ).toThrow(/SRV MongoDB URI is forbidden/i);
+
+    expect(() =>
+      assertIsolatedTestDbConnection({
+        nodeEnv: 'test',
+        vitest: 'true',
+        uri: 'mongodb://127.0.0.1:27017/franchisebridge_staging',
+        host: '127.0.0.1',
+        dbName: 'franchisebridge_staging',
+      })
+    ).toThrow(/remote\/staging\/production|not an isolated test database/i);
+
+    expect(() =>
+      assertIsolatedTestDbConnection({
+        nodeEnv: 'test',
+        vitest: 'true',
+        uri: 'mongodb://127.0.0.1:27017/franchisebridge_test',
+        host: '',
+        dbName: 'franchisebridge_test',
+      })
+    ).toThrow(/not local loopback/i);
+  });
+
+  it('GET /health & GET /api/v1/health should return 200 with service info and versioning without DB host/name or memory leaks', async () => {
     const res = await request(app).get('/health');
     expect([200, 503]).toContain(res.status);
     expect(['healthy', 'degraded']).toContain(res.body.status);
     expect(res.body.version).toBe('1.0.0');
+    expect(res.body.service).toBe('Dealbranzo API Gateway');
+    expect(res.body.memory).toBeUndefined();
+    expect(res.body.database?.host).toBeUndefined();
+    expect(res.body.database?.name).toBeUndefined();
 
     const resV1 = await request(app).get('/api/v1/health');
     expect([200, 503]).toContain(resV1.status);
     expect(resV1.body.endpoints.v1).toBe('/api/v1');
+    expect(resV1.body.memory).toBeUndefined();
+    expect(resV1.body.database?.host).toBeUndefined();
+    expect(resV1.body.database?.name).toBeUndefined();
   });
 
   it('POST /api/v1/auth/login with admin credentials should return valid JWT and user payload', async () => {

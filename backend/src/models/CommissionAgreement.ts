@@ -6,8 +6,10 @@ export type CommissionCalculationBasis = 'deal_value' | 'franchise_fee' | 'fixed
 export type CommissionAgreementStatus =
   | 'DRAFT'
   | 'PENDING_APPROVAL'
+  | 'APPROVED'
   | 'ACTIVE'
   | 'COMPLETED'
+  | 'CANCELLED'
   | 'TERMINATED';
 
 export type MilestonePaymentStatus =
@@ -49,17 +51,33 @@ export interface ICommissionAgreement extends Document {
   fixedAmount?: number;
   fixedAmountPaise?: number;
   payer: CommissionPayer;
+  splitAllocation?: {
+    brandPercent: number;
+    investorPercent: number;
+    brandSharePaise: number;
+    investorSharePaise: number;
+  };
   calculationBasis: CommissionCalculationBasis;
   baseAmount: number; // The amount on which percentage is applied (INR)
   baseAmountPaise: number;
   expectedCommission: number; // Total expected commission in INR
   expectedCommissionPaise: number;
-  earnedCommission: number; // Commission earned upon stage transitions
+  earnedCommission: number; // Commission earned upon deal/agreement eligibility
   earnedCommissionPaise: number;
-  receivedRevenue: number; // Actually verified collected revenue
+  invoicedAmount: number; // Sum of valid linked invoices in INR
+  invoicedAmountPaise: number;
+  receivedRevenue: number; // Net verified collected revenue after refunds/reversals (INR)
   receivedRevenuePaise: number;
-  pendingCommission: number; // expectedCommission - receivedRevenue
+  refundedAmount: number; // Total refunded/reversed amount in INR
+  refundedAmountPaise: number;
+  pendingCommission: number; // Outstanding balance: max(0, expectedCommission - netReceivedRevenue)
   pendingCommissionPaise: number;
+  inFlightCommissionPaise?: number; // Atomic reservation across concurrent UTR + online orders
+  currency: string;
+  dueDate?: Date;
+  createdBy?: Types.ObjectId;
+  approvedBy?: Types.ObjectId;
+  approvedAt?: Date;
   milestones: ICommissionMilestone[];
   status: CommissionAgreementStatus;
   approvalHistory: IApprovalHistory[];
@@ -160,6 +178,12 @@ const commissionAgreementSchema = new Schema<ICommissionAgreement>(
       enum: ['brand', 'investor', 'split'],
       default: 'brand',
     },
+    splitAllocation: {
+      brandPercent: { type: Number, min: 0, max: 100 },
+      investorPercent: { type: Number, min: 0, max: 100 },
+      brandSharePaise: { type: Number, min: 0 },
+      investorSharePaise: { type: Number, min: 0 },
+    },
     calculationBasis: {
       type: String,
       enum: ['deal_value', 'franchise_fee', 'fixed'],
@@ -199,6 +223,22 @@ const commissionAgreementSchema = new Schema<ICommissionAgreement>(
       type: Number,
       default: 0,
     },
+    invoicedAmount: {
+      type: Number,
+      default: 0,
+    },
+    invoicedAmountPaise: {
+      type: Number,
+      default: 0,
+    },
+    refundedAmount: {
+      type: Number,
+      default: 0,
+    },
+    refundedAmountPaise: {
+      type: Number,
+      default: 0,
+    },
     pendingCommission: {
       type: Number,
       default: 0,
@@ -207,10 +247,34 @@ const commissionAgreementSchema = new Schema<ICommissionAgreement>(
       type: Number,
       default: 0,
     },
+    inFlightCommissionPaise: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    currency: {
+      type: String,
+      default: 'INR',
+      trim: true,
+    },
+    dueDate: {
+      type: Date,
+    },
+    createdBy: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+    },
+    approvedBy: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+    },
+    approvedAt: {
+      type: Date,
+    },
     milestones: [milestoneSchema],
     status: {
       type: String,
-      enum: ['DRAFT', 'PENDING_APPROVAL', 'ACTIVE', 'COMPLETED', 'TERMINATED'],
+      enum: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'TERMINATED'],
       default: 'DRAFT',
       index: true,
     },
@@ -231,7 +295,7 @@ const commissionAgreementSchema = new Schema<ICommissionAgreement>(
 );
 
 // Pre-save hook to synchronize integer paise fields strictly
-commissionAgreementSchema.pre('save', function (next) {
+commissionAgreementSchema.pre('save', function () {
   if (this.baseAmount !== undefined && this.baseAmount !== null) {
     this.baseAmountPaise = Math.round(this.baseAmount * 100);
   }
@@ -247,10 +311,20 @@ commissionAgreementSchema.pre('save', function (next) {
   if (this.receivedRevenue !== undefined && this.receivedRevenue !== null) {
     this.receivedRevenuePaise = Math.round(this.receivedRevenue * 100);
   }
+  if (this.invoicedAmount !== undefined && this.invoicedAmount !== null) {
+    this.invoicedAmountPaise = Math.round(this.invoicedAmount * 100);
+  }
+  if (this.refundedAmount !== undefined && this.refundedAmount !== null) {
+    this.refundedAmountPaise = Math.round(this.refundedAmount * 100);
+  }
 
-  // Pending = expected - received
-  this.pendingCommission = Math.max(0, this.expectedCommission - this.receivedRevenue);
-  this.pendingCommissionPaise = Math.round(this.pendingCommission * 100);
+  // Pending = expected - net received (0 for cancelled/terminated)
+  const isCancelled = this.status === 'CANCELLED' || this.status === 'TERMINATED';
+  const expectedPaise = this.expectedCommissionPaise || 0;
+  const receivedPaise = this.receivedRevenuePaise || 0;
+  const pendingPaise = isCancelled ? 0 : Math.max(0, expectedPaise - receivedPaise);
+  this.pendingCommissionPaise = pendingPaise;
+  this.pendingCommission = pendingPaise / 100;
 
   // Sync milestones integer paise
   if (this.milestones && this.milestones.length > 0) {
@@ -264,11 +338,20 @@ commissionAgreementSchema.pre('save', function (next) {
     }
   }
 
-  next();
 });
 
 commissionAgreementSchema.index({ assignedBroker: 1, status: 1 });
 commissionAgreementSchema.index({ brand: 1, deal: 1 });
+commissionAgreementSchema.index(
+  { deal: 1 },
+  {
+    name: 'uniq_active_commission_per_deal',
+    unique: true,
+    partialFilterExpression: {
+      status: { $in: ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'ACTIVE', 'COMPLETED'] },
+    },
+  }
+);
 
 export const CommissionAgreement = model<ICommissionAgreement>(
   'CommissionAgreement',

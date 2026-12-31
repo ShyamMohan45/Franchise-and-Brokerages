@@ -1,3 +1,5 @@
+import { ENV } from '../config/env';
+import { assertCheckoutTarget } from '../config/target';
 import { useState, useCallback, useRef } from 'react';
 import { Alert } from 'react-native';
 import { PaymentService } from '../services/paymentService';
@@ -34,6 +36,18 @@ export interface UseCheckoutReturn {
         state?: string;
         country?: string;
         gstin?: string;
+      };
+    }
+  ) => Promise<CheckoutResult>;
+  retryCheckout: (
+    transactionReference: string,
+    options?: {
+      title?: string;
+      description?: string;
+      billingDetails?: {
+        fullName: string;
+        email: string;
+        phone?: string;
       };
     }
   ) => Promise<CheckoutResult>;
@@ -140,6 +154,12 @@ export function useCheckout(): UseCheckoutReturn {
       setError(desc);
 
       if (activeTxRef.current) {
+        const txRef = activeTxRef.current.transactionReference;
+        PaymentService.failTransaction(
+          txRef,
+          'WEBVIEW_FAILED',
+          desc
+        ).catch(() => null);
         activeTxRef.current.resolve({
           success: false,
           error: desc,
@@ -156,6 +176,8 @@ export function useCheckout(): UseCheckoutReturn {
     setIsProcessing(false);
 
     if (activeTxRef.current) {
+      const txRef = activeTxRef.current.transactionReference;
+      PaymentService.cancelTransaction(txRef, 'Checkout dismissed in WebView').catch(() => null);
       activeTxRef.current.resolve({
         success: false,
         cancelled: true,
@@ -227,11 +249,12 @@ export function useCheckout(): UseCheckoutReturn {
         }
 
         // Build standard Razorpay checkout options
+        assertCheckoutTarget(ENV.API_BASE_URL, orderData.keyId);
         const checkoutOptions: RazorpayCheckoutOptions = {
           key: orderData.keyId,
           amount: orderData.amountPaise,
           currency: orderData.currency || 'INR',
-          name: options?.title || 'FranchiseBridge',
+          name: options?.title || 'Dealbranzo',
           description:
             options?.description ||
             `Subscription Checkout (${params.planId || params.purpose})`,
@@ -267,6 +290,7 @@ export function useCheckout(): UseCheckoutReturn {
           } catch (nativeErr: any) {
             setIsProcessing(false);
             if (nativeErr.cancelled) {
+              PaymentService.cancelTransaction(txRef, 'Native checkout dismissed').catch(() => null);
               return {
                 success: false,
                 cancelled: true,
@@ -274,6 +298,7 @@ export function useCheckout(): UseCheckoutReturn {
               };
             }
             const nativeErrMsg = nativeErr?.message || 'Native checkout failed.';
+            PaymentService.failTransaction(txRef, 'NATIVE_FAILED', nativeErrMsg).catch(() => null);
             setError(nativeErrMsg);
             return {
               success: false,
@@ -309,6 +334,90 @@ export function useCheckout(): UseCheckoutReturn {
     [isProcessing, user, executeVerification]
   );
 
+  const retryCheckout = useCallback(
+    async (
+      transactionReference: string,
+      options?: {
+        title?: string;
+        description?: string;
+        billingDetails?: { fullName: string; email: string; phone?: string };
+      }
+    ): Promise<CheckoutResult> => {
+      if (isProcessing) {
+        return { success: false, error: 'A checkout transaction is already in progress.' };
+      }
+      setIsProcessing(true);
+      setError(null);
+      try {
+        const orderData = await PaymentService.retryTransaction(transactionReference);
+        if (!orderData || !orderData.orderId) {
+          throw new Error('Server returned an invalid retry order.');
+        }
+        if (orderData.keyId === 'rzp_test_placeholder_key' || orderData.orderId.startsWith('order_test_')) {
+          setIsProcessing(false);
+          const unconfigMsg =
+            'Payment Gateway Pending: Razorpay API keys are not configured in the server environment.';
+          setError(unconfigMsg);
+          Alert.alert('Configuration Required', unconfigMsg);
+          return { success: false, error: unconfigMsg };
+        }
+        const txRef = orderData.transaction.transactionReference;
+        assertCheckoutTarget(ENV.API_BASE_URL, orderData.keyId);
+        const checkoutOptions: RazorpayCheckoutOptions = {
+          key: orderData.keyId,
+          amount: orderData.amountPaise,
+          currency: orderData.currency || 'INR',
+          name: options?.title || 'Dealbranzo',
+          description: options?.description || `Retry ${transactionReference}`,
+          order_id: orderData.orderId,
+          prefill: {
+            name: options?.billingDetails?.fullName || user?.fullName || '',
+            email: options?.billingDetails?.email || user?.email || '',
+            contact: options?.billingDetails?.phone || user?.phone || '',
+          },
+          theme: { color: '#14243A' },
+          modal: { confirm_close: true },
+        };
+        const isNative = RazorpayCheckoutService.isNativeAvailable();
+        if (isNative) {
+          setCheckoutMode('native');
+          try {
+            const successData = await RazorpayCheckoutService.openNative(checkoutOptions);
+            return await executeVerification(successData, txRef, orderData.orderId, options?.billingDetails);
+          } catch (nativeErr: any) {
+            setIsProcessing(false);
+            if (nativeErr.cancelled) {
+              PaymentService.cancelTransaction(txRef, 'Native retry dismissed').catch(() => null);
+              return { success: false, cancelled: true, error: 'Payment was cancelled by user.' };
+            }
+            const nativeErrMsg = nativeErr?.message || 'Native retry failed.';
+            PaymentService.failTransaction(txRef, 'NATIVE_FAILED', nativeErrMsg).catch(() => null);
+            setError(nativeErrMsg);
+            return { success: false, error: nativeErrMsg };
+          }
+        }
+        setCheckoutMode('webview');
+        setWebViewOptions(checkoutOptions);
+        setIsWebViewVisible(true);
+        return new Promise<CheckoutResult>((resolve, reject) => {
+          activeTxRef.current = {
+            transactionReference: txRef,
+            gatewayOrderId: orderData.orderId,
+            billingDetails: options?.billingDetails,
+            resolve,
+            reject,
+          };
+        });
+      } catch (err: any) {
+        setIsProcessing(false);
+        const errMsg = err?.message || 'Failed to retry payment.';
+        setError(errMsg);
+        return { success: false, error: errMsg };
+      }
+    },
+    [isProcessing, user, executeVerification]
+  );
+
   return {
     isProcessing,
     isVerifying,
@@ -317,6 +426,7 @@ export function useCheckout(): UseCheckoutReturn {
     webViewOptions,
     isWebViewVisible,
     startCheckout,
+    retryCheckout,
     cancelWebView,
     handleWebViewSuccess,
     handleWebViewError,

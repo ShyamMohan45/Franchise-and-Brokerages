@@ -20,6 +20,9 @@ import { PlatformSettings } from '../models/PlatformSettings';
 import { AuditLog } from '../models/AuditLog';
 
 export async function runSeed() {
+  if (env.NODE_ENV === 'production') {
+    throw new Error('[Seed] Refusing to run destructive seed in production environment.');
+  }
   console.log('[Seed] Connecting to MongoDB...');
   const mongoUri = env.MONGODB_URI || process.env.MONGODB_URI;
   if (!mongoUri) {

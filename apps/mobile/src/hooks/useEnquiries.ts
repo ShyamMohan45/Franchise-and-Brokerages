@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { FranchiseApplication, CreateEnquiryPayload } from '../types/enquiry';
 import { EnquiryService } from '../services/enquiryService';
 
-export function useEnquiries(mode: 'investor' | 'brand' = 'investor') {
+export function useEnquiries(mode: 'investor' | 'brand' | 'broker' = 'investor') {
   const [enquiries, setEnquiries] = useState<FranchiseApplication[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -21,6 +21,8 @@ export function useEnquiries(mode: 'investor' | 'brand' = 'investor') {
         const data =
           mode === 'investor'
             ? await EnquiryService.getMyEnquiries()
+            : mode === 'broker'
+            ? await EnquiryService.getBrokerEnquiries()
             : await EnquiryService.getBrandEnquiries();
         setEnquiries(data);
       } catch (err: any) {

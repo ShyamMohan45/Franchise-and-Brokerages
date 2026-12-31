@@ -118,6 +118,10 @@ export default function FranchiseDetailPage() {
       router.push("/login");
       return;
     }
+    if (user.role !== "investor") {
+      setSubmitError("Only registered Investor accounts can submit franchise applications.");
+      return;
+    }
     if (!appForm.privacyConsentGiven) {
       setSubmitError("You must accept the confidentiality disclosure.");
       return;
@@ -234,13 +238,25 @@ export default function FranchiseDetailPage() {
               </div>
 
               <div className="flex items-center gap-3 shrink-0">
-                <button
-                  onClick={() => setIsModalOpen(true)}
-                  className="btn-primary py-3 px-6 text-sm font-semibold shadow-md"
-                >
-                  <Send className="w-4 h-4 mr-1" />
-                  Apply for Franchise
-                </button>
+                {user && user.role !== "investor" ? (
+                  <span className="px-4 py-2.5 rounded-xl bg-slate-100 border border-[#E7ECF2] text-xs font-semibold text-[#64748B]">
+                    Investor Role Required to Apply
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => {
+                      if (!user) {
+                        router.push("/login");
+                        return;
+                      }
+                      setIsModalOpen(true);
+                    }}
+                    className="btn-primary py-3 px-6 text-sm font-semibold shadow-md"
+                  >
+                    <Send className="w-4 h-4 mr-1" />
+                    Apply for Franchise
+                  </button>
+                )}
                 <button
                   onClick={handleToggleSave}
                   className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-center transition-colors border ${
@@ -434,7 +450,7 @@ export default function FranchiseDetailPage() {
               </div>
 
               <p className="text-xs text-[#64748B] leading-relaxed">
-                Structured in compliance with international franchise disclosure standards and the Indian Contract Act 1872. All 23 statutory items are audited by FranchiseBridge legal counsel.
+                Structured in compliance with international franchise disclosure standards and the Indian Contract Act 1872. All 23 statutory items are audited by Dealbranzo legal counsel.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -453,13 +469,25 @@ export default function FranchiseDetailPage() {
                   <Lock className="w-4 h-4 text-[#315EFB]" />
                   <span>Full PDF unlocked upon mutual NDA acknowledgment</span>
                 </div>
-                <button
-                  onClick={() => setIsModalOpen(true)}
-                  className="btn-primary py-2.5 px-5 text-xs font-semibold w-full sm:w-auto"
-                >
-                  <FileText className="w-3.5 h-3.5 mr-1" />
-                  Request Official FDD Package
-                </button>
+                {user && user.role !== "investor" ? (
+                  <span className="px-4 py-2 rounded-xl bg-slate-100 border border-[#E7ECF2] text-xs font-semibold text-[#64748B]">
+                    Investor Role Required
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => {
+                      if (!user) {
+                        router.push("/login");
+                        return;
+                      }
+                      setIsModalOpen(true);
+                    }}
+                    className="btn-primary py-2.5 px-5 text-xs font-semibold w-full sm:w-auto"
+                  >
+                    <FileText className="w-3.5 h-3.5 mr-1" />
+                    Request Official FDD Package
+                  </button>
+                )}
               </div>
             </div>
           </div>

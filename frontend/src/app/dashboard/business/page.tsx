@@ -42,10 +42,21 @@ import {
   Search,
 } from "lucide-react";
 import { useAuth } from "@/providers/AuthProvider";
+import { EmailVerificationBanner } from "@/components/auth/EmailVerificationBanner";
 import { api, resolveAssetUrl } from "@/lib/api";
-import { executeRazorpayCheckout } from "@/lib/razorpay";
+import {
+  formatMeetingIstDate,
+  formatMeetingIstTimeRange,
+  formatMeetingDuration,
+  getMeetingTypeLabel,
+  getMeetingStatusMeta,
+  isTerminalMeetingStatus,
+  sanitizeMeetingHttpsUrl,
+} from "@/lib/meetingLifecycle";
+import { executeRazorpayCheckout, downloadAuthorizedPdf } from "@/lib/razorpay";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { StatusBadge } from "@/components/StatusBadge";
+import { DashboardTabs } from "@/components/ui/DashboardTabs";
 
 export default function BusinessDashboardPage() {
   const { user, isLoading } = useAuth();
@@ -70,6 +81,9 @@ export default function BusinessDashboardPage() {
   const [subscription, setSubscription] = useState<any | null>(null);
   const [availablePlans, setAvailablePlans] = useState<any[]>([]);
   const [featuredPackages, setFeaturedPackages] = useState<any[]>([]);
+  const [commissionPayables, setCommissionPayables] = useState<any[]>([]);
+  const [billingInvoices, setBillingInvoices] = useState<any[]>([]);
+  const [commissionPayAmount, setCommissionPayAmount] = useState<Record<string, string>>({});
   const [isCheckoutLoading, setIsCheckoutLoading] = useState(false);
 
   // Investor Matching State (Milestone 1)
@@ -82,6 +96,20 @@ export default function BusinessDashboardPage() {
   const [expandedMatchId, setExpandedMatchId] = useState<string | null>(null);
   const [introRequestedIds, setIntroRequestedIds] = useState<Set<string>>(new Set());
   const [introductions, setIntroductions] = useState<any[]>([]);
+  const [viewApplicationModal, setViewApplicationModal] = useState<any | null>(null);
+  const [rejectModalApp, setRejectModalApp] = useState<any | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
+  const [acceptIntroModalApp, setAcceptIntroModalApp] = useState<any | null>(null);
+  const [acceptIntroNote, setAcceptIntroNote] = useState("");
+  const [meetingModalApp, setMeetingModalApp] = useState<any | null>(null);
+  const [appMeetingForm, setAppMeetingForm] = useState({
+    title: "",
+    startTime: "",
+    endTime: "",
+    meetingLink: "",
+    notes: "",
+  });
+  const [appActionLoadingId, setAppActionLoadingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -149,6 +177,7 @@ export default function BusinessDashboardPage() {
   const [isEditingOpp, setIsEditingOpp] = useState(false);
   const [selectedOppId, setSelectedOppId] = useState<string | null>(null);
   const [oppSubmitting, setOppSubmitting] = useState(false);
+  const [publishingOppId, setPublishingOppId] = useState<string | null>(null);
 
   const defaultOppForm = {
     opportunityTitle: "",
@@ -191,11 +220,15 @@ export default function BusinessDashboardPage() {
       router.push("/login");
       return;
     }
+    if (!isLoading && user && !["business_owner", "brand_owner", "admin", "super_admin"].includes(user.role)) {
+      router.push("/dashboard");
+      return;
+    }
 
     async function loadDashboardData() {
       try {
         setLoading(true);
-        const [bizRes, oppRes, appRes, sopRes, legalRes, meetRes, outletRes, planRes, introRes, subRes, plansRes] = await Promise.all([
+        const [bizRes, oppRes, appRes, sopRes, legalRes, meetRes, outletRes, planRes, introRes, subRes, plansRes, payRes, invRes] = await Promise.all([
           api.get<{ business: any; assessment: any; profileCompletion?: number }>("/businesses/my"),
           api.get<any[]>("/franchises/my"),
           api.get<any[]>("/applications/business"),
@@ -207,9 +240,13 @@ export default function BusinessDashboardPage() {
           api.get<any[]>("/introductions/my"),
           api.get<any>("/subscriptions/current"),
           api.get<any>("/subscriptions/plans"),
+          api.get<any>("/payments/commission-payables").catch(() => ({ success: false, data: null })),
+          api.get<any[]>("/payments/invoices").catch(() => ({ success: false, data: [] })),
         ]);
 
         if (subRes.success && subRes.data) setSubscription(subRes.data);
+        if (payRes?.success && payRes.data?.agreements) setCommissionPayables(payRes.data.agreements);
+        if (invRes?.success && Array.isArray(invRes.data)) setBillingInvoices(invRes.data);
         if (plansRes.success && plansRes.data) {
           setAvailablePlans(plansRes.data.plans || []);
           setFeaturedPackages(plansRes.data.featuredPackages || []);
@@ -278,8 +315,8 @@ export default function BusinessDashboardPage() {
         purpose: "subscription",
         planId,
         billingInterval,
-        title: `FranchiseBridge ${planId.toUpperCase()} Plan`,
-        description: `FranchiseBridge ${planId.toUpperCase()} (${billingInterval}) Subscription`,
+        title: `Dealbranzo ${planId.toUpperCase()} Plan`,
+        description: `Dealbranzo ${planId.toUpperCase()} (${billingInterval}) Subscription`,
         prefill: {
           name: user?.fullName || businessData?.brandName || "",
           email: user?.email || "",
@@ -313,7 +350,7 @@ export default function BusinessDashboardPage() {
         entityType: "FranchiseListing",
         entityId: listingId,
         packageId,
-        title: "FranchiseBridge Featured Boost",
+        title: "Dealbranzo Featured Boost",
         description: pkg
           ? `${pkg.name} (${pkg.durationDays} Days Priority Showcase)`
           : "Featured Franchise Placement",
@@ -423,12 +460,131 @@ export default function BusinessDashboardPage() {
       const res = await api.post<any>(`/introductions/${introId}/deal-room`, {});
       if (res.success && res.data?.dealRoom) {
         showFeedback("success", "Deal Room established! Opening room...");
+        await refreshEnquiriesWorkflow();
         router.push(`/deal-room/${res.data.dealRoom._id}`);
       } else {
         showFeedback("error", res.message || "Failed to initialize Deal Room.");
       }
     } catch (err: any) {
       showFeedback("error", err.message || "Failed to initialize Deal Room.");
+    }
+  };
+
+  const refreshEnquiriesWorkflow = async () => {
+    try {
+      const [appRes, introRes, meetRes] = await Promise.all([
+        api.get<any[]>("/applications/business"),
+        api.get<any[]>("/introductions/my"),
+        api.get<any[]>("/meetings/my"),
+      ]);
+      if (appRes.success && Array.isArray(appRes.data)) setApplications(appRes.data);
+      if (introRes.success && Array.isArray(introRes.data)) setIntroductions(introRes.data);
+      if (meetRes.success && Array.isArray(meetRes.data)) setMeetings(meetRes.data);
+    } catch (err) {
+      console.error("Failed to refresh enquiries workflow", err);
+    }
+  };
+
+  const handleShortlistApplication = async (app: any) => {
+    try {
+      setAppActionLoadingId(app._id);
+      const res = await api.post<any>(`/applications/${app._id}/shortlist`, {});
+      if (res.success) {
+        showFeedback("success", `Enquiry ${app.referenceNumber || ""} shortlisted.`);
+        await refreshEnquiriesWorkflow();
+      } else {
+        showFeedback("error", res.message || "Failed to shortlist application.");
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to shortlist application.");
+    } finally {
+      setAppActionLoadingId(null);
+    }
+  };
+
+  const handleConfirmAcceptAndIntroduce = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!acceptIntroModalApp) return;
+    try {
+      setAppActionLoadingId(acceptIntroModalApp._id);
+      const res = await api.post<any>(`/applications/${acceptIntroModalApp._id}/accept-and-introduce`, {
+        notes: acceptIntroNote.trim() || undefined,
+      });
+      if (res.success) {
+        showFeedback(
+          "success",
+          res.message || "Application accepted and authorized introduction request sent to the candidate investor."
+        );
+        setAcceptIntroModalApp(null);
+        setAcceptIntroNote("");
+        await refreshEnquiriesWorkflow();
+      } else {
+        showFeedback("error", res.message || "Failed to send introduction request.");
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to send introduction request.");
+    } finally {
+      setAppActionLoadingId(null);
+    }
+  };
+
+  const handleConfirmRejectApplication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectModalApp) return;
+    const reason = rejectReason.trim();
+    if (reason.length < 5) {
+      showFeedback("error", "Please enter a clear rejection reason (at least 5 characters).");
+      return;
+    }
+    try {
+      setAppActionLoadingId(rejectModalApp._id);
+      const res = await api.post<any>(`/applications/${rejectModalApp._id}/reject`, { reason });
+      if (res.success) {
+        showFeedback("success", "Enquiry declined and feedback recorded.");
+        setRejectModalApp(null);
+        setRejectReason("");
+        await refreshEnquiriesWorkflow();
+      } else {
+        showFeedback("error", res.message || "Failed to reject application.");
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to reject application.");
+    } finally {
+      setAppActionLoadingId(null);
+    }
+  };
+
+  const handleScheduleApplicationMeeting = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!meetingModalApp) return;
+    try {
+      setAppActionLoadingId(meetingModalApp._id);
+      const startDate = new Date(appMeetingForm.startTime);
+      const endDate = appMeetingForm.endTime
+        ? new Date(appMeetingForm.endTime)
+        : new Date(startDate.getTime() + 60 * 60 * 1000);
+      const res = await api.post<any>(`/applications/${meetingModalApp._id}/schedule-meeting`, {
+        title: appMeetingForm.title.trim() || `Introductory Discovery - ${meetingModalApp.referenceNumber || ""}`,
+        scheduledStartTime: startDate.toISOString(),
+        scheduledEndTime: endDate.toISOString(),
+        meetingUrl: appMeetingForm.meetingLink.trim() || undefined,
+        agenda:
+          appMeetingForm.notes.trim().length >= 5
+            ? appMeetingForm.notes.trim()
+            : `Franchise expansion discovery discussion for ${meetingModalApp.referenceNumber || meetingModalApp.franchise?.brandName || "Enquiry"}`,
+      });
+      if (res.success) {
+        showFeedback("success", "Meeting scheduled successfully with candidate and brokerage desk.");
+        setMeetingModalApp(null);
+        setAppMeetingForm({ title: "", startTime: "", endTime: "", meetingLink: "", notes: "" });
+        await refreshEnquiriesWorkflow();
+      } else {
+        showFeedback("error", res.message || "Failed to schedule meeting.");
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to schedule meeting.");
+    } finally {
+      setAppActionLoadingId(null);
     }
   };
 
@@ -675,6 +831,21 @@ export default function BusinessDashboardPage() {
     }
   };
 
+  const handlePublishOpportunity = async (oppId: string) => {
+    setPublishingOppId(oppId);
+    try {
+      const res = await api.post<any>(`/franchises/${oppId}/publish`);
+      if (res.success && res.data) {
+        setOpportunities((prev) => prev.map((o) => (o._id === oppId ? res.data : o)));
+        showFeedback("success", "Franchise opportunity published to the live investor marketplace!");
+      }
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to publish franchise opportunity");
+    } finally {
+      setPublishingOppId(null);
+    }
+  };
+
   const handleCreateSop = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!businessData) {
@@ -824,17 +995,18 @@ export default function BusinessDashboardPage() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
+      <EmailVerificationBanner />
       {/* Top Welcome Card */}
-      <div className="bg-gradient-to-r from-navy-950 via-navy-900 to-blue-950 text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <div className="bg-gradient-to-r from-[#0B1220] via-slate-900 to-blue-950 text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-900/60 border border-blue-700/50 text-blue-300 text-xs font-semibold">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-900/60 border border-blue-700/50 text-blue-200 text-xs font-semibold">
             <Building2 className="w-3.5 h-3.5 text-amber-400" />
             Franchisor Expansion Headquarters
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
             {businessData?.brandName || businessData?.businessName || "Welcome to Your Business Portal"}
           </h1>
-          <p className="text-slate-300 text-xs sm:text-sm max-w-xl">
+          <p className="text-slate-200 text-xs sm:text-sm max-w-xl">
             Package operational SOPs, maintain FDD legal disclosures, benchmark franchise readiness, and launch vetted franchise expansion opportunities.
           </p>
         </div>
@@ -883,8 +1055,10 @@ export default function BusinessDashboardPage() {
       )}
 
       {/* Navigation Tabs */}
-      <div className="flex border-b border-slate-200 overflow-x-auto gap-2 text-xs font-semibold">
-        {[
+      <DashboardTabs
+        activeTab={activeTab}
+        onChange={(id) => setActiveTab(id as any)}
+        tabs={[
           { id: "overview", label: "Executive Overview", icon: TrendingUp },
           { id: "opportunities", label: `Franchise Opportunities (${opportunities.length})`, icon: Briefcase },
           { id: "matching", label: `Investor Matches (${matches.length})`, icon: Sparkles },
@@ -896,24 +1070,8 @@ export default function BusinessDashboardPage() {
           { id: "legal", label: `Legal FDD (${legalDocs.length})`, icon: Scale },
           { id: "applications", label: `Investor Enquiries (${applications.length})`, icon: Users },
           { id: "meetings", label: `Advisory Meetings (${meetings.length})`, icon: Calendar },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 py-3 px-4 border-b-2 transition-all whitespace-nowrap ${
-                activeTab === tab.id
-                  ? "border-blue-600 text-blue-600 bg-blue-50/50 rounded-t-lg"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
+        ]}
+      />
 
       {/* TAB 1: EXECUTIVE OVERVIEW */}
       {activeTab === "overview" && (
@@ -1537,9 +1695,17 @@ export default function BusinessDashboardPage() {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {opportunities.map((opp) => {
-                const isDraftOrRejected = ["DRAFT", "draft", "REJECTED", "rejected"].includes(opp.status);
-                const isPublished = ["PUBLISHED", "published"].includes(opp.status);
-                const isUnderReview = ["SUBMITTED", "submitted", "UNDER_REVIEW", "under_review"].includes(opp.status);
+                const normalizedOppStatus = String(opp.status || "DRAFT").toUpperCase();
+                const isDraft = normalizedOppStatus === "DRAFT";
+                const isRejected = normalizedOppStatus === "REJECTED";
+                const isSubmitted = normalizedOppStatus === "SUBMITTED" || normalizedOppStatus === "PENDING_APPROVAL";
+                const isCorrectionsRequested =
+                  (normalizedOppStatus === "UNDER_REVIEW" || normalizedOppStatus === "CHANGES_REQUESTED") &&
+                  Boolean(opp.correctionNotes);
+                const isUnderReview = normalizedOppStatus === "UNDER_REVIEW" && !opp.correctionNotes;
+                const isApproved = normalizedOppStatus === "APPROVED";
+                const isPublished = normalizedOppStatus === "PUBLISHED";
+                const canSubmitOrResubmit = isDraft || isRejected || isCorrectionsRequested;
 
                 return (
                   <div
@@ -1639,42 +1805,87 @@ export default function BusinessDashboardPage() {
                       </div>
                     </div>
 
-                    {/* Bottom Actions */}
-                    <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => handleOpenEditOppModal(opp)}
-                          className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3 py-1.5 rounded-lg text-xs transition-all flex items-center gap-1"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Edit Opportunity
-                        </button>
+                      {/* Bottom Actions */}
+                    <div className="pt-4 border-t border-slate-100 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        {isDraft && (
+                          <span className="font-semibold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-md border border-slate-200">
+                            Draft — Complete details &amp; submit for compliance review
+                          </span>
+                        )}
+                        {isSubmitted && (
+                          <span className="font-semibold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-md border border-blue-200">
+                            Submitted — Queued for Brokerage Admin Approval
+                          </span>
+                        )}
+                        {isUnderReview && (
+                          <span className="font-semibold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
+                            Under Compliance Review
+                          </span>
+                        )}
+                        {isCorrectionsRequested && (
+                          <span className="font-semibold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-300">
+                            Corrections Requested — Edit listing &amp; resubmit
+                          </span>
+                        )}
+                        {isRejected && (
+                          <span className="font-semibold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-md border border-rose-200">
+                            Rejected — Update listing details &amp; resubmit
+                          </span>
+                        )}
+                        {isApproved && (
+                          <span className="font-semibold text-teal-800 bg-teal-50 px-2.5 py-1 rounded-md border border-teal-200">
+                            Compliance Approved — Ready to Publish to Marketplace
+                          </span>
+                        )}
                         {isPublished && (
-                          <Link
-                            href={`/franchises/${opp._id}`}
-                            className="text-blue-600 hover:text-blue-800 font-bold text-xs inline-flex items-center gap-1"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            Marketplace View
-                          </Link>
+                          <span className="font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200">
+                            Live on Investor Marketplace
+                          </span>
                         )}
                       </div>
 
-                      {isDraftOrRejected && (
-                        <button
-                          onClick={() => handleSubmitOpportunityForReview(opp._id)}
-                          className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-4 py-1.5 rounded-lg text-xs shadow-sm transition-all flex items-center gap-1.5"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          Submit for Review
-                        </button>
-                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handleOpenEditOppModal(opp)}
+                            className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-3 py-1.5 rounded-lg text-xs transition-all flex items-center gap-1"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            {isCorrectionsRequested || isRejected ? "Edit & Fix Details" : "Edit Opportunity"}
+                          </button>
+                          {isPublished && (
+                            <Link
+                              href={`/franchises/${opp._id}`}
+                              className="text-blue-600 hover:text-blue-800 font-bold text-xs inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Marketplace View
+                            </Link>
+                          )}
+                        </div>
 
-                      {isUnderReview && (
-                        <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
-                          ⏳ Under Compliance Review
-                        </span>
-                      )}
+                        {canSubmitOrResubmit && (
+                          <button
+                            onClick={() => handleSubmitOpportunityForReview(opp._id)}
+                            className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-4 py-1.5 rounded-lg text-xs shadow-sm transition-all flex items-center gap-1.5"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            {isRejected || isCorrectionsRequested ? "Resubmit for Review" : "Submit for Review"}
+                          </button>
+                        )}
+
+                        {isApproved && (
+                          <button
+                            onClick={() => handlePublishOpportunity(opp._id)}
+                            disabled={publishingOppId === opp._id}
+                            className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold px-4 py-1.5 rounded-lg text-xs shadow-sm transition-all flex items-center gap-1.5"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            {publishingOppId === opp._id ? "Publishing..." : "Publish to Marketplace"}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -2372,6 +2583,160 @@ export default function BusinessDashboardPage() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+          {/* Brokerage Commission Payables & Invoices */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-sm space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-4">
+              <div>
+                <h4 className="text-base font-bold text-navy-900">Brokerage Commission Payables &amp; Invoices</h4>
+                <p className="text-xs text-slate-500">
+                  Review brokerage fee agreements, pay balances via Razorpay, and download official PDF invoices.
+                </p>
+              </div>
+              <Link href="/payments" className="text-xs font-bold text-blue-600 hover:underline">
+                Open Full Billing Center &rarr;
+              </Link>
+            </div>
+
+            {commissionPayables.length === 0 ? (
+              <p className="text-xs text-slate-400 italic">No active commission payables for your brand account.</p>
+            ) : (
+              <div className="space-y-4">
+                {commissionPayables.map((ag: any) => {
+                  const ps = ag.paymentSummary;
+                  const principalRemaining = ps?.outstandingPrincipalINR ?? Number(ag.pendingCommission || 0);
+                  const gstRatePct = ps?.applicableGstRatePercent ?? 0;
+                  const gstAmt = ps?.gstAmountINR ?? 0;
+                  const grossTotal = ps?.grossTotalINR ?? principalRemaining;
+                  const remainingGross = ps?.outstandingGrossINR ?? principalRemaining;
+                  const defaultCheckout = ps?.actualCheckoutINR ?? remainingGross;
+                  return (
+                    <div
+                      key={ag._id}
+                      className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-blue-700">{ag.agreementNumber}</span>
+                          <StatusBadge status={ag.status} />
+                          {ps?.linkedInvoiceNumber && (
+                            <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              {ps.linkedInvoiceNumber}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-sm font-bold text-navy-900">
+                          {ag.deal?.dealTitle || "Franchise Brokerage Deal"}
+                        </div>
+                        <div className="text-xs text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                          <span>Principal: <strong className="text-slate-700">{formatCurrency(ps?.principalTotalINR ?? ag.expectedCommission ?? 0)}</strong></span>
+                          <span>GST ({gstRatePct}%): <strong className="text-slate-700">{formatCurrency(gstAmt)}</strong></span>
+                          <span>Gross Total: <strong className="text-navy-900">{formatCurrency(grossTotal)}</strong></span>
+                          <span>Paid: <strong className="text-emerald-700">{formatCurrency(ps?.previouslyPaidINR ?? ag.receivedRevenue ?? 0)}</strong></span>
+                          <span>Outstanding (Incl. GST): <strong className="text-amber-700">{formatCurrency(remainingGross)}</strong></span>
+                        </div>
+                      </div>
+                      {remainingGross > 0 && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="number"
+                            min={1}
+                            max={remainingGross}
+                            placeholder={`Gross INR (default ₹${defaultCheckout.toLocaleString("en-IN")})`}
+                            value={commissionPayAmount[ag._id] ?? ""}
+                            onChange={(e) =>
+                              setCommissionPayAmount((prev) => ({ ...prev, [ag._id]: e.target.value }))
+                            }
+                            className="w-56 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={isCheckoutLoading}
+                            onClick={async () => {
+                              const custom = Number(commissionPayAmount[ag._id] || defaultCheckout);
+                              if (!custom || custom <= 0 || custom > remainingGross) {
+                                showFeedback("error", `Enter a valid positive INR amount within ${formatCurrency(remainingGross)} (GST-inclusive).`);
+                                return;
+                              }
+                              try {
+                                setIsCheckoutLoading(true);
+                                const res = await executeRazorpayCheckout({
+                                  purpose: "commission",
+                                  entityType: "CommissionAgreement",
+                                  entityId: ag._id,
+                                  invoiceId: ps?.linkedInvoiceId,
+                                  customAmountINR: custom,
+                                  title: `Dealbranzo Commission (${ag.agreementNumber})`,
+                                  description: `Brokerage settlement for ${ag.agreementNumber}`,
+                                  prefill: {
+                                    name: user?.fullName || businessData?.brandName || "",
+                                    email: user?.email || "",
+                                    contact: user?.phone || "",
+                                  },
+                                });
+                                if (res.success) {
+                                  showFeedback("success", `Commission payment of ${formatCurrency(custom)} verified!`);
+                                  setCommissionPayAmount((prev) => ({ ...prev, [ag._id]: "" }));
+                                  const [payRes, invRes] = await Promise.all([
+                                    api.get<any>("/payments/commission-payables"),
+                                    api.get<any[]>("/payments/invoices"),
+                                  ]);
+                                  if (payRes.success && payRes.data?.agreements) setCommissionPayables(payRes.data.agreements);
+                                  if (invRes.success && Array.isArray(invRes.data)) setBillingInvoices(invRes.data);
+                                } else if (res.cancelled) {
+                                  showFeedback("error", "Commission checkout cancelled.");
+                                }
+                              } catch (err: any) {
+                                showFeedback("error", err?.message || "Failed to process commission payment.");
+                              } finally {
+                                setIsCheckoutLoading(false);
+                              }
+                            }}
+                            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs"
+                          >
+                            Pay Commission
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {billingInvoices.length > 0 && (
+              <div className="pt-2 space-y-2">
+                <h5 className="text-xs font-bold uppercase tracking-wider text-slate-500">Recent Invoices &amp; Credit Notes</h5>
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
+                  {billingInvoices.slice(0, 6).map((inv: any) => (
+                    <div key={inv._id} className="flex flex-wrap items-center justify-between gap-3 p-3 bg-white text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-navy-900">{inv.invoiceNumber}</span>
+                        <span className="text-slate-500 ml-2">{inv.billingMilestoneTitle || "Platform Invoice"}</span>
+                        <span className="ml-2 text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                          {inv.status}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold">{formatCurrency(inv.totalAmount || 0)}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadAuthorizedPdf(
+                              `/payments/invoices/${inv._id}/pdf`,
+                              `${inv.invoiceNumber}.pdf`
+                            ).catch((e) => showFeedback("error", e.message))
+                          }
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 font-bold hover:bg-slate-50"
+                        >
+                          Download PDF
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -3123,13 +3488,19 @@ export default function BusinessDashboardPage() {
                         )}
 
                         {intro.status === "MUTUALLY_ACCEPTED" && (
-                          <button
-                            onClick={() => handleCreateDealRoom(intro._id)}
-                            className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shadow-sm"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            Open Expansion Deal Room
-                          </button>
+                          intro.assignedBroker ? (
+                            <button
+                              onClick={() => handleCreateDealRoom(intro._id)}
+                              className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shadow-sm"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              Open Expansion Deal Room
+                            </button>
+                          ) : (
+                            <span className="px-3 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-xs font-semibold">
+                              Awaiting Admin Broker Assignment
+                            </span>
+                          )
                         )}
 
                         {intro.status === "DEAL_ROOM_CREATED" && intro.dealRoom && (
@@ -3163,17 +3534,70 @@ export default function BusinessDashboardPage() {
                 No investor applications received yet. Ensure your franchise listing is published.
               </div>
             ) : (
-              applications.map((app) => (
+              applications.map((app) => {
+                const intro = app.introductionSummary;
+                const room = app.dealRoomSummary;
+                const isBusy = appActionLoadingId === app._id;
+                const isTerminal = app.status === "rejected" || app.status === "withdrawn";
+                const canShortlist = !isTerminal && !["shortlisted", "approved_for_deal"].includes(app.status);
+                const canRequestIntro =
+                  !isTerminal && (!intro || ["REJECTED", "CANCELLED"].includes(intro.status));
+
+                return (
                 <div
                   key={app._id}
-                  className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4"
+                  className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4 hover:border-slate-300 transition-all"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                    <div>
-                      <span className="text-sm font-bold text-navy-900">
-                        Candidate: {app.investorProfile?.fullName || "Verified Investor"}
-                      </span>
-                      <span className="text-xs text-slate-500 ml-2">({app.proposedLocationCity})</span>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-navy-900">
+                          Candidate:{" "}
+                          {app.investorProfile?.isMasked || app.investorUser?.isMasked
+                            ? app.investorProfile?.anonymizedId ||
+                              app.investorUser?.anonymizedId ||
+                              "Confidential Candidate (Identity Masked Until Mutual Consent)"
+                            : app.investorProfile?.fullName || app.investorUser?.fullName || "Verified Investor"}
+                        </span>
+                        {app.referenceNumber && (
+                          <span className="font-mono text-[11px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-bold border border-blue-200">
+                            {app.referenceNumber}
+                          </span>
+                        )}
+                        {app.unifiedStatus && (
+                          <span
+                            className={`text-[11px] px-2.5 py-0.5 rounded-full font-bold border ${
+                              app.unifiedStatus === "Rejected" || app.unifiedStatus === "Withdrawn"
+                                ? "bg-rose-50 text-rose-700 border-rose-200"
+                                : app.unifiedStatus === "Deal Room Available"
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : app.unifiedStatus === "Broker Assigned" || app.unifiedStatus === "Introduction Accepted"
+                                ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                : "bg-amber-50 text-amber-800 border-amber-200"
+                            }`}
+                          >
+                            {app.unifiedStatus}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span>Target: <strong className="text-slate-700">{app.proposedLocationCity}</strong></span>
+                        <span>•</span>
+                        <span>
+                          Assigned Broker:{" "}
+                          <strong className={app.assignedBroker ? "text-blue-700" : "text-slate-600"}>
+                            {app.assignedBroker?.fullName || app.assignedBroker?.name || "Unassigned (Pending Admin Assignment)"}
+                          </strong>
+                        </span>
+                        {intro && (
+                          <>
+                            <span>•</span>
+                            <span>
+                              Intro: <strong className="font-mono">{intro.referenceNumber}</strong> ({intro.status?.replace(/_/g, " ")})
+                            </span>
+                          </>
+                        )}
+                      </div>
                     </div>
                     <StatusBadge status={app.status} />
                   </div>
@@ -3207,8 +3631,119 @@ export default function BusinessDashboardPage() {
                     <span className="font-bold text-slate-800 block mb-1">Operating Background:</span>
                     {app.businessBackgroundSummary}
                   </div>
+
+                  {app.rejectionReason && (
+                    <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800">
+                      <strong>Rejection Reason:</strong> {app.rejectionReason}
+                    </div>
+                  )}
+
+                  {/* Workflow Actions */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setViewApplicationModal(app)}
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 transition"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      View Application
+                    </button>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canShortlist && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleShortlistApplication(app)}
+                          className="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold disabled:opacity-50"
+                        >
+                          {isBusy ? "Updating..." : "Shortlist"}
+                        </button>
+                      )}
+
+                      {canRequestIntro && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setAcceptIntroNote("");
+                            setAcceptIntroModalApp(app);
+                          }}
+                          className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                        >
+                          <CheckCircle className="w-3.5 h-3.5" />
+                          Accept &amp; Request Intro
+                        </button>
+                      )}
+
+                      {!isTerminal && !app.isMutuallyConsented && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setRejectReason("");
+                            setRejectModalApp(app);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          Reject
+                        </button>
+                      )}
+
+                      {!isTerminal && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setAppMeetingForm({
+                              title: `Discovery Session - ${app.referenceNumber || app.franchise?.brandName || "Enquiry"}`,
+                              startTime: "",
+                              endTime: "",
+                              meetingLink: "",
+                              notes: "",
+                            });
+                            setMeetingModalApp(app);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <Calendar className="w-3.5 h-3.5" />
+                          Schedule Meeting
+                        </button>
+                      )}
+
+                      {app.isMutuallyConsented && !app.assignedBroker && !room?._id && (
+                        <span className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold">
+                          Awaiting Admin Broker Assignment
+                        </span>
+                      )}
+
+                      {app.dealRoomEligible && !room?._id && intro?._id && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleCreateDealRoom(intro._id)}
+                          className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Open Deal Room
+                        </button>
+                      )}
+
+                      {room?._id && (
+                        <Link
+                          href={`/deal-room/${room._id}`}
+                          className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Enter Deal Room
+                        </Link>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -3223,31 +3758,50 @@ export default function BusinessDashboardPage() {
           </div>
 
           <div className="space-y-4">
-            {meetings.map((m) => (
-              <div key={m._id} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-3 shadow-sm">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-base font-bold text-navy-900">{m.title}</h4>
-                  <StatusBadge status={m.status} />
+            {meetings.map((m) => {
+              const statusMeta = getMeetingStatusMeta(m.status);
+              const safeJoinUrl = !isTerminalMeetingStatus(m.status)
+                ? sanitizeMeetingHttpsUrl(m.meetingUrl)
+                : null;
+              return (
+                <div key={m._id} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-3 shadow-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-base font-bold text-navy-900">{m.title}</h4>
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                        {getMeetingTypeLabel(m.meetingType)}
+                      </span>
+                    </div>
+                    <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${statusMeta.badgeClass}`}>
+                      {statusMeta.label}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-4 gap-y-1">
+                    <span>📅 {formatMeetingIstDate(m.scheduledStartTime)}</span>
+                    <span>🕒 {formatMeetingIstTimeRange(m.scheduledStartTime, m.scheduledEndTime)}</span>
+                    <span>⏱ Duration: {formatMeetingDuration(m.scheduledStartTime, m.scheduledEndTime)}</span>
+                  </div>
+                  <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                    Agenda: {m.agenda}
+                  </p>
+                  {m.status === "cancelled" && m.cancellationReason && (
+                    <p className="text-xs text-rose-700 bg-rose-50 p-2.5 rounded-xl border border-rose-200">
+                      Cancellation Reason: {m.cancellationReason}
+                    </p>
+                  )}
+                  {safeJoinUrl && (
+                    <a
+                      href={safeJoinUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block bg-blue-600 text-white text-xs font-semibold px-4 py-2 rounded-lg"
+                    >
+                      Join Meeting
+                    </a>
+                  )}
                 </div>
-                <div className="text-xs text-slate-600 flex items-center gap-4">
-                  <span>📅 {new Date(m.scheduledStartTime).toLocaleString()}</span>
-                  <span>Duration: 45 Mins</span>
-                </div>
-                <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-100">
-                  Agenda: {m.agenda}
-                </p>
-                {m.meetingUrl && (
-                  <a
-                    href={m.meetingUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-block bg-blue-600 text-white text-xs font-semibold px-4 py-2 rounded-lg"
-                  >
-                    Join Video Conference
-                  </a>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -3781,6 +4335,255 @@ export default function BusinessDashboardPage() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+      {/* VIEW APPLICATION MODAL */}
+      {viewApplicationModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl border border-slate-200 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-navy-900">
+                  Enquiry Details {viewApplicationModal.referenceNumber ? `(${viewApplicationModal.referenceNumber})` : ""}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Unified Stage: <strong>{viewApplicationModal.unifiedStatus || viewApplicationModal.status}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewApplicationModal(null)}
+                className="text-slate-400 hover:text-slate-700 text-sm font-bold px-2 py-1"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-4 rounded-xl border border-slate-200">
+              <div>
+                <span className="text-slate-500 block">Candidate Identity</span>
+                <strong className="text-slate-900">
+                  {viewApplicationModal.investorProfile?.isMasked || viewApplicationModal.investorUser?.isMasked
+                    ? viewApplicationModal.investorProfile?.anonymizedId ||
+                      viewApplicationModal.investorUser?.anonymizedId ||
+                      "Masked Pending Mutual Consent"
+                    : viewApplicationModal.investorProfile?.fullName ||
+                      viewApplicationModal.investorUser?.fullName ||
+                      "Verified Investor"}
+                </strong>
+                {!(viewApplicationModal.investorProfile?.isMasked || viewApplicationModal.investorUser?.isMasked) && (
+                  <p className="text-slate-600 mt-0.5">
+                    {viewApplicationModal.investorUser?.email} • {viewApplicationModal.investorUser?.phone || "No phone"}
+                  </p>
+                )}
+              </div>
+              <div>
+                <span className="text-slate-500 block">Assigned Licensed Broker</span>
+                <strong className="text-slate-900">
+                  {viewApplicationModal.assignedBroker?.fullName ||
+                    viewApplicationModal.assignedBroker?.name ||
+                    "Unassigned (Pending Admin Assignment)"}
+                </strong>
+                {viewApplicationModal.assignedBroker?.email && (
+                  <p className="text-slate-600 mt-0.5">{viewApplicationModal.assignedBroker.email}</p>
+                )}
+              </div>
+              <div>
+                <span className="text-slate-500 block">Target Territory &amp; Units</span>
+                <strong className="text-slate-900">
+                  {viewApplicationModal.proposedLocationCity} ({viewApplicationModal.unitsInterested} Units)
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Introduction Status</span>
+                <strong className="text-slate-900">
+                  {viewApplicationModal.introductionSummary
+                    ? `${viewApplicationModal.introductionSummary.referenceNumber} (${viewApplicationModal.introductionSummary.status})`
+                    : "Not yet requested"}
+                </strong>
+              </div>
+            </div>
+
+            <div className="text-xs space-y-1.5">
+              <span className="font-bold text-slate-700 uppercase">Operating Background Summary</span>
+              <p className="bg-slate-50 p-3 rounded-xl border border-slate-100 text-slate-700">
+                {viewApplicationModal.businessBackgroundSummary}
+              </p>
+            </div>
+
+            <div className="text-xs space-y-2">
+              <span className="font-bold text-slate-700 uppercase">Workflow Audit Timeline</span>
+              <div className="space-y-1.5 max-h-44 overflow-y-auto bg-slate-50 p-3 rounded-xl border border-slate-100">
+                {(viewApplicationModal.statusHistory || []).map((step: any, idx: number) => (
+                  <div key={idx} className="flex items-start justify-between gap-2 text-slate-600">
+                    <div>
+                      <span className="font-semibold capitalize">{step.status?.replace(/_/g, " ")}</span>
+                      <span className="text-slate-500"> — {step.note || "Updated"}</span>
+                    </div>
+                    {step.timestamp && <span className="text-[10px] text-slate-400 shrink-0">{formatDate(step.timestamp)}</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ACCEPT & REQUEST INTRODUCTION CONFIRMATION MODAL */}
+      {acceptIntroModalApp && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmAcceptAndIntroduce}
+            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200"
+          >
+            <h3 className="text-lg font-bold text-navy-900">Accept &amp; Request Authorized Introduction</h3>
+            <p className="text-xs text-slate-600">
+              Accepting enquiry <strong>{acceptIntroModalApp.referenceNumber}</strong> will record your{" "}
+              <strong>Franchisor Introduction Consent</strong> and dispatch an invitation to the candidate investor.
+              Direct investor identity &amp; contact details remain masked until the investor explicitly consents.
+            </p>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Optional Note to Candidate / Brokerage Desk</label>
+              <textarea
+                rows={3}
+                value={acceptIntroNote}
+                onChange={(e) => setAcceptIntroNote(e.target.value)}
+                placeholder="e.g., Strong multi-unit background matching our flagship metro expansion plan."
+                className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAcceptIntroModalApp(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={appActionLoadingId === acceptIntroModalApp._id}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-50"
+              >
+                {appActionLoadingId === acceptIntroModalApp._id ? "Submitting..." : "Confirm & Request Introduction"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* REJECT APPLICATION MODAL (MANDATORY REASON) */}
+      {rejectModalApp && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmRejectApplication}
+            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200"
+          >
+            <h3 className="text-lg font-bold text-rose-800">Decline Franchise Enquiry</h3>
+            <p className="text-xs text-slate-600">
+              Provide a mandatory reason for declining enquiry <strong>{rejectModalApp.referenceNumber}</strong>.
+            </p>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Rejection Reason *</label>
+              <textarea
+                rows={3}
+                required
+                minLength={5}
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="e.g., Target city territory is currently allocated to an existing master franchisee."
+                className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setRejectModalApp(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={appActionLoadingId === rejectModalApp._id}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+              >
+                {appActionLoadingId === rejectModalApp._id ? "Submitting..." : "Confirm Rejection"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* SCHEDULE APPLICATION MEETING MODAL */}
+      {meetingModalApp && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleScheduleApplicationMeeting}
+            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200"
+          >
+            <h3 className="text-lg font-bold text-navy-900">Schedule Introductory Meeting</h3>
+            <p className="text-xs text-slate-500">
+              Schedule a consultation linked to enquiry <strong>{meetingModalApp.referenceNumber}</strong>.
+            </p>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Meeting Title *</label>
+                <input
+                  type="text"
+                  required
+                  value={appMeetingForm.title}
+                  onChange={(e) => setAppMeetingForm({ ...appMeetingForm, title: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Start Date &amp; Time *</label>
+                <input
+                  type="datetime-local"
+                  required
+                  value={appMeetingForm.startTime}
+                  onChange={(e) => setAppMeetingForm({ ...appMeetingForm, startTime: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Meeting Link (Optional)</label>
+                <input
+                  type="url"
+                  value={appMeetingForm.meetingLink}
+                  onChange={(e) => setAppMeetingForm({ ...appMeetingForm, meetingLink: e.target.value })}
+                  placeholder="https://meet.google.com/..."
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Agenda / Notes</label>
+                <textarea
+                  rows={2}
+                  value={appMeetingForm.notes}
+                  onChange={(e) => setAppMeetingForm({ ...appMeetingForm, notes: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setMeetingModalApp(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={appActionLoadingId === meetingModalApp._id}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-50"
+              >
+                {appActionLoadingId === meetingModalApp._id ? "Scheduling..." : "Confirm Meeting"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

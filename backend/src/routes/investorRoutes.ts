@@ -11,10 +11,10 @@ import { updateInvestorProfileSchema } from '../validators/investorValidators';
 
 const router = Router();
 
-router.get('/profile', requireAuth, requireRole('investor', 'admin', 'super_admin'), getInvestorProfile);
-router.patch('/profile', requireAuth, requireRole('investor', 'admin', 'super_admin'), validate(updateInvestorProfileSchema), updateInvestorProfile);
-router.post('/profile', requireAuth, requireRole('investor', 'admin', 'super_admin'), validate(updateInvestorProfileSchema), updateInvestorProfile);
-router.get('/recommendations', requireAuth, requireRole('investor', 'admin', 'super_admin'), getRecommendations);
+router.get('/profile', requireAuth, requireRole('investor'), getInvestorProfile);
+router.patch('/profile', requireAuth, requireRole('investor'), validate(updateInvestorProfileSchema), updateInvestorProfile);
+router.post('/profile', requireAuth, requireRole('investor'), validate(updateInvestorProfileSchema), updateInvestorProfile);
+router.get('/recommendations', requireAuth, requireRole('investor'), getRecommendations);
 
 export default router;
 

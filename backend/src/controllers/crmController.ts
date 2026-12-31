@@ -9,7 +9,32 @@ import { Task } from '../models/Task';
 import { Meeting } from '../models/Meeting';
 import { User } from '../models/User';
 import { AuditLog } from '../models/AuditLog';
+import { getConfiguredCommissionDefaults } from '../services/commissionService';
 import { Notification } from '../models/Notification';
+import { DealRoom } from '../models/DealRoom';
+import { dispatchMeetingInvitations } from '../services/meetingNotificationService';
+import {
+  MeetingLifecycleError,
+  authorizeMeetingAction,
+  atomicMeetingVersionUpdate,
+  sanitizeMeetingForViewer,
+  validateMeetingScheduleInputs,
+  validateMeetingStatusTransition,
+} from '../services/meetingLifecycleService';
+import {
+  validateMandatoryDueDiligence,
+  initializeTrustedSignatureParticipants,
+  hasAllRequiredConfirmations,
+  syncDealRoomAndCrmClosure,
+} from '../utils/dealCompliance';
+import { assertClosureEligibilityForDeal } from '../services/agreementService';
+import {
+  getFinancialSummaryAggregation,
+  isClosedLostStage,
+  isClosedWonStage,
+} from '../services/commissionService';
+import { getValidInvestorUserIds } from '../utils/privacyAndAuth';
+import { synchronizeBrokerAssignment, validateActiveBroker } from '../services/workflowOrchestrationService';
 import { sendSuccess, sendError } from '../utils/response';
 
 // -----------------------------------------------------------------------------
@@ -36,8 +61,8 @@ export async function getLeads(req: Request, res: Response): Promise<any> {
 
   const filter: any = {};
 
-  // Role-based visibility: brokers see their assigned leads unless querying all
-  if (user.role === 'broker' && !assignedBroker) {
+  // Role-based visibility: brokers strictly see only their own assigned leads
+  if (user.role === 'broker') {
     filter.assignedBroker = user._id;
   } else if (assignedBroker && assignedBroker !== 'ALL' && assignedBroker !== 'all') {
     filter.assignedBroker = assignedBroker;
@@ -47,11 +72,14 @@ export async function getLeads(req: Request, res: Response): Promise<any> {
     filter.leadType = type;
   }
 
+  const andConditions: any[] = [];
   if (industry && industry !== 'ALL' && industry !== 'all') {
-    filter.$or = [
-      { targetIndustry: { $regex: industry, $options: 'i' } },
-      { preferredIndustry: { $regex: industry, $options: 'i' } },
-    ];
+    andConditions.push({
+      $or: [
+        { targetIndustry: { $regex: industry, $options: 'i' } },
+        { preferredIndustry: { $regex: industry, $options: 'i' } },
+      ],
+    });
   }
 
   if (city && city !== 'ALL' && city !== 'all') {
@@ -72,12 +100,18 @@ export async function getLeads(req: Request, res: Response): Promise<any> {
 
   if (search) {
     const s = String(search).trim();
-    filter.$or = [
-      { fullName: { $regex: s, $options: 'i' } },
-      { email: { $regex: s, $options: 'i' } },
-      { phone: { $regex: s, $options: 'i' } },
-      { company: { $regex: s, $options: 'i' } },
-    ];
+    andConditions.push({
+      $or: [
+        { fullName: { $regex: s, $options: 'i' } },
+        { email: { $regex: s, $options: 'i' } },
+        { phone: { $regex: s, $options: 'i' } },
+        { company: { $regex: s, $options: 'i' } },
+      ],
+    });
+  }
+
+  if (andConditions.length > 0) {
+    filter.$and = andConditions;
   }
 
   const total = await Lead.countDocuments(filter);
@@ -115,7 +149,7 @@ export async function getLeadById(req: Request, res: Response): Promise<any> {
   }
 
   // Access check: only assigned broker or admin/super_admin
-  if (user.role === 'broker' && lead.assignedBroker && lead.assignedBroker._id.toString() !== user._id.toString()) {
+  if (user.role === 'broker' && (!lead.assignedBroker || (lead.assignedBroker._id || lead.assignedBroker).toString() !== user._id.toString())) {
     return sendError(res, 'Unauthorized to view this private lead record', 403);
   }
 
@@ -183,11 +217,20 @@ export async function updateLead(req: Request, res: Response): Promise<any> {
     return sendError(res, 'Lead not found', 404);
   }
 
-  if (user.role === 'broker' && lead.assignedBroker && lead.assignedBroker.toString() !== user._id.toString()) {
+  if (user.role === 'broker' && (!lead.assignedBroker || lead.assignedBroker.toString() !== user._id.toString())) {
     return sendError(res, 'Unauthorized to modify this lead', 403);
   }
 
-  const { status, internalNotes, followUpDate, ...data } = req.body;
+  const {
+    status,
+    internalNotes,
+    followUpDate,
+    assignedBroker: _ignoredBroker,
+    assignedBy: _ignoredAssignedBy,
+    convertedToDeal: _ignoredDeal,
+    convertedToUser: _ignoredUser,
+    ...data
+  } = req.body;
 
   if (status && status !== lead.status) {
     lead.activities.push({
@@ -231,61 +274,45 @@ export async function assignLeadBroker(req: Request, res: Response): Promise<any
   const { brokerId, note } = req.body;
   const user = req.user!;
 
+  if (user.role !== 'admin' && user.role !== 'super_admin') {
+    return sendError(res, 'Only Administrators may assign or reassign brokers.', 403);
+  }
+
   if (!mongoose.Types.ObjectId.isValid(id)) {
     return sendError(res, 'Lead not found', 404);
   }
 
-  const lead = await Lead.findById(id);
-  if (!lead) {
-    return sendError(res, 'Lead not found', 404);
+  if (!brokerId) {
+    return sendError(res, 'brokerId is required.', 400);
   }
 
-  const broker = await User.findById(brokerId);
-  if (!broker || (broker.role !== 'broker' && broker.role !== 'admin' && broker.role !== 'super_admin')) {
-    return sendError(res, 'Selected user is not an active broker', 400);
+  try {
+    const syncResult = await synchronizeBrokerAssignment({
+      brokerId,
+      actor: {
+        _id: user._id,
+        role: user.role,
+        email: user.email,
+        fullName: user.fullName,
+      },
+      leadId: id,
+      note,
+    });
+
+    if (!syncResult.lead) {
+      return sendError(res, 'Lead not found', 404);
+    }
+
+    return sendSuccess(
+      res,
+      syncResult.lead,
+      syncResult.isReassignment
+        ? `Lead and linked workflow reassigned to ${syncResult.broker.fullName}`
+        : `Lead assigned to ${syncResult.broker.fullName}`
+    );
+  } catch (err: any) {
+    return sendError(res, err.message || 'Failed to assign broker to lead', err.statusCode || 500);
   }
-
-  const previousBrokerId = lead.assignedBroker;
-  lead.assignedBroker = broker._id;
-  lead.assignedBy = user._id;
-  lead.assignedAt = new Date();
-
-  lead.assignmentHistory.push({
-    assignedTo: broker._id,
-    assignedBy: user._id,
-    timestamp: new Date(),
-    note: note || `Assigned to ${broker.fullName}`,
-  });
-
-  lead.activities.push({
-    type: 'assignment',
-    summary: `Lead assigned to ${broker.fullName} by ${user.fullName}. ${note || ''}`,
-    performedBy: user._id,
-    timestamp: new Date(),
-  });
-
-  await lead.save();
-
-  // Notify assigned broker
-  await Notification.create({
-    recipient: broker._id,
-    type: 'task',
-    title: `New Lead Assigned: ${lead.fullName}`,
-    message: `${user.fullName} assigned lead "${lead.fullName}" (${lead.company || lead.leadType}) to your desk.`,
-    actionUrl: `/dashboard/brokerage`,
-  });
-
-  await AuditLog.create({
-    actor: user._id,
-    actorRole: user.role,
-    actorEmail: user.email,
-    action: 'LEAD_ASSIGNED',
-    entityType: 'Lead',
-    entityId: lead._id.toString(),
-    details: { assignedTo: broker._id, previousBroker: previousBrokerId, note },
-  });
-
-  return sendSuccess(res, lead, 'Lead assigned to broker successfully');
 }
 
 // -----------------------------------------------------------------------------
@@ -316,6 +343,10 @@ export async function qualifyInvestorLead(req: Request, res: Response): Promise<
   const lead = await Lead.findById(id);
   if (!lead) {
     return sendError(res, 'Lead not found', 404);
+  }
+
+  if (user.role === 'broker' && (!lead.assignedBroker || lead.assignedBroker.toString() !== user._id.toString())) {
+    return sendError(res, 'Unauthorized to qualify this lead record', 403);
   }
 
   if (budgetMin !== undefined) lead.budgetMin = budgetMin;
@@ -405,7 +436,7 @@ export async function getPipelineDeals(req: Request, res: Response): Promise<any
 
   const filter: any = {};
 
-  if (user.role === 'broker' && !assignedBroker) {
+  if (user.role === 'broker') {
     filter.assignedBroker = user._id;
   } else if (assignedBroker && assignedBroker !== 'ALL' && assignedBroker !== 'all') {
     filter.assignedBroker = assignedBroker;
@@ -451,9 +482,13 @@ export async function getPipelineDeals(req: Request, res: Response): Promise<any
     columns[st].push(deal);
   }
 
-  const activeDeals = deals.filter((d) => d.stage !== 'CLOSED_WON' && d.stage !== 'CLOSED_LOST' && d.stage !== 'deal_closed' && d.stage !== 'lost_cancelled');
-  const closedWon = deals.filter((d) => d.stage === 'CLOSED_WON' || d.stage === 'deal_closed');
-  const closedLost = deals.filter((d) => d.stage === 'CLOSED_LOST' || d.stage === 'lost_cancelled');
+  const activeDeals = deals.filter((d) => !isClosedWonStage(d.stage) && !isClosedLostStage(d.stage));
+  const closedWon = deals.filter((d) => isClosedWonStage(d.stage));
+  const closedLost = deals.filter((d) => isClosedLostStage(d.stage));
+
+  const financialSummary = await getFinancialSummaryAggregation({
+    brokerId: filter.assignedBroker,
+  });
 
   return sendSuccess(res, {
     deals,
@@ -465,7 +500,11 @@ export async function getPipelineDeals(req: Request, res: Response): Promise<any
     closedLostCount: closedLost.length,
     totalPipelineValue: activeDeals.reduce((sum, d) => sum + (d.dealValue || 0), 0),
     totalWonValue: closedWon.reduce((sum, d) => sum + (d.dealValue || 0), 0),
-    totalCommissionEarned: closedWon.reduce((sum, d) => sum + (d.actualCommissionEarned || d.expectedCommission || 0), 0),
+    totalCommissionEarned: financialSummary.earnedCommission,
+    expectedCommission: financialSummary.expectedCommission,
+    receivedCommission: financialSummary.receivedCommission,
+    outstandingCommission: financialSummary.outstandingCommission,
+    refundedAmount: financialSummary.refundedAmount,
   });
 }
 
@@ -490,8 +529,7 @@ export async function getDealById(req: Request, res: Response): Promise<any> {
 
   if (
     user.role === 'broker' &&
-    deal.assignedBroker &&
-    deal.assignedBroker._id?.toString() !== user._id.toString()
+    (!deal.assignedBroker || deal.assignedBroker._id?.toString() !== user._id.toString())
   ) {
     return sendError(res, 'Unauthorized to view this deal', 403);
   }
@@ -525,6 +563,8 @@ export async function createCrmDeal(req: Request, res: Response): Promise<any> {
 
   const stage = initialStage || 'NEW_ENQUIRY';
 
+  const defaults = await getConfiguredCommissionDefaults();
+  const resolvedRate = commissionRate || defaults.defaultCommissionRateDecimal;
   const deal = await BrokerageDeal.create({
     dealTitle,
     franchiseListing: franchiseListingId,
@@ -535,8 +575,8 @@ export async function createCrmDeal(req: Request, res: Response): Promise<any> {
     dealValue,
     franchiseFee,
     commissionType: commissionType || 'percentage',
-    commissionRate: commissionRate || 0.05,
-    expectedCommission: expectedCommission || Math.round(dealValue * (commissionRate || 0.05)),
+    commissionRate: resolvedRate,
+    expectedCommission: expectedCommission || Math.round((dealValue || 0) * resolvedRate),
     assignedBroker: user._id,
     stage,
     notes: notes || '',
@@ -601,6 +641,10 @@ export async function convertLeadToDeal(req: Request, res: Response): Promise<an
     return sendError(res, 'Lead not found', 404);
   }
 
+  if (user.role === 'broker' && (!lead.assignedBroker || lead.assignedBroker.toString() !== user._id.toString())) {
+    return sendError(res, 'Unauthorized to qualify this lead record', 403);
+  }
+
   if (lead.convertedToDeal) {
     return sendError(res, 'This lead has already been converted into an active deal', 400);
   }
@@ -617,23 +661,37 @@ export async function convertLeadToDeal(req: Request, res: Response): Promise<an
     if (existingUser) {
       investorUserId = existingUser._id;
     } else {
-      // Create user record for candidate
+      // Create pending user record for unregistered lead conversion using CSPRNG hash
+      const randomSecret = require('crypto').randomBytes(32).toString('hex');
       const newUser = await User.create({
         email: lead.email,
-        passwordHash: '$2a$10$DummyHashForUnregisteredLeadConversion1234567890',
+        passwordHash: require('crypto').createHash('sha256').update(randomSecret).digest('hex'),
         fullName: lead.fullName,
         phone: lead.phone,
         role: 'investor',
-        status: 'active',
+        status: 'pending_verification',
+        emailVerified: false,
       });
       investorUserId = newUser._id;
       lead.convertedToUser = newUser._id;
     }
   }
 
-  const calculatedValue = dealValue || franchise.totalInvestmentMin || lead.budgetMin || 3000000;
-  const calculatedFee = franchiseFee || franchise.initialFranchiseFee || 500000;
-  const expectedCommission = Math.round(calculatedValue * 0.05);
+  const candidateBrokerId = lead.assignedBroker || (user.role === 'broker' ? user._id : req.body.assignedBrokerId);
+  const validBroker = await validateActiveBroker(candidateBrokerId);
+  if (!validBroker) {
+    return sendError(
+      res,
+      'An active licensed broker must be assigned to the lead before converting it into a deal.',
+      400
+    );
+  }
+
+  const defaults = await getConfiguredCommissionDefaults();
+  const resolvedRateDecimal = Number((defaults.defaultCommissionRatePercent / 100).toFixed(4));
+  const calculatedValue = dealValue !== undefined ? Number(dealValue) : undefined;
+  const calculatedFee = franchiseFee !== undefined ? Number(franchiseFee) : undefined;
+  const expectedCommission = calculatedValue ? Math.round(calculatedValue * resolvedRateDecimal) : 0;
 
   const deal = await BrokerageDeal.create({
     dealTitle: dealTitle || `${franchise.brandName} - ${lead.fullName} (${lead.preferredCity || 'Expansion'})`,
@@ -641,12 +699,14 @@ export async function convertLeadToDeal(req: Request, res: Response): Promise<an
     businessOwner: franchise.ownerUser,
     investor: investorUserId,
     relatedLead: lead._id,
+    applicationRef: lead.relatedApplication || undefined,
+    introductionRef: lead.relatedIntroduction || undefined,
     dealValue: calculatedValue,
     franchiseFee: calculatedFee,
     commissionType: 'percentage',
-    commissionRate: 0.05,
+    commissionRate: resolvedRateDecimal,
     expectedCommission,
-    assignedBroker: lead.assignedBroker || user._id,
+    assignedBroker: validBroker._id,
     stage: 'BRAND_MATCHING',
     notes: notes || `Converted from CRM Lead: ${lead.fullName}`,
     stageHistory: [
@@ -692,7 +752,7 @@ export async function convertLeadToDeal(req: Request, res: Response): Promise<an
 export async function updateDealStage(req: Request, res: Response): Promise<any> {
   const { id } = req.params;
   const user = req.user!;
-  const { stage, stageChangeNote, notes, dealValue, actualCommissionEarned, paymentStatus } = req.body;
+  const { stage, stageChangeNote, notes, dealValue } = req.body;
 
   if (!mongoose.Types.ObjectId.isValid(id)) {
     return sendError(res, 'Deal not found', 404);
@@ -703,12 +763,101 @@ export async function updateDealStage(req: Request, res: Response): Promise<any>
     return sendError(res, 'Deal not found', 404);
   }
 
-  if (user.role === 'broker' && deal.assignedBroker && deal.assignedBroker.toString() !== user._id.toString()) {
+  if (user.role === 'broker' && (!deal.assignedBroker || deal.assignedBroker.toString() !== user._id.toString())) {
     return sendError(res, 'Unauthorized to modify this deal record', 403);
   }
 
   const oldStage = deal.stage;
+  const isClosingWon = stage === 'CLOSED_WON' || stage === 'deal_closed';
+  const isAlreadyClosedWon = oldStage === 'CLOSED_WON' || oldStage === 'deal_closed';
+
+  if (isAlreadyClosedWon && dealValue !== undefined) {
+    return res.status(409).json({
+      success: false,
+      code: 'DEAL_ALREADY_FINALIZED',
+      message: 'Deal value cannot be modified after deal closure. Use Super Admin financial remediation if an audited correction is required.',
+    });
+  }
+
+  if (isClosingWon && isAlreadyClosedWon) {
+    return sendSuccess(res, deal, 'Deal is already closed won; duplicate closure event ignored.');
+  }
+
+  const linkedRoom = await DealRoom.findOne({ $or: [{ deal: deal._id }, { dealRef: deal._id }] });
+
+  if (isClosingWon) {
+    const ddCheck = await validateMandatoryDueDiligence({
+      dealId: deal._id,
+      dealRoomId: linkedRoom?._id,
+    });
+
+    if (!ddCheck.passed) {
+      return res.status(400).json({
+        success: false,
+        message: ddCheck.message,
+        data: {
+          completionPercentage: ddCheck.completionPercentage,
+          overallStatus: ddCheck.overallStatus,
+          outstanding: ddCheck.outstanding,
+        },
+      });
+    }
+
+    if (linkedRoom) {
+      await initializeTrustedSignatureParticipants(linkedRoom);
+      const closureCheck = await assertClosureEligibilityForDeal({ deal, room: linkedRoom });
+      if (!closureCheck.allowed) {
+        return res.status(closureCheck.statusCode).json({
+          success: false,
+          code: closureCheck.code,
+          message: closureCheck.message,
+          data: {
+            dealRoomId: linkedRoom._id,
+            agreementVersion: linkedRoom.signatureRequest?.agreementVersion || 1,
+            signatureStatus: linkedRoom.signatureRequest?.status || 'draft',
+          },
+        });
+      }
+    }
+  }
+
+  if (dealValue !== undefined && isAlreadyClosedWon) {
+    return res.status(409).json({
+      success: false,
+      code: 'DEAL_ALREADY_FINALIZED',
+      message: 'Deal value is locked after CLOSED_WON closure. Use Super Admin financial remediation for historical records.',
+    });
+  }
+
+  if (notes !== undefined) deal.notes = notes;
+  if (dealValue !== undefined) deal.dealValue = dealValue;
+
   if (stage && stage !== deal.stage) {
+    if (isClosingWon) {
+      await deal.save();
+      const synced = await syncDealRoomAndCrmClosure({
+        room: linkedRoom,
+        dealId: deal._id,
+        actorId: user._id,
+        actorRole: user.role,
+        actorEmail: user.email,
+        source: 'crm_stage_update',
+        note: stageChangeNote,
+      });
+
+      await AuditLog.create({
+        actor: user._id,
+        actorRole: user.role,
+        actorEmail: user.email,
+        action: 'DEAL_STAGE_UPDATED',
+        entityType: 'BrokerageDeal',
+        entityId: deal._id.toString(),
+        details: { oldStage, newStage: 'CLOSED_WON', note: stageChangeNote },
+      });
+
+      return sendSuccess(res, synced.deal || deal, 'Deal closed and synchronized with Deal Room (commissions remain pending settlement)');
+    }
+
     deal.stage = stage;
     deal.stageHistory.push({
       stage,
@@ -725,20 +874,14 @@ export async function updateDealStage(req: Request, res: Response): Promise<any>
       timestamp: new Date(),
     });
 
-    if (stage === 'CLOSED_WON') {
+    if (stage === 'CLOSED_LOST' || stage === 'lost_cancelled') {
       deal.closedAt = new Date();
-      if (!deal.actualCommissionEarned) {
-        deal.actualCommissionEarned = deal.expectedCommission;
+      if (linkedRoom && linkedRoom.stage !== 'cancelled') {
+        linkedRoom.stage = 'cancelled';
+        await linkedRoom.save();
       }
-    } else if (stage === 'CLOSED_LOST') {
-      deal.closedAt = new Date();
     }
   }
-
-  if (notes !== undefined) deal.notes = notes;
-  if (dealValue !== undefined) deal.dealValue = dealValue;
-  if (actualCommissionEarned !== undefined) deal.actualCommissionEarned = actualCommissionEarned;
-  if (paymentStatus) deal.paymentStatus = paymentStatus;
 
   await deal.save();
 
@@ -771,6 +914,10 @@ export async function logLeadActivity(req: Request, res: Response): Promise<any>
   const lead = await Lead.findById(id);
   if (!lead) {
     return sendError(res, 'Lead not found', 404);
+  }
+
+  if (user.role === 'broker' && (!lead.assignedBroker || lead.assignedBroker.toString() !== user._id.toString())) {
+    return sendError(res, 'Unauthorized to qualify this lead record', 403);
   }
 
   lead.activities.push({
@@ -871,7 +1018,7 @@ export async function getCrmMeetings(req: Request, res: Response): Promise<any> 
   if (dealId) filter.relatedDeal = dealId;
   if (leadId) filter.relatedLead = leadId;
 
-  if (user.role === 'broker' && !brokerId) {
+  if (user.role === 'broker') {
     filter.participants = user._id;
   } else if (brokerId && brokerId !== 'ALL' && brokerId !== 'all') {
     filter.participants = brokerId;
@@ -881,11 +1028,32 @@ export async function getCrmMeetings(req: Request, res: Response): Promise<any> 
     .populate('organizer', 'fullName email')
     .populate('participants', 'fullName email phone role')
     .populate('relatedFranchise', 'brandName logoUrl')
-    .populate('relatedDeal', 'dealTitle stage')
+    .populate('relatedDeal', 'dealTitle stage assignedBroker')
+    .populate('dealRoom', 'roomName assignedBroker broker')
     .populate('relatedLead', 'fullName company')
     .sort({ scheduledStartTime: -1 });
 
-  return sendSuccess(res, meetings);
+  const scopedMeetings =
+    user.role === 'broker'
+      ? meetings.filter((m: any) => {
+          const userId = user._id.toString();
+          if (m.dealRoom) {
+            const roomBroker = (
+              m.dealRoom.assignedBroker || m.dealRoom.broker
+            )?.toString();
+            return Boolean(roomBroker && roomBroker === userId);
+          }
+          if (m.relatedDeal?.assignedBroker) {
+            return m.relatedDeal.assignedBroker.toString() === userId;
+          }
+          return true;
+        })
+      : meetings;
+
+  return sendSuccess(
+    res,
+    scopedMeetings.map((m) => sanitizeMeetingForViewer(m, user.role))
+  );
 }
 
 export async function scheduleCrmMeeting(req: Request, res: Response): Promise<any> {
@@ -905,80 +1073,122 @@ export async function scheduleCrmMeeting(req: Request, res: Response): Promise<a
     locationDetails,
   } = req.body;
 
-  const participants = Array.from(new Set([...(participantIds || []), user._id.toString()]));
-
-  const meeting = await Meeting.create({
-    title,
-    meetingType: meetingType || 'franchise_intro',
-    organizer: user._id,
-    participants,
-    scheduledStartTime: new Date(scheduledStartTime),
-    scheduledEndTime: new Date(scheduledEndTime),
-    relatedDeal: relatedDeal || undefined,
-    relatedLead: relatedLead || undefined,
-    relatedFranchise: relatedFranchise || undefined,
-    agenda,
-    notes: notes || '',
-    meetingUrl,
-    locationDetails,
-    status: 'scheduled',
-  });
-
-  // Log activity on linked Lead or Deal
-  if (relatedLead) {
-    await Lead.findByIdAndUpdate(relatedLead, {
-      $push: {
-        activities: {
-          type: 'meeting',
-          summary: `Meeting scheduled: "${title}" for ${new Date(scheduledStartTime).toLocaleString()}`,
-          performedBy: user._id,
-          timestamp: new Date(),
-        },
-      },
+  try {
+    const validated = validateMeetingScheduleInputs({
+      title,
+      agenda,
+      scheduledStartTime,
+      scheduledEndTime,
+      meetingUrl,
+      requireFutureStart: true,
+      requireTitleAndAgenda: true,
     });
-  }
 
-  if (relatedDeal) {
-    await BrokerageDeal.findByIdAndUpdate(relatedDeal, {
-      $push: {
-        activities: {
-          type: 'meeting',
-          summary: `Meeting scheduled: "${title}"`,
-          performedBy: user._id,
-          timestamp: new Date(),
-        },
-      },
+    if (relatedDeal) {
+      const dealDoc = await BrokerageDeal.findById(relatedDeal).select('assignedBroker').lean();
+      if (!dealDoc) {
+        return sendError(res, 'Referenced brokerage deal not found', 404);
+      }
+      if (user.role === 'broker' && dealDoc.assignedBroker?.toString() !== user._id.toString()) {
+        return sendError(res, 'Unauthorized to schedule meetings for an unassigned deal', 403);
+      }
+    }
+    if (relatedLead) {
+      const leadDoc = await Lead.findById(relatedLead).select('assignedBroker').lean();
+      if (!leadDoc) {
+        return sendError(res, 'Referenced lead not found', 404);
+      }
+      if (user.role === 'broker' && leadDoc.assignedBroker?.toString() !== user._id.toString()) {
+        return sendError(res, 'Unauthorized to schedule meetings for an unassigned lead', 403);
+      }
+    }
+
+    const participants = Array.from(new Set([...(participantIds || []), user._id.toString()]));
+
+    const meeting = await Meeting.create({
+      title: String(title).trim(),
+      meetingType: meetingType || 'franchise_intro',
+      organizer: user._id,
+      participants,
+      scheduledStartTime: validated.start!,
+      scheduledEndTime: validated.end!,
+      relatedDeal: relatedDeal || undefined,
+      relatedLead: relatedLead || undefined,
+      relatedFranchise: relatedFranchise || undefined,
+      agenda: String(agenda).trim(),
+      notes: typeof notes === 'string' ? notes.trim() : '',
+      meetingUrl: validated.sanitizedUrl ?? '',
+      locationDetails: typeof locationDetails === 'string' ? locationDetails.trim() : '',
+      status: 'scheduled',
+      meetingVersion: 1,
     });
-  }
 
-  // Notify participants
-  for (const pid of participants) {
-    if (pid.toString() !== user._id.toString()) {
-      await Notification.create({
-        recipient: pid,
-        type: 'meeting',
-        title: `Meeting Scheduled: ${title}`,
-        message: `Meeting on ${new Date(scheduledStartTime).toLocaleString()} with ${user.fullName}`,
-        actionUrl: `/dashboard/meetings`,
+    // Log activity on linked Lead or Deal
+    if (relatedLead) {
+      await Lead.findByIdAndUpdate(relatedLead, {
+        $push: {
+          activities: {
+            type: 'meeting',
+            summary: `Meeting scheduled: "${meeting.title}" for ${new Date(meeting.scheduledStartTime).toLocaleString()}`,
+            performedBy: user._id,
+            timestamp: new Date(),
+          },
+        },
       });
     }
+
+    if (relatedDeal) {
+      await BrokerageDeal.findByIdAndUpdate(relatedDeal, {
+        $push: {
+          activities: {
+            type: 'meeting',
+            summary: `Meeting scheduled: "${meeting.title}"`,
+            performedBy: user._id,
+            timestamp: new Date(),
+          },
+        },
+      });
+    }
+
+    await meeting.populate('organizer', 'fullName email role');
+    await meeting.populate('participants', 'fullName email role');
+
+    await dispatchMeetingInvitations({
+      meeting,
+      organizerId: user._id.toString(),
+      organizerName: user.fullName || 'Dealbranzo Advisory',
+      brandOrRoomName: 'Dealbranzo Brokerage Consultation',
+      dedupPrefix: 'crm_meeting',
+      notificationType: 'meeting_invite',
+    });
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'MEETING_SCHEDULED',
+      entityType: 'Meeting',
+      entityId: meeting._id.toString(),
+      details: { meetingVersion: 1 },
+    });
+
+    return sendSuccess(
+      res,
+      sanitizeMeetingForViewer(meeting, user.role),
+      'Meeting scheduled successfully',
+      201
+    );
+  } catch (err: any) {
+    if (err instanceof MeetingLifecycleError) {
+      return sendError(res, err.message, err.statusCode);
+    }
+    throw err;
   }
-
-  await AuditLog.create({
-    actor: user._id,
-    actorRole: user.role,
-    actorEmail: user.email,
-    action: 'MEETING_SCHEDULED',
-    entityType: 'Meeting',
-    entityId: meeting._id.toString(),
-  });
-
-  return sendSuccess(res, meeting, 'Meeting scheduled successfully', 201);
 }
 
 export async function updateCrmMeetingStatus(req: Request, res: Response): Promise<any> {
   const { id } = req.params;
-  const { status, notes, actionItems } = req.body;
+  const { status, notes, actionItems, expectedVersion } = req.body;
   const user = req.user!;
 
   if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -990,22 +1200,62 @@ export async function updateCrmMeetingStatus(req: Request, res: Response): Promi
     return sendError(res, 'Meeting not found', 404);
   }
 
-  meeting.status = status;
-  if (notes) meeting.notes = notes;
-  if (actionItems) meeting.actionItems = actionItems;
-  await meeting.save();
+  try {
+    const action =
+      status === 'completed' || status === 'no_show'
+        ? status
+        : status === 'cancelled'
+        ? 'cancel'
+        : 'edit';
+    await authorizeMeetingAction({ user, meeting, action });
 
-  await AuditLog.create({
-    actor: user._id,
-    actorRole: user.role,
-    actorEmail: user.email,
-    action: 'MEETING_STATUS_UPDATED',
-    entityType: 'Meeting',
-    entityId: meeting._id.toString(),
-    details: { status, notes },
-  });
+    if (status) {
+      validateMeetingStatusTransition(meeting.status, status, meeting);
+    }
 
-  return sendSuccess(res, meeting, 'Meeting status updated successfully');
+    const versionToCheck =
+      expectedVersion !== undefined ? Number(expectedVersion) : meeting.meetingVersion || 1;
+    const $set: Record<string, any> = {};
+    if (status) {
+      $set.status = status;
+      if (status === 'completed') {
+        $set.completedAt = new Date();
+        $set.completedBy = user._id;
+      } else if (status === 'no_show') {
+        $set.noShowAt = new Date();
+        $set.noShowBy = user._id;
+      }
+    }
+    if (typeof notes === 'string') $set.notes = notes.trim();
+    if (Array.isArray(actionItems)) $set.actionItems = actionItems;
+
+    const updated = await atomicMeetingVersionUpdate({
+      meetingId: meeting._id.toString(),
+      expectedVersion: versionToCheck,
+      update: { $set },
+    });
+
+    await AuditLog.create({
+      actor: user._id,
+      actorRole: user.role,
+      actorEmail: user.email,
+      action: 'MEETING_STATUS_UPDATED',
+      entityType: 'Meeting',
+      entityId: updated._id.toString(),
+      details: { status: updated.status, meetingVersion: updated.meetingVersion },
+    });
+
+    return sendSuccess(
+      res,
+      sanitizeMeetingForViewer(updated, user.role),
+      'Meeting status updated successfully'
+    );
+  } catch (err: any) {
+    if (err instanceof MeetingLifecycleError) {
+      return sendError(res, err.message, err.statusCode);
+    }
+    throw err;
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -1023,6 +1273,15 @@ export async function getCrmMetrics(req: Request, res: Response): Promise<any> {
   const now = new Date();
   const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
+  const validInvestorIds = await getValidInvestorUserIds();
+  const appCountFilter: any = {
+    status: 'NEW',
+    investorUser: { $in: validInvestorIds },
+  };
+  if (user.role === 'broker') {
+    appCountFilter.assignedBroker = user._id;
+  }
+
   const [
     totalLeads,
     brandLeads,
@@ -1038,9 +1297,13 @@ export async function getCrmMetrics(req: Request, res: Response): Promise<any> {
     Lead.countDocuments({ ...filter, leadType: { $in: ['brand_owner', 'brand_partnership'] } }),
     Lead.countDocuments({ ...filter, leadType: { $in: ['franchise_investor', 'multi_unit_operator', 'investor'] } }),
     Lead.countDocuments({ ...filter, qualificationStatus: 'QUALIFIED' }),
-    FranchiseApplication.countDocuments({ status: 'NEW' }),
+    FranchiseApplication.countDocuments(appCountFilter),
     BrokerageDeal.find(filter),
-    Meeting.countDocuments(user.role === 'broker' ? { participants: user._id, status: 'scheduled' } : { status: 'scheduled' }),
+    Meeting.countDocuments(
+      user.role === 'broker'
+        ? { participants: user._id, status: { $in: ['scheduled', 'rescheduled'] } }
+        : { status: { $in: ['scheduled', 'rescheduled'] } }
+    ),
     Task.countDocuments({
       ...(user.role === 'broker' ? { assignedTo: user._id } : {}),
       dueDate: { $lt: startOfDay },
@@ -1049,37 +1312,36 @@ export async function getCrmMetrics(req: Request, res: Response): Promise<any> {
     User.find({ role: { $in: ['broker', 'admin'] } }).select('fullName email phone role avatarUrl'),
   ]);
 
-  const activeDeals = deals.filter(
-    (d) => d.stage !== 'CLOSED_WON' && d.stage !== 'CLOSED_LOST' && d.stage !== 'deal_closed' && d.stage !== 'lost_cancelled'
-  );
-  const dealsWon = deals.filter((d) => d.stage === 'CLOSED_WON' || d.stage === 'deal_closed');
-  const dealsLost = deals.filter((d) => d.stage === 'CLOSED_LOST' || d.stage === 'lost_cancelled');
+  const activeDeals = deals.filter((d) => !isClosedWonStage(d.stage) && !isClosedLostStage(d.stage));
+  const dealsWon = deals.filter((d) => isClosedWonStage(d.stage));
+  const dealsLost = deals.filter((d) => isClosedLostStage(d.stage));
 
-  const totalWonValue = dealsWon.reduce((sum, d) => sum + (d.dealValue || 0), 0);
-  const totalCommissionEarned = dealsWon.reduce((sum, d) => sum + (d.actualCommissionEarned || d.expectedCommission || 0), 0);
+  const financialSummary = await getFinancialSummaryAggregation({
+    brokerId: filter.assignedBroker,
+  });
 
   // Broker-wise performance
   const brokerPerformance = await Promise.all(
     brokers.map(async (b) => {
-      const [assignedLeads, qualifiedLeads, brokerDeals] = await Promise.all([
+      const [assignedLeads, qualifiedLeads, brokerFin] = await Promise.all([
         Lead.countDocuments({ assignedBroker: b._id }),
         Lead.countDocuments({ assignedBroker: b._id, qualificationStatus: 'QUALIFIED' }),
-        BrokerageDeal.find({ assignedBroker: b._id }),
+        getFinancialSummaryAggregation({ brokerId: b._id }),
       ]);
-      const won = brokerDeals.filter((d) => d.stage === 'CLOSED_WON' || d.stage === 'deal_closed');
-      const active = brokerDeals.filter(
-        (d) => d.stage !== 'CLOSED_WON' && d.stage !== 'CLOSED_LOST' && d.stage !== 'deal_closed' && d.stage !== 'lost_cancelled'
-      );
       return {
         brokerId: b._id,
         name: b.fullName,
         email: b.email,
         assignedLeads,
         qualifiedLeads,
-        activeDeals: active.length,
-        dealsWon: won.length,
-        volumeWon: won.reduce((sum, d) => sum + (d.dealValue || 0), 0),
-        commissionEarned: won.reduce((sum, d) => sum + (d.actualCommissionEarned || d.expectedCommission || 0), 0),
+        activeDeals: brokerFin.activeDealsCount,
+        dealsWon: brokerFin.closedWonDealsCount,
+        volumeWon: brokerFin.totalWonValue,
+        expectedCommission: brokerFin.expectedCommission,
+        commissionEarned: brokerFin.earnedCommission,
+        receivedCommission: brokerFin.receivedCommission,
+        outstandingCommission: brokerFin.outstandingCommission,
+        refundedAmount: brokerFin.refundedAmount,
       };
     })
   );
@@ -1090,12 +1352,18 @@ export async function getCrmMetrics(req: Request, res: Response): Promise<any> {
     investorLeads,
     qualifiedInvestors,
     newEnquiries: newEnquiriesCount,
+    totalDeals: financialSummary.totalDeals,
     activeDeals: activeDeals.length,
     meetingsScheduled: scheduledMeetingsCount,
     dealsWon: dealsWon.length,
     dealsLost: dealsLost.length,
-    totalWonValue,
-    totalCommissionEarned,
+    pipelineValue: financialSummary.pipelineValue,
+    totalWonValue: financialSummary.totalWonValue,
+    expectedCommission: financialSummary.expectedCommission,
+    totalCommissionEarned: financialSummary.earnedCommission,
+    receivedCommission: financialSummary.receivedCommission,
+    outstandingCommission: financialSummary.outstandingCommission,
+    refundedAmount: financialSummary.refundedAmount,
     overdueFollowUps: overdueFollowUpsCount,
     overdueFollowups: overdueFollowUpsCount,
     brokerPerformance,

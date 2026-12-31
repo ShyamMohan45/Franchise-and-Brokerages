@@ -10,22 +10,81 @@ import { DealRoom } from '../models/DealRoom';
 import { AuditLog } from '../models/AuditLog';
 import { sendSuccess, sendError } from '../utils/response';
 import { getStorageService } from '../services/storageService';
+import { PRIVATE_STORAGE_DIR } from '../middleware/privateUpload';
 import { env } from '../config/env';
+import { validateUploadedFileContent } from '../utils/fileContentValidator';
+import {
+  authorizeBusinessDocumentAccess,
+  getAssignedBrokerBusinessIds,
+  getAuthorizedInvestorBusinessIds,
+} from '../utils/privacyAndAuth';
+
+async function resolveScopedDocumentBusinessIds(
+  req: Request,
+  requestedBusinessId?: string
+): Promise<{ filterBusinessIds?: string[]; deniedReason?: string }> {
+  const user = req.user!;
+  const isAdmin = user.role === 'admin' || user.role === 'super_admin';
+
+  if (requestedBusinessId) {
+    if (!mongoose.Types.ObjectId.isValid(requestedBusinessId)) {
+      return { deniedReason: 'Invalid business ID.' };
+    }
+    const biz = await BusinessProfile.findById(requestedBusinessId).select('user').lean();
+    if (!biz) {
+      return { deniedReason: 'Business profile not found.' };
+    }
+    const auth = await authorizeBusinessDocumentAccess({
+      user,
+      businessId: requestedBusinessId,
+      businessOwnerUserId: biz.user,
+    });
+    if (!auth.allowed) {
+      return { deniedReason: auth.reason || 'Access denied to this brand document repository.' };
+    }
+    return { filterBusinessIds: [requestedBusinessId] };
+  }
+
+  if (isAdmin) {
+    return {};
+  }
+
+  if (user.role === 'business_owner' || user.role === 'brand_owner') {
+    const business = await BusinessProfile.findOne({ user: user._id }).select('_id').lean();
+    if (!business) {
+      return { deniedReason: 'Business profile not found' };
+    }
+    return { filterBusinessIds: [business._id.toString()] };
+  }
+
+  if (user.role === 'broker') {
+    const bizIds = await getAssignedBrokerBusinessIds(user._id.toString());
+    return { filterBusinessIds: bizIds };
+  }
+
+  if (user.role === 'investor') {
+    const bizIds = await getAuthorizedInvestorBusinessIds(user._id.toString());
+    return { filterBusinessIds: bizIds };
+  }
+
+  return { deniedReason: 'Access denied.' };
+}
 
 // SOP Operations
 export async function getSopDocuments(req: Request, res: Response): Promise<any> {
-  let businessId = req.query.businessId as string;
-
-  if (!businessId) {
-    const business = await BusinessProfile.findOne({ user: req.user!._id });
-    if (!business && req.user!.role !== 'admin' && req.user!.role !== 'super_admin') {
-      return sendError(res, 'Business profile not found', 404);
-    }
-    if (business) businessId = business._id.toString();
+  const scope = await resolveScopedDocumentBusinessIds(req, req.query.businessId as string | undefined);
+  if (scope.deniedReason) {
+    const status = scope.deniedReason.includes('not found') ? 404 : 403;
+    return sendError(res, scope.deniedReason, status);
   }
 
   const filter: any = {};
-  if (businessId) filter.business = businessId;
+  if (scope.filterBusinessIds) {
+    if (scope.filterBusinessIds.length === 0) {
+      return sendSuccess(res, []);
+    }
+    filter.business = { $in: scope.filterBusinessIds };
+  }
 
   const sops = await SOPDocument.find(filter)
     .populate('author', 'fullName email')
@@ -108,18 +167,19 @@ export async function updateSopStatus(req: Request, res: Response): Promise<any>
 
 // Legal FDD Operations
 export async function getLegalDocuments(req: Request, res: Response): Promise<any> {
-  let businessId = req.query.businessId as string;
-
-  if (!businessId) {
-    const business = await BusinessProfile.findOne({ user: req.user!._id });
-    if (!business && req.user!.role !== 'admin' && req.user!.role !== 'super_admin') {
-      return sendError(res, 'Business profile not found', 404);
-    }
-    if (business) businessId = business._id.toString();
+  const scope = await resolveScopedDocumentBusinessIds(req, req.query.businessId as string | undefined);
+  if (scope.deniedReason) {
+    const status = scope.deniedReason.includes('not found') ? 404 : 403;
+    return sendError(res, scope.deniedReason, status);
   }
 
   const filter: any = {};
-  if (businessId) filter.business = businessId;
+  if (scope.filterBusinessIds) {
+    if (scope.filterBusinessIds.length === 0) {
+      return sendSuccess(res, []);
+    }
+    filter.business = { $in: scope.filterBusinessIds };
+  }
 
   const docs = await LegalDocument.find(filter)
     .populate('uploadedBy', 'fullName email')
@@ -200,29 +260,38 @@ export async function updateLegalDocStatus(req: Request, res: Response): Promise
   return sendSuccess(res, doc, 'Legal document review status updated');
 }
 
-// Upload endpoint for SOP PDFs and Legal Documents
+// Upload endpoint for confidential SOP, Legal, and FDD Documents (including PNG/JPG/JPEG/WEBP)
 export async function uploadDocumentFile(req: Request, res: Response): Promise<any> {
   if (!req.file) {
     return sendError(res, 'No file was uploaded or file type is not supported.', 400);
   }
 
   const storage = getStorageService();
-  const shouldCleanupFile = storage.name === 's3';
   let uploadSuccess = false;
-  let storageKey = req.file.filename;
+  let storageKey = path.basename(req.file.filename);
 
   try {
-    if (storage.name === 's3') {
-      const fileBuffer = await fs.promises.readFile(req.file.path);
-      const saved = await storage.saveFile(req.file.filename, fileBuffer, req.file.mimetype);
-      storageKey = saved.key;
+    const fileBuffer = await fs.promises.readFile(req.file.path);
+    const contentCheck = validateUploadedFileContent(
+      fileBuffer,
+      req.file.mimetype,
+      req.file.originalname
+    );
+    if (!contentCheck.valid) {
+      return sendError(res, contentCheck.reason || 'Invalid or mismatched file content.', 400);
     }
 
-    // For S3 documents, return authenticated API download endpoint to prevent exposing private S3 keys
-    // For local storage, preserve existing /uploads relative route
-    const fileUrl = storage.name === 's3'
-      ? `/api/v1/documents/${storageKey}/download`
-      : `/uploads/${storageKey}`;
+    if (storage.name === 's3') {
+      const saved = await storage.saveFile(req.file.filename, fileBuffer, req.file.mimetype);
+      storageKey = saved.key;
+    } else {
+      fs.mkdirSync(PRIVATE_STORAGE_DIR, { recursive: true });
+      const privateDest = path.join(PRIVATE_STORAGE_DIR, storageKey);
+      await fs.promises.copyFile(req.file.path, privateDest);
+    }
+
+    // Determine visibility by endpoint purpose (/documents/upload = confidential), never MIME type
+    const fileUrl = `/api/v1/documents/${storageKey}/download`;
 
     const responseData = {
       fileUrl,
@@ -237,7 +306,7 @@ export async function uploadDocumentFile(req: Request, res: Response): Promise<a
   } catch (error: any) {
     return sendError(res, `Failed to upload document: ${error.message}`, 500);
   } finally {
-    if ((!uploadSuccess || shouldCleanupFile) && req.file?.path) {
+    if (req.file?.path) {
       try {
         if (fs.existsSync(req.file.path)) {
           await fs.promises.unlink(req.file.path);
@@ -246,19 +315,35 @@ export async function uploadDocumentFile(req: Request, res: Response): Promise<a
         // Safe to ignore filesystem cleanup error
       }
     }
+    void uploadSuccess;
   }
 }
 
-// Investor FDD Facility: Get all available FDD disclosure packages
+// Investor FDD Facility: Get confidential FDD disclosure packages strictly for authorized businesses only
 export async function getInvestorFddPackages(req: Request, res: Response): Promise<any> {
   const { businessId, jurisdiction } = req.query;
+  const scope = await resolveScopedDocumentBusinessIds(req, businessId as string | undefined);
+  if (scope.deniedReason) {
+    const status = scope.deniedReason.includes('not found') ? 404 : 403;
+    return sendError(res, scope.deniedReason, status);
+  }
+
+  if (scope.filterBusinessIds && scope.filterBusinessIds.length === 0) {
+    return sendSuccess(res, [], 'Investor FDD packages retrieved successfully');
+  }
+
+  const isPrivilegedOwnerOrAdmin =
+    req.user!.role === 'admin' ||
+    req.user!.role === 'super_admin' ||
+    req.user!.role === 'business_owner' ||
+    req.user!.role === 'brand_owner';
 
   const filter: any = {
-    status: { $in: ['approved', 'legal_review'] },
+    status: isPrivilegedOwnerOrAdmin ? { $in: ['approved', 'legal_review'] } : 'approved',
   };
 
-  if (businessId) {
-    filter.business = businessId;
+  if (scope.filterBusinessIds) {
+    filter.business = { $in: scope.filterBusinessIds };
   }
   if (jurisdiction) {
     filter.jurisdiction = jurisdiction;
@@ -303,29 +388,19 @@ export async function downloadDocument(req: Request, res: Response): Promise<any
     return sendError(res, 'Document not found', 404);
   }
 
-  const isAdmin = user.role === 'admin' || user.role === 'super_admin';
-  const isAuthor = (doc.author && doc.author.toString() === user._id.toString()) ||
-                   (doc.uploadedBy && doc.uploadedBy.toString() === user._id.toString());
-  const isBusinessOwner = doc.business && doc.business.user && doc.business.user.toString() === user._id.toString();
+  const auth = await authorizeBusinessDocumentAccess({
+    user,
+    businessId: doc.business?._id || doc.business,
+    businessOwnerUserId: doc.business?.user,
+    authorId: doc.author || doc.uploadedBy,
+  });
 
-  if (!isAdmin && !isAuthor && !isBusinessOwner) {
-    if (user.role === 'broker') {
-      // Brokers have authorized platform due diligence access
-    } else if (user.role === 'investor') {
-      if (docType === 'SOPDocument' && doc.status === 'approved') {
-        // Publicly approved SOP allowed
-      } else {
-        const deal = await DealRoom.findOne({
-          investor: user._id,
-          ndaSigned: true,
-        });
-        if (!deal && doc.status !== 'approved') {
-          return sendError(res, 'Access denied. NDA signature or authorization required.', 403);
-        }
-      }
-    } else {
-      return sendError(res, 'Access denied. You do not have permission to download this document.', 403);
-    }
+  if (!auth.allowed) {
+    return sendError(
+      res,
+      auth.reason || 'Access denied. You do not have permission to download this document.',
+      403
+    );
   }
 
   const fileName = doc.fileName || doc.title || `${docType}_${doc._id}.pdf`;
@@ -378,9 +453,13 @@ export async function downloadDocument(req: Request, res: Response): Promise<any
     }
   }
 
-  const filePath = path.isAbsolute(storageKey)
+  const safeBasename = path.basename(storageKey);
+  const privatePath = path.resolve(PRIVATE_STORAGE_DIR, safeBasename);
+  const legacyPublicPath = path.isAbsolute(storageKey)
     ? storageKey
-    : path.join(process.cwd(), 'uploads', storageKey);
+    : path.resolve(process.cwd(), 'uploads', safeBasename);
+
+  const filePath = fs.existsSync(privatePath) ? privatePath : legacyPublicPath;
 
   if (!fs.existsSync(filePath)) {
     return sendError(res, 'Requested file is not present on physical storage.', 404);

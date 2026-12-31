@@ -143,7 +143,7 @@ export class S3StorageProvider implements IStorageProvider {
     const bodyBuffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
     const contentType = mimeType || 'application/octet-stream';
 
-    Logger.info(`[S3StorageProvider] Uploading to s3://${this.bucket}/${safeKey} (${bodyBuffer.length} bytes, ${contentType})`);
+    Logger.info('[S3StorageProvider] Uploading file');
 
     const command = new PutObjectCommand({
       Bucket: this.bucket,
@@ -169,7 +169,7 @@ export class S3StorageProvider implements IStorageProvider {
 
   public async getFileStream(key: string): Promise<{ stream: NodeJS.ReadableStream; size: number; mimeType?: string }> {
     const safeKey = this.resolveSafeKey(key);
-    Logger.info(`[S3StorageProvider] Streaming from s3://${this.bucket}/${safeKey}`);
+    Logger.info('[S3StorageProvider] Streaming file');
 
     try {
       const command = new GetObjectCommand({
@@ -203,7 +203,7 @@ export class S3StorageProvider implements IStorageProvider {
 
   public async deleteFile(key: string): Promise<boolean> {
     const safeKey = this.resolveSafeKey(key);
-    Logger.info(`[S3StorageProvider] Deleting from s3://${this.bucket}/${safeKey}`);
+    Logger.info('[S3StorageProvider] Deleting file');
 
     try {
       const command = new DeleteObjectCommand({
@@ -214,7 +214,7 @@ export class S3StorageProvider implements IStorageProvider {
       await this.client.send(command);
       return true;
     } catch (err: any) {
-      Logger.error(`[S3StorageProvider] Error deleting file s3://${this.bucket}/${safeKey}:`, err);
+      Logger.error('[S3StorageProvider] Delete failed');
       return false;
     }
   }
@@ -232,7 +232,7 @@ export class S3StorageProvider implements IStorageProvider {
       if (err.name === 'NotFound' || err.name === 'NoSuchKey' || err.$metadata?.httpStatusCode === 404) {
         return false;
       }
-      Logger.warn(`[S3StorageProvider] fileExists check encountered non-404 error for key ${safeKey}: ${err.message}`);
+      Logger.warn('[S3StorageProvider] Existence check failed');
       return false;
     }
   }

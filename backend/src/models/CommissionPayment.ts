@@ -1,7 +1,28 @@
 import { Schema, model, Document, Types } from 'mongoose';
 
-export type PaymentMethod = 'NEFT' | 'RTGS' | 'IMPS' | 'UPI' | 'CHEQUE' | 'BANK_TRANSFER';
-export type PaymentVerificationStatus = 'RECORDED' | 'VERIFIED' | 'REJECTED';
+export type PaymentMethod = 'NEFT' | 'RTGS' | 'IMPS' | 'UPI' | 'CHEQUE' | 'BANK_TRANSFER' | 'RAZORPAY';
+export type PaymentVerificationStatus =
+  | 'INITIATED'
+  | 'PENDING'
+  | 'SUBMITTED_FOR_VERIFICATION'
+  | 'VERIFIED'
+  | 'FAILED'
+  | 'REFUNDED'
+  | 'PARTIALLY_REFUNDED'
+  | 'REVERSED'
+  // Legacy compatibility
+  | 'RECORDED'
+  | 'REJECTED';
+
+export interface ICommissionPaymentRefund {
+  refundId: string;
+  amount: number;
+  amountPaise: number;
+  type: 'refund' | 'reversal';
+  reason: string;
+  processedBy: Types.ObjectId;
+  processedAt: Date;
+}
 
 export interface ICommissionPayment extends Document {
   paymentReference: string; // Unique Transaction UTR or Bank Reference to prevent duplicate payments
@@ -19,8 +40,18 @@ export interface ICommissionPayment extends Document {
   status: PaymentVerificationStatus;
   notes?: string;
   invoiceNumber?: string;
+  rejectionReason?: string;
   verifiedBy?: Types.ObjectId;
   verifiedAt?: Date;
+  postingBroker?: Types.ObjectId;
+  postingPolicy?: Types.ObjectId;
+  creditPending?: boolean;
+  postingDue?: Date;
+  pendingRefunds?: string[];
+  refundedAmount: number;
+  refundedAmountPaise: number;
+  refunds: ICommissionPaymentRefund[];
+  paymentTransactionRef?: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -65,7 +96,7 @@ const commissionPaymentSchema = new Schema<ICommissionPayment>(
     },
     paymentMethod: {
       type: String,
-      enum: ['NEFT', 'RTGS', 'IMPS', 'UPI', 'CHEQUE', 'BANK_TRANSFER'],
+      enum: ['NEFT', 'RTGS', 'IMPS', 'UPI', 'CHEQUE', 'BANK_TRANSFER', 'RAZORPAY'],
       default: 'BANK_TRANSFER',
       required: true,
     },
@@ -91,8 +122,19 @@ const commissionPaymentSchema = new Schema<ICommissionPayment>(
     },
     status: {
       type: String,
-      enum: ['RECORDED', 'VERIFIED', 'REJECTED'],
-      default: 'VERIFIED',
+      enum: [
+        'INITIATED',
+        'PENDING',
+        'SUBMITTED_FOR_VERIFICATION',
+        'VERIFIED',
+        'FAILED',
+        'REFUNDED',
+        'PARTIALLY_REFUNDED',
+        'REVERSED',
+        'RECORDED',
+        'REJECTED',
+      ],
+      default: 'SUBMITTED_FOR_VERIFICATION',
       index: true,
     },
     notes: {
@@ -103,12 +145,44 @@ const commissionPaymentSchema = new Schema<ICommissionPayment>(
       type: String,
       trim: true,
     },
+    rejectionReason: {
+      type: String,
+      default: '',
+    },
     verifiedBy: {
       type: Schema.Types.ObjectId,
       ref: 'User',
     },
+    postingBroker: { type: Schema.Types.ObjectId, ref: 'User' },
+    postingPolicy: { type: Schema.Types.ObjectId, ref: 'BrokerCompensationPolicy' },
+    creditPending: Boolean,
+    postingDue: Date,
+    pendingRefunds: { type: [String], default: undefined },
     verifiedAt: {
       type: Date,
+    },
+    refundedAmount: {
+      type: Number,
+      default: 0,
+    },
+    refundedAmountPaise: {
+      type: Number,
+      default: 0,
+    },
+    refunds: [
+      {
+        refundId: { type: String, required: true },
+        amount: { type: Number, required: true },
+        amountPaise: { type: Number, required: true },
+        type: { type: String, enum: ['refund', 'reversal'], default: 'refund' },
+        reason: { type: String, default: '' },
+        processedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+        processedAt: { type: Date, default: Date.now },
+      },
+    ],
+    paymentTransactionRef: {
+      type: Schema.Types.ObjectId,
+      ref: 'PaymentTransaction',
     },
   },
   {
@@ -116,13 +190,13 @@ const commissionPaymentSchema = new Schema<ICommissionPayment>(
   }
 );
 
-commissionPaymentSchema.pre('save', function (next) {
+commissionPaymentSchema.pre('save', function () {
   if (this.amount !== undefined && this.amount !== null) {
     this.amountPaise = Math.round(this.amount * 100);
   }
-  next();
 });
 
+commissionPaymentSchema.index({ postingDue: 1 }, { sparse: true, name: 'broker_posting_due' });
 commissionPaymentSchema.index({ agreement: 1, paymentDate: -1 });
 
 export const CommissionPayment = model<ICommissionPayment>(

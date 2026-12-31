@@ -5,6 +5,13 @@ import { colors, typography, spacing, borderRadius } from '../../theme';
 import { Card } from '../Card';
 import { Badge } from '../Badge';
 import { CrmMeeting, MeetingStatus } from '../../types/crm';
+import {
+  formatMeetingIstDate,
+  formatMeetingIstTimeRange,
+  formatMeetingDuration,
+  getMeetingTypeLabel,
+  isTerminalMeetingStatus,
+} from '../../utils/meetingLifecycle';
 
 interface MeetingCardProps {
   meeting: CrmMeeting;
@@ -21,6 +28,8 @@ export const MeetingCard: React.FC<MeetingCardProps> = ({
         return <Badge label="COMPLETED" variant="success" size="sm" />;
       case 'cancelled':
         return <Badge label="CANCELLED" variant="danger" size="sm" />;
+      case 'no_show':
+        return <Badge label="NO-SHOW" variant="neutral" size="sm" />;
       case 'rescheduled':
         return <Badge label="RESCHEDULED" variant="warning" size="sm" />;
       case 'scheduled':
@@ -29,23 +38,14 @@ export const MeetingCard: React.FC<MeetingCardProps> = ({
     }
   };
 
-  const startTime = new Date(meeting.scheduledStartTime);
-  const dateFormatted = startTime.toLocaleDateString('en-US', {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  });
-  const timeFormatted = startTime.toLocaleTimeString('en-US', {
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+  const isTerminal = isTerminalMeetingStatus(meeting.status);
 
   return (
     <Card style={styles.card} padding="md">
       <View style={styles.headerRow}>
         <View style={{ flex: 1, marginRight: spacing.sm }}>
           <Text style={styles.titleText}>{meeting.title}</Text>
-          <Text style={styles.typeText}>{meeting.meetingType.replace('_', ' ').toUpperCase()}</Text>
+          <Text style={styles.typeText}>{getMeetingTypeLabel(meeting.meetingType)}</Text>
         </View>
         {getStatusBadge(meeting.status)}
       </View>
@@ -53,7 +53,9 @@ export const MeetingCard: React.FC<MeetingCardProps> = ({
       <View style={styles.timeBox}>
         <Ionicons name="calendar-outline" size={16} color={colors.primary.DEFAULT} />
         <Text style={styles.timeText}>
-          {dateFormatted} at {timeFormatted}
+          {formatMeetingIstDate(meeting.scheduledStartTime)} •{' '}
+          {formatMeetingIstTimeRange(meeting.scheduledStartTime, meeting.scheduledEndTime)} (
+          {formatMeetingDuration(meeting.scheduledStartTime, meeting.scheduledEndTime)})
         </Text>
       </View>
 
@@ -71,7 +73,7 @@ export const MeetingCard: React.FC<MeetingCardProps> = ({
           </Text>
         </View>
 
-        {meeting.status === 'scheduled' && onUpdateStatus && (
+        {!isTerminal && onUpdateStatus && (
           <View style={styles.actionsBox}>
             <Pressable
               onPress={() => onUpdateStatus('completed')}

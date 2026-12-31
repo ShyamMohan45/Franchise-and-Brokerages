@@ -49,6 +49,7 @@ export interface IBrokerageDeal extends Document {
   investor: Types.ObjectId;
   applicationRef?: Types.ObjectId;
   relatedLead?: Types.ObjectId;
+  introductionRef?: Types.ObjectId;
   stage: DealStage;
   dealValue: number; // total expected capital investment in INR
   dealValuePaise?: number;
@@ -61,6 +62,16 @@ export interface IBrokerageDeal extends Document {
   actualCommissionEarned?: number;
   actualCommissionEarnedPaise?: number;
   paymentStatus: 'pending' | 'invoiced' | 'partially_paid' | 'paid' | 'waived';
+  financialTermsStatus?: 'not_set' | 'proposed' | 'approved' | 'rejected';
+  financialTermsVersion?: number;
+  financialRemediationHistory?: Array<{
+    actor: Types.ObjectId;
+    actorRole: string;
+    at: Date;
+    justification: string;
+    before: { dealValue?: number; franchiseFee?: number; expectedCommission?: number };
+    after: { dealValue?: number; franchiseFee?: number; expectedCommission?: number };
+  }>;
   assignedBroker: Types.ObjectId;
   stageHistory: IDealStageHistory[];
   activities: IDealActivity[];
@@ -103,6 +114,10 @@ const brokerageDealSchema = new Schema<IBrokerageDeal>(
     relatedLead: {
       type: Schema.Types.ObjectId,
       ref: 'Lead',
+    },
+    introductionRef: {
+      type: Schema.Types.ObjectId,
+      ref: 'IntroductionRequest',
     },
     stage: {
       type: String,
@@ -183,6 +198,33 @@ const brokerageDealSchema = new Schema<IBrokerageDeal>(
       enum: ['pending', 'invoiced', 'partially_paid', 'paid', 'waived'],
       default: 'pending',
     },
+    financialTermsStatus: {
+      type: String,
+      enum: ['not_set', 'proposed', 'approved', 'rejected'],
+      default: 'not_set',
+    },
+    financialTermsVersion: {
+      type: Number,
+      default: 0,
+    },
+    financialRemediationHistory: [
+      {
+        actor: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        actorRole: { type: String, required: true },
+        at: { type: Date, default: Date.now },
+        justification: { type: String, required: true },
+        before: {
+          dealValue: { type: Number },
+          franchiseFee: { type: Number },
+          expectedCommission: { type: Number },
+        },
+        after: {
+          dealValue: { type: Number },
+          franchiseFee: { type: Number },
+          expectedCommission: { type: Number },
+        },
+      },
+    ],
     assignedBroker: {
       type: Schema.Types.ObjectId,
       ref: 'User',
@@ -228,7 +270,7 @@ const brokerageDealSchema = new Schema<IBrokerageDeal>(
 );
 
 // Pre-save hook to calculate integer paise
-brokerageDealSchema.pre('save', function (next) {
+brokerageDealSchema.pre('save', function () {
   if (this.dealValue !== undefined && this.dealValue !== null) {
     this.dealValuePaise = Math.round(this.dealValue * 100);
   }
@@ -241,9 +283,16 @@ brokerageDealSchema.pre('save', function (next) {
   if (this.actualCommissionEarned !== undefined && this.actualCommissionEarned !== null) {
     this.actualCommissionEarnedPaise = Math.round(this.actualCommissionEarned * 100);
   }
-  next();
 });
 
 brokerageDealSchema.index({ assignedBroker: 1, stage: 1 });
+brokerageDealSchema.index(
+  { introductionRef: 1 },
+  {
+    name: 'uniq_brokerage_deal_introduction',
+    unique: true,
+    partialFilterExpression: { introductionRef: { $type: 'objectId' } },
+  }
+);
 
 export const BrokerageDeal = model<IBrokerageDeal>('BrokerageDeal', brokerageDealSchema);

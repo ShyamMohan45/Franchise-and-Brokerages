@@ -7,6 +7,8 @@ import {
   Pressable,
   KeyboardAvoidingView,
   Platform,
+  Alert,
+  Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -15,6 +17,7 @@ import { colors, typography, spacing, borderRadius, useTheme } from '../src/them
 import { Card, Badge, Button, Input, Header, ThemeSelector } from '../src/components';
 import { useAuth } from '../src/hooks/useAuth';
 import { AuthService } from '../src/services/authService';
+import { apiClient } from '../src/services/apiClient';
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -34,6 +37,123 @@ export default function ProfileScreen() {
   }>({});
   const [isChangingPassword, setIsChangingPassword] = useState(false);
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [invIndustries, setInvIndustries] = useState('');
+  const [invCities, setInvCities] = useState('');
+  const [invTimeline, setInvTimeline] = useState('');
+  const [bizNameInput, setBizNameInput] = useState('');
+  const [bizCityInput, setBizCityInput] = useState('');
+  const [bizStateInput, setBizStateInput] = useState('');
+  const [bizDescInput, setBizDescInput] = useState('');
+  const [accountFullName, setAccountFullName] = useState(user?.fullName || '');
+  const [accountPhone, setAccountPhone] = useState(user?.phone || '');
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [resendingVerify, setResendingVerify] = useState(false);
+  const [refreshingVerify, setRefreshingVerify] = useState(false);
+
+  const handleResendVerification = async () => {
+    try {
+      setResendingVerify(true);
+      const res = await AuthService.resendVerificationEmail();
+      if (res.alreadyVerified) {
+        await refreshProfile();
+      }
+      Alert.alert('Email Verification', res.message);
+    } catch (err: any) {
+      Alert.alert('Verification Error', err?.message || 'Unable to send verification email.');
+    } finally {
+      setResendingVerify(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    try {
+      setRefreshingVerify(true);
+      await refreshProfile();
+    } finally {
+      setRefreshingVerify(false);
+    }
+  };
+
+  const openAccountModal = () => {
+    setAccountFullName(user?.fullName || '');
+    setAccountPhone(user?.phone || '');
+    setAccountModalOpen(true);
+  };
+
+  const handleSaveAccountDetails = async () => {
+    if (!accountFullName.trim() || accountFullName.trim().length < 2) {
+      Alert.alert('Validation', 'Full name must be at least 2 characters.');
+      return;
+    }
+    try {
+      setSavingAccount(true);
+      await AuthService.updateAccountProfile({
+        fullName: accountFullName.trim(),
+        phone: accountPhone.trim(),
+      });
+      await refreshProfile();
+      setAccountModalOpen(false);
+      Alert.alert('Saved', 'Personal details updated.');
+    } catch (err: any) {
+      Alert.alert('Update Failed', err?.message || 'Unable to update personal details.');
+    } finally {
+      setSavingAccount(false);
+    }
+  };
+
+  const openEditProfile = () => {
+    setInvIndustries((investorProfile?.preferredIndustries || []).join(', '));
+    setInvCities((investorProfile?.targetLocations || []).join(', '));
+    setInvTimeline(investorProfile?.investmentTimeline || '3-6 months');
+    setBizNameInput(businessProfile?.businessName || '');
+    const hq = typeof businessProfile?.headquarters === 'object' ? businessProfile.headquarters : null;
+    setBizCityInput(hq?.city || '');
+    setBizStateInput(hq?.state || '');
+    setBizDescInput(businessProfile?.description || '');
+    setEditProfileOpen(true);
+  };
+
+  const handleSaveRoleProfile = async () => {
+    try {
+      setSavingProfile(true);
+      if (user?.role === 'investor') {
+        await apiClient.patch('/investors/profile', {
+          preferredIndustries: invIndustries
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          targetLocations: invCities
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          investmentTimeline: invTimeline.trim() || undefined,
+        });
+      } else if (user?.role === 'business_owner' || user?.role === 'brand_owner') {
+        if (!bizNameInput.trim()) {
+          Alert.alert('Validation Error', 'Business name is required.');
+          return;
+        }
+        await apiClient.post('/businesses', {
+          businessName: bizNameInput.trim(),
+          description: bizDescInput.trim() || undefined,
+          headquarters: {
+            city: bizCityInput.trim() || undefined,
+            state: bizStateInput.trim() || undefined,
+          },
+        });
+      }
+      await refreshProfile();
+      setEditProfileOpen(false);
+      Alert.alert('Profile Updated', 'Your profile details have been saved.');
+    } catch (err: any) {
+      Alert.alert('Update Failed', err?.message || 'Unable to update profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const handleLogout = async () => {
     await logout();
@@ -48,8 +168,8 @@ export default function ProfileScreen() {
     }
     if (!newPassword) {
       errors.newPassword = 'New password is required';
-    } else if (newPassword.length < 8) {
-      errors.newPassword = 'New password must be at least 8 characters';
+    } else if (newPassword.length < 16) {
+      errors.newPassword = 'New password must be at least 16 characters';
     }
     if (newPassword !== confirmPassword) {
       errors.confirmPassword = 'Passwords do not match';
@@ -209,7 +329,48 @@ export default function ProfileScreen() {
             )}
           </Card>
 
-          {/* Role Profile Details (if present) */}
+          {/* Email Verification Recovery Banner (All Roles) */}
+          {user && !user.emailVerified && (
+            <Card style={styles.sectionCard} padding="lg">
+              <Text style={[styles.sectionTitle, dyn.title]}>Verify Registered Email</Text>
+              <Text style={[styles.fieldValue, dyn.fieldValue, { marginBottom: spacing.sm }]}>
+                Your email ({user.email}) is unverified. Verify it to unlock Agreement OTP confirmation.
+              </Text>
+              <View style={{ flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap' }}>
+                <Button
+                  title={resendingVerify ? 'Sending...' : 'Resend Verification Email'}
+                  size="sm"
+                  onPress={handleResendVerification}
+                  disabled={resendingVerify}
+                />
+                <Button
+                  title={refreshingVerify ? 'Refreshing...' : 'Refresh Status'}
+                  variant="secondary"
+                  size="sm"
+                  onPress={handleRefreshVerification}
+                  disabled={refreshingVerify}
+                />
+              </View>
+            </Card>
+          )}
+
+          {/* Account Settings Actions (All 5 Roles) */}
+          <View style={{ flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap', marginBottom: spacing.sm }}>
+            <Button
+              title="Edit Personal Details"
+              variant="secondary"
+              size="sm"
+              onPress={openAccountModal}
+            />
+            {(user?.role === 'investor' || user?.role === 'business_owner' || user?.role === 'brand_owner') && (
+              <Button
+                title="Edit Role Profile"
+                variant="secondary"
+                size="sm"
+                onPress={openEditProfile}
+              />
+            )}
+          </View>
           {businessProfile && (
             <Card style={styles.sectionCard} padding="lg">
               <Text style={[styles.sectionTitle, dyn.title]}>Brand Enterprise Profile</Text>
@@ -226,7 +387,13 @@ export default function ProfileScreen() {
 
               <View style={[styles.fieldItem, dyn.fieldItem]}>
                 <Text style={[styles.fieldLabel, dyn.fieldLabel]}>Headquarters</Text>
-                <Text style={[styles.fieldValue, dyn.fieldValue]}>{businessProfile.headquarters || 'N/A'}</Text>
+                <Text style={[styles.fieldValue, dyn.fieldValue]}>
+                  {typeof businessProfile.headquarters === 'string'
+                    ? businessProfile.headquarters
+                    : [businessProfile.headquarters?.city, businessProfile.headquarters?.state]
+                        .filter(Boolean)
+                        .join(', ') || 'N/A'}
+                </Text>
               </View>
 
               <View style={[styles.fieldItem, dyn.fieldItem, { borderBottomWidth: 0 }]}>
@@ -366,7 +533,7 @@ export default function ProfileScreen() {
               <View style={{ flex: 1, marginRight: spacing.sm }}>
                 <Text style={[styles.sectionTitle, { color: colors.text.primary }]}>Contact Us &amp; Owner</Text>
                 <Text style={[styles.sectionDesc, { color: colors.text.muted }]}>
-                  Rockstar • Mumbai • dealbranzo@gmail.com
+                  Dealbranzo Advisory • Mumbai • support@franchisebridge.in
                 </Text>
               </View>
               <Button
@@ -381,7 +548,7 @@ export default function ProfileScreen() {
           {/* Sign Out Card */}
           <View style={styles.logoutContainer}>
             <Button
-              title="Sign Out of FranchiseBridge"
+              title="Sign Out of Dealbranzo"
               onPress={handleLogout}
               variant="danger"
               fullWidth
@@ -390,6 +557,50 @@ export default function ProfileScreen() {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <Modal visible={editProfileOpen} animationType="slide" transparent onRequestClose={() => setEditProfileOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: colors.surface, padding: spacing.lg, borderTopLeftRadius: borderRadius.xl, borderTopRightRadius: borderRadius.xl, gap: spacing.sm }}>
+            <Text style={[styles.sectionTitle, { color: colors.text.primary }]}>
+              {user?.role === 'investor' ? 'Edit Investor Profile' : 'Edit Brand Profile'}
+            </Text>
+            {user?.role === 'investor' ? (
+              <>
+                <Input label="Preferred Industries (comma separated)" value={invIndustries} onChangeText={setInvIndustries} placeholder="Food & Beverage, Retail" />
+                <Input label="Target Cities (comma separated)" value={invCities} onChangeText={setInvCities} placeholder="Mumbai, Pune" />
+                <Input label="Investment Timeline" value={invTimeline} onChangeText={setInvTimeline} placeholder="3-6 months" />
+              </>
+            ) : (
+              <>
+                <Input label="Business Name" value={bizNameInput} onChangeText={setBizNameInput} placeholder="Brand Name" />
+                <Input label="HQ City" value={bizCityInput} onChangeText={setBizCityInput} placeholder="Mumbai" />
+                <Input label="HQ State" value={bizStateInput} onChangeText={setBizStateInput} placeholder="Maharashtra" />
+                <Input label="Description" value={bizDescInput} onChangeText={setBizDescInput} placeholder="Brand summary" />
+              </>
+            )}
+            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
+              <Button title="Cancel" variant="secondary" size="sm" onPress={() => setEditProfileOpen(false)} disabled={savingProfile} />
+              <Button title={savingProfile ? 'Saving...' : 'Save Profile'} size="sm" loading={savingProfile} disabled={savingProfile} onPress={handleSaveRoleProfile} />
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={accountModalOpen} animationType="slide" transparent onRequestClose={() => setAccountModalOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: colors.surface, padding: spacing.lg, borderTopLeftRadius: borderRadius.xl, borderTopRightRadius: borderRadius.xl, gap: spacing.sm }}>
+            <Text style={[styles.sectionTitle, { color: colors.text.primary }]}>
+              Edit Personal Details
+            </Text>
+            <Input label="Full Name" value={accountFullName} onChangeText={setAccountFullName} placeholder="Your Full Name" />
+            <Input label="Phone Number" value={accountPhone} onChangeText={setAccountPhone} placeholder="+91 9876543210" keyboardType="phone-pad" />
+            <View style={{ flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm }}>
+              <Button title="Cancel" variant="secondary" size="sm" onPress={() => setAccountModalOpen(false)} disabled={savingAccount} />
+              <Button title={savingAccount ? 'Saving...' : 'Save Details'} size="sm" loading={savingAccount} disabled={savingAccount} onPress={handleSaveAccountDetails} />
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

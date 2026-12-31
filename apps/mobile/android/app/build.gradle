@@ -93,6 +93,10 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0.0"
+        manifestPlaceholders = [
+            appScheme: "franchisebridge",
+            appIdScheme: "com.franchisebridge.app"
+        ]
     }
     signingConfigs {
         debug {
@@ -101,15 +105,37 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        release {
+            def releaseStoreFile = findProperty('FRANCHISEBRIDGE_UPLOAD_STORE_FILE') ?: System.getenv('FRANCHISEBRIDGE_UPLOAD_STORE_FILE')
+            if (releaseStoreFile) {
+                storeFile file(releaseStoreFile)
+                storePassword (findProperty('FRANCHISEBRIDGE_UPLOAD_STORE_PASSWORD') ?: System.getenv('FRANCHISEBRIDGE_UPLOAD_STORE_PASSWORD'))
+                keyAlias (findProperty('FRANCHISEBRIDGE_UPLOAD_KEY_ALIAS') ?: System.getenv('FRANCHISEBRIDGE_UPLOAD_KEY_ALIAS'))
+                keyPassword (findProperty('FRANCHISEBRIDGE_UPLOAD_KEY_PASSWORD') ?: System.getenv('FRANCHISEBRIDGE_UPLOAD_KEY_PASSWORD'))
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
-        release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
+        staging {
             signingConfig signingConfigs.debug
+            applicationIdSuffix ".staging"
+            versionNameSuffix "-staging"
+            matchingFallbacks = ['release', 'debug']
+            minifyEnabled false
+            shrinkResources false
+            manifestPlaceholders = [
+                appScheme: "dealbranzo-staging",
+                appIdScheme: "com.franchisebridge.app.staging"
+            ]
+        }
+        release {
+            // Production release builds require an explicit upload keystore (never fall back to debug signing).
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
             shrinkResources (findProperty('android.enableShrinkResourcesInReleaseBuilds')?.toBoolean() ?: false)
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"

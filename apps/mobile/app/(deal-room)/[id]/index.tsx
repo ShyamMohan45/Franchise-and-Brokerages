@@ -7,20 +7,26 @@ import {
   Pressable,
   ActivityIndicator,
   RefreshControl,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, typography, spacing, borderRadius } from '../../../src/theme';
 import { Header, Card, Badge, Button, RoleGuard } from '../../../src/components';
+import { useAuth } from '../../../src/hooks/useAuth';
 import { DealRoomService } from '../../../src/services/dealRoomService';
 import { DealRoom, DealMilestone } from '../../../src/types/dealRoom';
 
 export default function DealRoomDetailScreen() {
   const router = useRouter();
+  const { user } = useAuth();
   const { id } = useLocalSearchParams<{ id: string }>();
 
   const [room, setRoom] = useState<DealRoom | null>(null);
+  const [acceptingNda, setAcceptingNda] = useState(false);
+  const [ndaTermsAgreed, setNdaTermsAgreed] = useState(false);
+  const [showNdaTerms, setShowNdaTerms] = useState(true);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -127,8 +133,8 @@ export default function DealRoomDetailScreen() {
                   size="sm"
                 />
                 <Badge
-                  label={room.ndaSigned ? 'NDA EXECUTED' : 'NDA PENDING'}
-                  variant={room.ndaSigned ? 'success' : 'warning'}
+                  label={room.hasVerifiedNda ? 'NDA EXECUTED' : 'NDA PENDING'}
+                  variant={room.hasVerifiedNda ? 'success' : 'warning'}
                   size="sm"
                 />
               </View>
@@ -160,6 +166,97 @@ export default function DealRoomDetailScreen() {
               </Text>
             </View>
           </Card>
+
+          {!room.hasVerifiedNda && user?.role === 'investor' && (
+            <Card style={{ marginBottom: spacing.md, borderColor: colors.accent.gold }} padding="md">
+              <Text style={[typography.bodyBold, { color: colors.navy[900], marginBottom: 4 }]}>
+                {room.ndaTerms?.title || `Confidentiality NDA (v${room.ndaVersion || 1})`}
+              </Text>
+              <Text style={[typography.caption, { color: colors.text.secondary, marginBottom: spacing.sm }]}>
+                {room.ndaTerms?.summary ||
+                  `Review the Mutual Confidentiality & Non-Disclosure Agreement (v${room.ndaVersion || 1}) to unlock confidential FDDs and deal documents for this Deal Room.`}
+              </Text>
+              <Pressable
+                onPress={() => setShowNdaTerms((prev) => !prev)}
+                style={{ marginBottom: spacing.sm }}
+              >
+                <Text style={[typography.captionBold, { color: colors.primary.DEFAULT }]}>
+                  {showNdaTerms ? 'Hide Full NDA Terms ▲' : 'Review Full NDA Terms ▼'}
+                </Text>
+              </Pressable>
+              {showNdaTerms && (
+                <View
+                  style={{
+                    backgroundColor: colors.slate[50],
+                    borderRadius: borderRadius.md,
+                    padding: spacing.sm,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    marginBottom: spacing.sm,
+                    gap: 8,
+                  }}
+                >
+                  {(room.ndaTerms?.clauses || [
+                    {
+                      heading: '1. Confidential Scope',
+                      body: 'Covers all FDDs, financial audits, SOPs, and agreements disclosed in this specific Deal Room.',
+                    },
+                    {
+                      heading: '2. Strict Non-Disclosure & Single-Deal Binding',
+                      body: 'Applies exclusively to evaluating this brand and territory; grants zero rights to unrelated deals.',
+                    },
+                  ]).map((clause, idx) => (
+                    <View key={idx}>
+                      <Text style={[typography.captionBold, { color: colors.navy[900] }]}>
+                        {clause.heading}
+                      </Text>
+                      <Text style={[typography.caption, { color: colors.text.secondary }]}>
+                        {clause.body}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+              <Pressable
+                onPress={() => setNdaTermsAgreed((prev) => !prev)}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                  marginBottom: spacing.sm,
+                }}
+              >
+                <Ionicons
+                  name={ndaTermsAgreed ? 'checkbox' : 'square-outline'}
+                  size={20}
+                  color={ndaTermsAgreed ? colors.primary.DEFAULT : colors.text.muted}
+                />
+                <Text style={[typography.caption, { flex: 1, color: colors.navy[900] }]}>
+                  I have reviewed NDA Terms v{room.ndaVersion || 1} and agree to bind confidentiality for this Deal Room.
+                </Text>
+              </Pressable>
+              <Button
+                title={acceptingNda ? 'Recording NDA Acceptance...' : 'Accept Confidentiality NDA & Unlock Vault'}
+                variant="primary"
+                size="md"
+                loading={acceptingNda}
+                disabled={!ndaTermsAgreed}
+                onPress={async () => {
+                  try {
+                    setAcceptingNda(true);
+                    const updated = await DealRoomService.acceptNda(room._id, room.ndaVersion || 1);
+                    setRoom(updated);
+                    await fetchRoom(true);
+                    Alert.alert('NDA Accepted', 'Confidentiality NDA accepted and Document Vault unlocked.');
+                  } catch (err: any) {
+                    Alert.alert('NDA Acceptance Failed', err?.message || 'Unable to accept NDA right now.');
+                  } finally {
+                    setAcceptingNda(false);
+                  }
+                }}
+              />
+            </Card>
+          )}
 
           {/* 4 Feature Modules */}
           <Text style={styles.sectionHeading}>Workspace Modules</Text>
@@ -262,7 +359,42 @@ export default function DealRoomDetailScreen() {
                 </Text>
                 <View style={styles.moduleFooter}>
                   <Text style={styles.moduleBadge}>
-                    {room.signatureRequest?.status === 'completed' ? 'Executed' : 'Out For Signature'}
+                    {room.signatureRequest?.status === 'completed'
+                      ? 'Executed'
+                      : room.signatureRequest?.status === 'out_for_signature'
+                        ? 'Out For Signature'
+                        : room.signatureRequest?.status === 'cancelled'
+                          ? 'Cancelled'
+                          : room.signatureRequest?.status === 'commercially_confirmed'
+                            ? 'Confirmed'
+                            : 'Agreement Review'}
+                  </Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.text.muted} />
+                </View>
+              </Card>
+            </Pressable>
+
+            {/* 5. Negotiation Meetings */}
+            <Pressable
+              style={styles.moduleCardWrapper}
+              onPress={() =>
+                router.push({
+                  pathname: '/(deal-room)/[id]/meetings',
+                  params: { id: room._id },
+                } as any)
+              }
+            >
+              <Card style={styles.moduleCard} padding="md">
+                <View style={[styles.moduleIconBox, { backgroundColor: 'rgba(49, 94, 251, 0.1)' }]}>
+                  <Ionicons name="calendar-outline" size={24} color={colors.primary.DEFAULT} />
+                </View>
+                <Text style={styles.moduleTitle}>Meetings</Text>
+                <Text style={styles.moduleSubtitle}>
+                  Negotiation schedule, IST timings &amp; lifecycle history
+                </Text>
+                <View style={styles.moduleFooter}>
+                  <Text style={styles.moduleBadge}>
+                    {room.recentMeetings?.length ? `${room.recentMeetings.length} Session(s)` : 'Schedule & Track'}
                   </Text>
                   <Ionicons name="chevron-forward" size={16} color={colors.text.muted} />
                 </View>
@@ -358,7 +490,7 @@ export default function DealRoomDetailScreen() {
           <View style={styles.disclaimerBanner}>
             <Ionicons name="shield-checkmark-outline" size={18} color={colors.accent.teal} />
             <Text style={styles.disclaimerBannerText}>
-              All document exchanges and diligence evaluations are conducted under execute NDAs.
+              All document exchanges and diligence evaluations are conducted under executed NDAs.
               Private files are encrypted in storage and accessible only by verified participants.
             </Text>
           </View>

@@ -86,7 +86,7 @@ export function useAdmin() {
 
   const updateBusinessStatus = async (
     id: string,
-    status: 'approved' | 'rejected' | 'under_review' | 'action_required',
+    status: 'approved' | 'rejected' | 'pending' | 'suspended',
     notes?: string
   ) => {
     try {

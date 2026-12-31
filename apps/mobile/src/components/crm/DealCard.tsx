@@ -55,7 +55,11 @@ export const DealCard: React.FC<DealCardProps> = ({ deal, onPress, onStageChange
         <View style={styles.metricsBox}>
           <View style={styles.metricItem}>
             <Text style={styles.metricLabel}>DEAL VALUE</Text>
-            <Text style={styles.dealValueText}>{formatCurrencyINR(deal.dealValue)}</Text>
+            <Text style={styles.dealValueText}>
+              {deal.dealValue === null || deal.dealValue === undefined
+                ? 'Not Recorded'
+                : formatCurrencyINR(deal.dealValue)}
+            </Text>
           </View>
 
           <View style={styles.metricDivider} />
@@ -63,7 +67,9 @@ export const DealCard: React.FC<DealCardProps> = ({ deal, onPress, onStageChange
           <View style={styles.metricItem}>
             <Text style={styles.metricLabel}>EXP. COMMISSION</Text>
             <Text style={styles.commissionText}>
-              {formatCurrencyINR(deal.expectedCommission || deal.dealValue * 0.05)}
+              {deal.expectedCommission !== null && deal.expectedCommission !== undefined
+                ? formatCurrencyINR(deal.expectedCommission)
+                : 'Not Recorded'}
             </Text>
           </View>
         </View>
