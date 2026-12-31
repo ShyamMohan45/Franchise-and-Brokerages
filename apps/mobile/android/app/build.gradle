@@ -93,6 +93,10 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0.0"
+        manifestPlaceholders = [
+            appScheme: "franchisebridge",
+            appIdScheme: "com.franchisebridge.app"
+        ]
     }
     signingConfigs {
         debug {
@@ -114,6 +118,18 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+        }
+        staging {
+            signingConfig signingConfigs.debug
+            applicationIdSuffix ".staging"
+            versionNameSuffix "-staging"
+            matchingFallbacks = ['release', 'debug']
+            minifyEnabled false
+            shrinkResources false
+            manifestPlaceholders = [
+                appScheme: "dealbranzo-staging",
+                appIdScheme: "com.franchisebridge.app.staging"
+            ]
         }
         release {
             // Production release builds require an explicit upload keystore (never fall back to debug signing).

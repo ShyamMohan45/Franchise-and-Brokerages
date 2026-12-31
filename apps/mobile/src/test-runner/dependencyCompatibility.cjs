@@ -13,12 +13,21 @@ async function main() {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
     const path = join(temp, 'test.png');
     fs.writeFileSync(path, png);
+    // Stabilize NTFS timestamps/handles so Windows AV/metadata updates do not trigger TAR_ENTRY_ERROR ("file changed between lstat and open")
+    const fixedTime = new Date(1700000000000);
+    fs.utimesSync(path, fixedTime, fixedTime);
+    await new Promise((r) => setTimeout(r, 100));
     assert.equal(size(path).width, 1);
     assert.equal(size(png).height, 1);
     const cli = from('@expo/cli');
     const tar = cli('tar');
     const archive = join(temp, 'test.tar');
-    await tar.create({ file: archive, cwd: temp }, ['test.png']);
+    await tar.create({ file: archive, cwd: temp, portable: true, strict: true }, ['test.png']);
+    for (let i = 0; i < 20; i++) {
+      if (fs.existsSync(archive) && fs.statSync(archive).size >= 1024) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(fs.existsSync(archive) && fs.statSync(archive).size >= 1024, 'Created tar archive must be flushed and non-empty');
     fs.unlinkSync(path);
     await (tar.__esModule ? tar.default : tar).extract({ file: archive, cwd: temp });
     assert.deepEqual(fs.readFileSync(path), png);

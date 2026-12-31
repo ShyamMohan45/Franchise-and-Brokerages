@@ -24,8 +24,8 @@
         <action android:name="android.intent.action.VIEW"/>
         <category android:name="android.intent.category.DEFAULT"/>
         <category android:name="android.intent.category.BROWSABLE"/>
-        <data android:scheme="franchisebridge"/>
-        <data android:scheme="com.franchisebridge.app"/>
+        <data android:scheme="${appScheme}"/>
+        <data android:scheme="${appIdScheme}"/>
       </intent-filter>
     </activity>
   </application>
