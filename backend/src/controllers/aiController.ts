@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { AuthRequest } from '../middleware/auth';
-import { evaluateFranchiseReadiness, handleChatAssistant } from '../services/aiService';
+import { advise, advisorRequest } from '../services/franchiseAdvisor';
+import { evaluateFranchiseReadiness } from '../services/aiService';
 import { FranchiseReadinessAssessment } from '../models/FranchiseReadinessAssessment';
 import { BusinessProfile } from '../models/BusinessProfile';
 
@@ -72,17 +73,16 @@ export const analyzeReadiness = async (req: AuthRequest, res: Response): Promise
 };
 
 export const chatAssistant = async (req: Request, res: Response): Promise<void> => {
+  res.set('Cache-Control', 'no-store');
+  const parsed = advisorRequest.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ success: false, message: 'Invalid message or inputs' });
+    return;
+  }
   try {
-    const { message, role } = req.body;
-    if (!message || typeof message !== 'string') {
-      res.status(400).json({ success: false, message: 'Message is required' });
-      return;
-    }
-
-    const reply = handleChatAssistant(message, role);
-    res.json({ success: true, reply });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.json(await advise(parsed.data));
+  } catch {
+    res.status(503).json({ success: false, message: 'Advisor temporarily unavailable' });
   }
 };
 

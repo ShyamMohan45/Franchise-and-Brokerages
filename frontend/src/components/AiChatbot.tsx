@@ -1,239 +1,453 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
-import { API_BASE_URL } from '@/lib/api';
+import { useEffect, useRef, useState } from 'react';
 import {
-  MessageSquare,
-  X,
-  Send,
-  Sparkles,
-  Bot,
-  User,
-  ShieldCheck,
+  ArrowUp,
+  ArrowUpRight,
+  Calculator,
   ChevronDown,
-  Minimize2,
+  RotateCcw,
+  Search,
+  Sparkles,
+  X,
 } from 'lucide-react';
+import { API_BASE_URL } from '@/lib/api';
 
-interface ChatMessage {
-  id: string;
-  sender: 'ai' | 'user';
-  text: string;
-  time: string;
-}
-
-const QUICK_PROMPTS = [
-  'Explain FDD 23 Disclosure Items',
-  'How is Franchise Capex calculated?',
-  'What are essential Kitchen/Store SOPs?',
-  'Indian franchise laws & trademark protection',
-  'How does the Digital Deal Room work?',
-];
+type Language = 'en' | 'hi' | 'mix';
+type Filters = { budget?: number; city?: string; sector?: string };
+type Query = {
+  message: string;
+  action?: 'search' | 'roi';
+  filters?: Filters;
+  estimate?: { investment: number; profit: number };
+};
+type Response = {
+  kind: 'roi' | 'estimate' | 'search' | 'results' | 'faq' | 'help';
+  language: Language;
+  reply: string;
+  filters?: Filters;
+  link?: string;
+  matches?: { id: string; brand: string; industry: string; min: number; max: number }[];
+};
+type Turn = { question: string; answer?: Response; failed?: Query };
+const currency = (v: number) => '₹' + v.toLocaleString('en-IN');
+const inputClass =
+  'block w-full min-w-0 mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 focus:outline-blue-600 dark:bg-neutral-900 dark:border-neutral-600 dark:text-white';
+const pill =
+  'inline-flex items-center justify-center gap-1.5 rounded-full border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50 dark:bg-neutral-900 dark:text-blue-200 dark:border-neutral-600';
 
 export default function AiChatbot() {
-  const [isOpen, setIsOpen] = useState(false);
-  const [isMinimized, setIsMinimized] = useState(false);
-  const [inputMessage, setInputMessage] = useState('');
+  const [open, setOpen] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const [language, setLanguage] = useState<Language>();
+  const [detected, setDetected] = useState<Language>('en');
+  const [input, setInput] = useState('');
+  const [turns, setTurns] = useState<Turn[]>([]);
   const [loading, setLoading] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome-1',
-      sender: 'ai',
-      text: 'Hello! I am your Dealbranzo AI Advisor. Ask me anything about franchise readiness benchmarking, FDD legal disclosures, SOP manuals, capex estimation, or deal room workflows.',
-      time: 'Just now',
-    },
-  ]);
-
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  const [filters, setFilters] = useState<Filters>({});
+  const scroll = useRef<HTMLDivElement>(null);
+  const active = useRef<AbortController | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const lang = language || detected;
+  const t = (en: string, hi: string, mix: string) => (lang === 'hi' ? hi : lang === 'mix' ? mix : en);
+  const find = t('Find a franchise', 'फ्रैंचाइज़ी खोजें', 'Franchise dhundo');
+  const calc = t('Estimate ROI', 'ROI निकालें', 'ROI nikalo');
+  const links: Record<string, string> = {
+    '/calculator': t('Cost calculator', 'लागत कैलकुलेटर', 'Cost calculator'),
+    '/contact': t('Contact a broker', 'ब्रोकर से बात करें', 'Broker se baat karein'),
+    '/compare': t('Compare brands', 'ब्रांड की तुलना', 'Brands compare karein'),
+    '/login': t('Sign in', 'लॉग इन करें', 'Login karein'),
+    '/register': t('Register', 'खाता बनाएँ', 'Register karein'),
+    '/forgot-password': t('Reset password', 'पासवर्ड रीसेट करें', 'Password reset karein'),
+    '/for-businesses': t('For franchisors', 'फ्रैंचाइज़र के लिए', 'Franchisor guide'),
+    '/franchises': t('Marketplace', 'मार्केटप्लेस', 'Marketplace'),
+    '/faq': 'FAQ',
   };
-
+  const last = turns[turns.length - 1]?.answer;
+  const showSearch = last?.kind === 'search' || last?.kind === 'results';
   useEffect(() => {
-    if (isOpen) {
-      scrollToBottom();
+    const panel = scroll.current;
+    if (!open || minimized || !panel) return;
+    const latest = panel.querySelector('[role="log"] > div:last-of-type');
+    panel.scrollTop = latest
+      ? panel.scrollTop + latest.getBoundingClientRect().top - panel.getBoundingClientRect().top - 12
+      : 0;
+  }, [turns, open, minimized, loading]);
+  useEffect(() => () => active.current?.abort(), []);
+  function reset() {
+    active.current?.abort();
+    active.current = null;
+    setLoading(false);
+    setTurns([]);
+    setFilters({});
+    setInput('');
+    setDetected('en');
+  }
+  function close() {
+    reset();
+    setMinimized(false);
+    setOpen(false);
+    requestAnimationFrame(() => trigger.current?.focus());
+  }
+  async function send(q: Query) {
+    if (!q.message.trim() || active.current) return;
+    if (
+      !q.action &&
+      !q.estimate &&
+      /(?:otp|password|pin|ओटीपी|पासवर्ड).{0,10}\d{4,}|\b\d{10,}\b/i.test(q.message)
+    ) {
+      setInput('');
+      setTurns((old) => [
+        ...old.slice(-11),
+        {
+          question: '••••',
+          answer: {
+            kind: 'help',
+            language: lang,
+            reply: t(
+              'Please remove sensitive details before sending.',
+              'निजी जानकारी हटाकर फिर भेजें।',
+              'Private details hata kar dobara bhejein.',
+            ),
+          },
+        },
+      ]);
+      return;
     }
-  }, [messages, isOpen]);
-
-  const handleSend = async (messageToSend?: string) => {
-    const text = messageToSend || inputMessage;
-    if (!text.trim() || loading) return;
-
-    const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
-      sender: 'user',
-      text,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
-
-    setMessages((prev) => [...prev, userMsg]);
-    if (!messageToSend) setInputMessage('');
+    const ctrl = new AbortController();
+    active.current = ctrl;
+    const timer = setTimeout(() => ctrl.abort(), 20000);
     setLoading(true);
-
+    setInput('');
+    setTurns((old) => [...old.slice(-11), { question: q.message }]);
     try {
-      const response = await fetch(`${API_BASE_URL}/ai/chat`, {
+      const res = await fetch(API_BASE_URL + '/ai/chat', {
         method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: ctrl.signal,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({ ...q, language }),
       });
-
-      const data = await response.json();
-      const aiReply = data.success
-        ? data.reply
-        : 'Thank you for your question. Our franchise advisory algorithms recommend consulting the Franchise Disclosure Document (FDD) and scheduling a brokerage diligence call.';
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `ai-${Date.now()}`,
-          sender: 'ai',
-          text: aiReply,
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        },
-      ]);
+      if (!res.ok) throw Error();
+      const a = await res.json();
+      if (!a.success || !a.reply) throw Error();
+      if (active.current !== ctrl) return;
+      if (a.language) setDetected(a.language);
+      if (a.filters) setFilters(a.filters);
+      setTurns((old) => [...old.slice(0, -1), { question: q.message, answer: a }]);
     } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `ai-${Date.now()}`,
-          sender: 'ai',
-          text: 'The Dealbranzo AI engine is processing high volume. Franchise capex typically spans Franchise Fees, Security Deposits, Architectural Fitout, Equipment, Initial Inventory, and Working Capital Buffer. Use our Cost Estimator for specific projections.',
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        },
-      ]);
+      if (active.current === ctrl)
+        setTurns((old) => [...old.slice(0, -1), { question: q.message, failed: q }]);
     } finally {
-      setLoading(false);
+      clearTimeout(timer);
+      if (active.current === ctrl) {
+        active.current = null;
+        setLoading(false);
+      }
     }
+  }
+  const startSearch = () => send({ message: find, action: 'search', filters });
+  const startRoi = () => send({ message: calc, action: 'roi' });
+  const maximize = () => {
+    setOpen(true);
+    setMinimized(false);
   };
-
   return (
-    <div className="fixed bottom-6 right-6 z-50">
-      {/* Floating Trigger Button */}
-      {!isOpen && (
+    <div className="fixed bottom-3 right-3 z-50 sm:bottom-6 sm:right-6">
+      {!open || minimized ? (
         <button
-          onClick={() => setIsOpen(true)}
-          className="flex items-center gap-2.5 px-4 py-3 bg-[#14243A] dark:bg-[#101010] hover:bg-[#3563FF] dark:hover:bg-[#3563FF] text-white rounded-full shadow-elevated border border-transparent dark:border-[#262626] transition-all duration-200 group"
+          type="button"
+          ref={trigger}
+          onClick={maximize}
+          aria-expanded={false}
+          className="flex gap-2 items-center rounded-full bg-[#14243A] px-4 py-3 text-xs font-semibold text-white shadow-lg hover:bg-blue-800"
         >
-          <div className="w-6 h-6 rounded-full bg-[#3563FF] flex items-center justify-center text-white group-hover:bg-white group-hover:text-[#3563FF] transition-colors">
-            <Sparkles className="w-3.5 h-3.5" />
-          </div>
-          <span className="text-xs font-semibold">AI Franchise Assistant</span>
+          <Sparkles size={20} className="text-blue-300" />
+          AI Franchise Assistant
         </button>
-      )}
-
-      {/* Floating Chat Modal */}
-      {isOpen && (
-        <div className="surface-card w-[380px] sm:w-[420px] shadow-dropdown flex flex-col overflow-hidden animate-in fade-in slide-in-from-bottom-3 duration-200">
-          {/* Header */}
-          <div className="bg-[#14243A] dark:bg-[#090909] p-4 text-white flex items-center justify-between border-b border-transparent dark:border-[#262626]">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-[#3563FF] flex items-center justify-center">
-                <Sparkles className="w-4 h-4 text-white" />
-              </div>
-              <div>
-                <h4 className="text-xs font-bold text-white">Dealbranzo AI Advisor</h4>
-                <div className="flex items-center gap-1.5 text-[10px] text-slate-300">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>Verified Franchise Intelligence</span>
-                </div>
+      ) : (
+        <section
+          role="dialog"
+          aria-label="Dealbranzo AI Advisor"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') close();
+          }}
+          className="flex h-[min(655px,calc(100dvh-1.5rem))] w-[min(414px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white text-slate-900 shadow-2xl dark:bg-neutral-950 dark:text-white dark:border-neutral-700 sm:h-[min(655px,calc(100dvh-3rem))]"
+        >
+          <header className="flex items-center gap-2 bg-[#11243f] px-4 py-4 text-white">
+            <Sparkles className="rounded-xl bg-blue-600 p-2" size={36} />
+            <div className="flex-1 text-sm font-bold">
+              Dealbranzo AI Advisor
+              <div className="text-[11px] font-normal text-slate-300">
+                {t('Guided search and estimates', 'खोज और अनुमान', 'Search aur estimates')}
               </div>
             </div>
-
-            <div className="flex items-center gap-1 text-slate-300">
+            <button aria-label="Reset chat" onClick={reset} className="p-1.5">
+              <RotateCcw size={17} />
+            </button>
+            <button aria-label="Minimize" onClick={() => setMinimized(true)} className="p-1.5">
+              <ChevronDown size={20} />
+            </button>
+            <button aria-label="Close and clear" onClick={close} className="p-1.5">
+              <X size={19} />
+            </button>
+          </header>
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 px-3 py-2 dark:border-neutral-800">
+            {([undefined, 'en', 'hi', 'mix'] as const).map((value, i) => (
               <button
-                onClick={() => setIsMinimized(!isMinimized)}
-                className="p-1 hover:text-white rounded"
-                title="Minimize"
+                type="button"
+                key={i}
+                aria-pressed={language === value}
+                onClick={() => setLanguage(value)}
+                className={
+                  'rounded-full px-2.5 py-1.5 text-xs font-medium ' +
+                  (language === value
+                    ? 'bg-blue-600 text-white'
+                    : 'hover:bg-slate-100 dark:hover:bg-neutral-800')
+                }
               >
-                <Minimize2 className="w-3.5 h-3.5" />
+                {['Auto', 'English', 'हिन्दी', 'Hinglish'][i]}
               </button>
-              <button
-                onClick={() => setIsOpen(false)}
-                className="p-1 hover:text-white rounded"
-                title="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+            ))}
           </div>
-
-          {!isMinimized && (
-            <>
-              {/* Messages Body */}
-              <div className="h-80 overflow-y-auto p-4 space-y-3 bg-[#F8FAFC] dark:bg-[#000000] text-xs">
-                {messages.map((m) => (
-                  <div
-                    key={m.id}
-                    className={`flex items-start gap-2 ${
-                      m.sender === 'user' ? 'justify-end' : 'justify-start'
-                    }`}
-                  >
-                    {m.sender === 'ai' && (
-                      <div className="w-6 h-6 rounded-full bg-[#14243A] dark:bg-[#171717] text-white flex items-center justify-center text-[10px] shrink-0 mt-0.5 border border-transparent dark:border-[#262626]">
-                        AI
-                      </div>
-                    )}
-                    <div
-                      className={`max-w-[80%] p-3 rounded-xl leading-relaxed ${
-                        m.sender === 'user'
-                          ? 'bg-[#3563FF] text-white'
-                          : 'bg-white dark:bg-[#101010] text-[#14243A] dark:text-[#FFFFFF] border border-[#E7ECF2] dark:border-[#262626] shadow-sm'
-                      }`}
-                    >
-                      <p>{m.text}</p>
-                      <span
-                        className={`text-[9px] block mt-1 ${
-                          m.sender === 'user' ? 'text-blue-100' : 'text-[#64748B] dark:text-[#A3A3A3]'
-                        }`}
-                      >
-                        {m.time}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-
-                {loading && (
-                  <div className="flex items-center gap-2 text-xs text-[#64748B] dark:text-[#A3A3A3] p-2 bg-white dark:bg-[#101010] rounded-lg border border-[#E7ECF2] dark:border-[#262626] w-fit">
-                    <span className="w-2 h-2 rounded-full bg-[#3563FF] animate-ping" />
-                    <span>Analyzing franchise regulations...</span>
-                  </div>
+          <div
+            ref={scroll}
+            className="flex-1 overflow-y-auto overscroll-contain bg-slate-50 p-4 text-sm leading-relaxed dark:bg-neutral-900"
+          >
+            <div className="mb-4">
+              <p className="mb-2 text-lg font-bold">
+                {t('What would you like to explore?', 'आप क्या जानना चाहेंगे?', 'Aap kya dekhna chahenge?')}
+              </p>
+              <p>
+                {t(
+                  'Try “Cafés in Jaipur under 15 lakh”. I only suggest published listings.',
+                  '“जयपुर में 15 लाख तक कैफे” पूछें। मैं केवल प्रकाशित लिस्टिंग दिखाता हूँ।',
+                  '“Jaipur mein 15 lakh tak cafe” poochhein. Sirf published listings dikhengi.',
                 )}
-                <div ref={messagesEndRef} />
-              </div>
-
-              {/* Quick Prompt Suggestions */}
-              <div className="p-2 bg-white dark:bg-[#090909] border-t border-[#E7ECF2] dark:border-[#222222] overflow-x-auto flex gap-1.5 scrollbar-none">
-                {QUICK_PROMPTS.map((q, idx) => (
-                  <button
-                    key={idx}
-                    onClick={() => handleSend(q)}
-                    className="px-2.5 py-1 rounded-md bg-[#F8FAFC] dark:bg-[#171717] hover:bg-[#EFF4FF] dark:hover:bg-[#202020] border border-[#E7ECF2] dark:border-[#262626] text-[10px] text-[#14243A] dark:text-[#D4D4D4] font-medium whitespace-nowrap transition-colors"
-                  >
-                    {q}
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {[
+                  t('How do I register?', 'खाता बनाना', 'Register kaise karu?'),
+                  t('Deal room', 'डील रूम', 'Deal room'),
+                  t('Forgot password', 'पासवर्ड भूल गया', 'Password bhool gaya'),
+                ].map((s) => (
+                  <button disabled={loading} key={s} className={pill} onClick={() => send({ message: s })}>
+                    {s}
                   </button>
                 ))}
               </div>
-
-              {/* Input Footer */}
-              <form onSubmit={(e) => { e.preventDefault(); handleSend(); }} className="p-3 bg-white dark:bg-[#090909] border-t border-[#E7ECF2] dark:border-[#222222] flex gap-2">
-                <input
-                  type="text"
-                  placeholder="Ask regarding FDD, SOPs, capex, or agreements..."
-                  value={inputMessage}
-                  onChange={(e) => setInputMessage(e.target.value)}
-                  className="flex-1 px-3 py-2 text-xs rounded-xl border border-[#E7ECF2] dark:border-[#262626] bg-white dark:bg-[#111111] focus:outline-none focus:border-[#3563FF] text-[#14243A] dark:text-[#FFFFFF] placeholder-[#64748B] dark:placeholder-[#A3A3A3]"
-                />
-                <button
-                  type="submit"
-                  disabled={loading || !inputMessage.trim()}
-                  className="btn-primary py-2 px-3 text-xs disabled:opacity-40"
-                >
-                  <Send className="w-3.5 h-3.5" />
+            </div>
+            <div role="log" aria-live="polite">
+              {turns.map(({ question, answer: a, failed }, i) => (
+                <div key={i} className="mb-3 space-y-3 break-words">
+                  <div className="ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-sm bg-blue-600 px-3 py-2 text-white">
+                    {question}
+                  </div>
+                  {a && (
+                    <div className="space-y-2 rounded-2xl rounded-tl-sm bg-white p-3 shadow-sm dark:bg-neutral-800">
+                      <p className="whitespace-pre-line">{a.reply}</p>
+                      {a.matches?.map((m) => (
+                        <a
+                          key={m.id}
+                          href={'/franchises/' + encodeURIComponent(m.id)}
+                          onClick={() => setMinimized(true)}
+                          className="block rounded-xl border border-blue-200 px-3 py-2 hover:border-blue-600"
+                        >
+                          <div className="flex items-center justify-between font-bold">
+                            {m.brand}
+                            <ArrowUpRight size={16} />
+                          </div>
+                          <div className="text-xs">
+                            {m.industry} · {currency(m.min)}
+                            {m.max > m.min ? ' – ' + currency(m.max) : ''}
+                          </div>
+                        </a>
+                      ))}
+                      {a.link && Object.hasOwn(links, a.link) && (
+                        <a className={pill} href={a.link} onClick={close}>
+                          {links[a.link]} <ArrowUpRight size={14} />
+                        </a>
+                      )}
+                    </div>
+                  )}
+                  {failed && (
+                    <div>
+                      {t(
+                        'Could not reach the advisor. Please retry.',
+                        'अभी जवाब नहीं मिल सका। दोबारा कोशिश करें।',
+                        'Abhi jawab nahi mila. Dobara try karein.',
+                      )}{' '}
+                      <button className={pill} disabled={loading} onClick={() => send(failed)}>
+                        {t('Retry', 'फिर कोशिश करें', 'Retry')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {loading && <p role="status">{t('Checking…', 'जाँच जारी है…', 'Check kar rahe hain…')}</p>}
+            </div>
+            {showSearch && (
+              <form
+                key={JSON.stringify(filters)}
+                className="space-y-2 text-xs font-medium"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const fd = new FormData(e.currentTarget);
+                  const city = String(fd.get('city')).trim(),
+                    budget = Number(fd.get('budget')),
+                    sector = String(fd.get('sector')) || undefined;
+                  send({
+                    message: [city, currency(budget), sector].filter(Boolean).join(' · '),
+                    action: 'search',
+                    filters: { city, budget, sector },
+                  });
+                }}
+              >
+                <div className="grid grid-cols-2 gap-2">
+                  <label>
+                    {t('City', 'शहर', 'City')}
+                    <input
+                      className={inputClass}
+                      name="city"
+                      required
+                      minLength={2}
+                      maxLength={60}
+                      pattern="[\p{L}\p{M}][\p{L}\p{M} .'\-]+"
+                      defaultValue={filters.city}
+                      placeholder="Jaipur"
+                    />
+                  </label>
+                  <label>
+                    {t('Max budget (₹)', 'अधिकतम बजट (₹)', 'Budget (₹)')}
+                    <input
+                      className={inputClass}
+                      type="number"
+                      inputMode="numeric"
+                      name="budget"
+                      required
+                      min={1}
+                      max={1e11}
+                      defaultValue={filters.budget}
+                      placeholder="1500000"
+                    />
+                  </label>
+                </div>
+                <label className="block">
+                  {t('Sector', 'क्षेत्र', 'Sector')}
+                  <select name="sector" className={inputClass} defaultValue={filters.sector || ''}>
+                    <option value="">{t('All sectors', 'सभी क्षेत्र', 'Sabhi sectors')}</option>
+                    {Object.entries({
+                      food: 'Food & beverage',
+                      retail: 'Retail',
+                      fitness: 'Fitness',
+                      beauty: 'Beauty',
+                      education: 'Education',
+                      health: 'Health',
+                    }).map(([v, label]) => (
+                      <option key={v} value={v}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button className="w-full rounded-xl bg-blue-600 p-3 text-sm font-semibold text-white">
+                  {t('Search listings', 'लिस्टिंग खोजें', 'Listings dekhein')}
                 </button>
               </form>
-            </>
-          )}
-        </div>
+            )}
+            {last?.kind === 'roi' && (
+              <form
+                className="space-y-3 text-xs font-medium"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const fd = new FormData(e.currentTarget),
+                    investment = Number(fd.get('investment')),
+                    profit = Number(fd.get('profit'));
+                  send({
+                    message:
+                      currency(investment) +
+                      ' · ' +
+                      currency(profit) +
+                      t(' per month', ' प्रति माह', ' / month'),
+                    estimate: { investment, profit },
+                  });
+                }}
+              >
+                <label className="block">
+                  {t('Total investment', 'कुल निवेश', 'Total investment')} (₹)
+                  <input
+                    type="number"
+                    name="investment"
+                    className={inputClass}
+                    required
+                    min={1}
+                    max={1e11}
+                    placeholder="1500000"
+                  />
+                </label>
+                <label className="block">
+                  {t('Monthly net profit', 'मासिक शुद्ध लाभ', 'Monthly net profit')} (₹)
+                  <input
+                    type="number"
+                    name="profit"
+                    required
+                    min={-1e11}
+                    max={1e11}
+                    className={inputClass}
+                    placeholder="50000"
+                  />
+                </label>
+                <button className="w-full rounded-xl bg-blue-600 p-3 text-sm font-semibold text-white">
+                  {calc}
+                </button>
+              </form>
+            )}
+          </div>
+          <div className="p-3">
+            <div className="mb-2 flex flex-wrap gap-2">
+              <button disabled={loading} className={pill} onClick={startSearch}>
+                <Search size={14} />
+                {find}
+              </button>
+              <button disabled={loading} className={pill} onClick={startRoi}>
+                <Calculator size={14} />
+                {calc}
+              </button>
+            </div>
+            <form
+              className="flex gap-2 rounded-xl border border-slate-300 p-1.5 focus-within:border-blue-500"
+              onSubmit={(e) => {
+                e.preventDefault();
+                send({ message: input.trim(), filters });
+              }}
+            >
+              <input
+                autoFocus
+                className="min-w-0 flex-1 bg-transparent px-2 text-base outline-none"
+                maxLength={500}
+                aria-label="Message"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder={t('Ask about franchises…', 'अपना सवाल पूछें…', 'Apna sawaal poochhein…')}
+              />
+              <button
+                aria-label="Send"
+                disabled={loading || !input.trim()}
+                className="rounded-lg bg-blue-600 p-2 text-white disabled:bg-slate-400"
+              >
+                <ArrowUp size={19} />
+              </button>
+            </form>
+            <p className="mt-2 text-center text-[11px] text-slate-500 dark:text-slate-300">
+              {t(
+                'Never share passwords, OTPs or bank details.',
+                'पासवर्ड, OTP या बैंक विवरण साझा न करें।',
+                'Password, OTP ya bank details share na karein.',
+              )}
+            </p>
+          </div>
+        </section>
       )}
     </div>
   );
