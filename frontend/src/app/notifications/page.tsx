@@ -1,5 +1,6 @@
 'use client';
 
+import WhatsAppAlerts from '@/components/WhatsAppAlerts';
 import React, { useState, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -298,6 +299,7 @@ export default function NotificationsPage() {
             </h2>
           </div>
 
+          <WhatsAppAlerts key={user.id || user._id} admin={user.role === "admin" || user.role === "super_admin"} />
           {prefError && (
             <div className="text-xs text-rose-600 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-2.5 rounded-lg">
               {prefError}
