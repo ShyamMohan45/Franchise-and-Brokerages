@@ -1,3 +1,4 @@
+import { startWhatsApp } from './services/whatsApp';
 import { BrokerCompensationService } from './services/brokerCompensationService';
 import { app } from './app';
 import { env } from './config/env';
@@ -42,6 +43,7 @@ async function startServer() {
       finally { recovering = false; }
     }, 60000);
     postingTimer.unref();
+    const whatsappTimer = startWhatsApp();
 
     let reminderTimer: NodeJS.Timeout | null = null;
     if (env.MEETING_REMINDERS_ENABLED && env.ENABLE_REMINDER_POLL) {
@@ -90,6 +92,7 @@ async function startServer() {
     const shutdown = async (signal: string) => {
       console.log(`\n[Server] Received ${signal}. Shutting down gracefully...`);
       clearInterval(postingTimer);
+      if (whatsappTimer) clearInterval(whatsappTimer);
       if (reminderTimer) {
         clearInterval(reminderTimer);
         reminderTimer = null;
