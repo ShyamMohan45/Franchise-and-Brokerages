@@ -311,7 +311,7 @@ async function published(filters: Filters) {
   const where: Record<string, unknown> = {
     status: { $in: ['PUBLISHED', 'published'] },
     isDemo: { $ne: true },
-    brandName: { $not: /^\s*(?:\[(?:QA|QA Test|Demo|Test)\]|(?:QA|Demo|Test)\b)/i },
+    brandName: { $not: /(?:^|[\W_])(?:QA|UAT|Demo|Test)(?=$|[\W_])/i },
   };
   if (filters.budget) where.totalInvestmentMin = { $gt: 0, $lte: filters.budget };
   if (filters.sector) where.industry = sectors[filters.sector];
