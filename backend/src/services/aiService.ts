@@ -219,33 +219,3 @@ export function evaluateFranchiseReadiness(input: IReadinessInput): IReadinessAn
       'This AI-powered Franchise Readiness Benchmark provides strategic operational guidance. It does not constitute formal legal counsel or financial underwriting guarantee.',
   };
 }
-
-export function handleChatAssistant(userMessage: string, userRole: string = 'general'): string {
-  const query = userMessage.toLowerCase();
-
-  if (query.includes('fdd') || query.includes('disclosure')) {
-    return 'The Franchise Disclosure Document (FDD) is the cornerstone legal document containing 23 standardized disclosure items—such as litigation history, upfront franchise fees, initial investment capex, royalty obligations, territory protections, and Item 19 Financial Performance Representations (FPR). On Dealbranzo, franchisors can upload their certified FDD packet in the Legal Vault, and verified investors can download and review it with legal counsel.';
-  }
-
-  if (query.includes('sop') || query.includes('manual')) {
-    return 'Standard Operating Procedures (SOPs) codify daily operations, kitchen prep, customer service protocols, hygiene standards, opening/closing checklists, and emergency procedures. Documenting clear SOPs ensures franchise units can replicate brand quality consistently. In your dashboard, you can upload PDF SOP manuals directly into the Franchise Document Vault.';
-  }
-
-  if (query.includes('cost') || query.includes('calculator') || query.includes('investment') || query.includes('capex')) {
-    return 'Franchise capex typically includes: 1) Upfront Franchise Fee, 2) Real Estate Security Deposit, 3) Architecture & Interior Fitout, 4) Kitchen/IT Equipment & POS, 5) Initial Opening Inventory, and 6) 3-6 months Working Capital Buffer. You can utilize the Franchise Expansion Cost Estimator tool on Dealbranzo to generate Low, Medium, and High scenarios along with projected break-even months!';
-  }
-
-  if (query.includes('deal room') || query.includes('negotiat')) {
-    return 'The Digital Deal Room is a secure, role-based workspace connecting the Franchisor, Investor, and Assigned Broker. Inside the deal room, parties sign non-disclosure agreements (NDAs), exchange private financials and territory plans, collaborate on legal drafts, and complete e-signatures securely.';
-  }
-
-  if (query.includes('match') || query.includes('investor') || query.includes('algorithm')) {
-    return 'The Smart Investor Matching Engine computes multi-factor fit using weighted criteria: Budget Compatibility (30%), Target Location/Territory (20%), Industry Alignment (20%), Operator Experience (10%), Target Units (10%), and Timeline Urgency (10%). Matches above 75% receive automated high-priority broker introductions.';
-  }
-
-  if (query.includes('india') || query.includes('regulation') || query.includes('law')) {
-    return 'In India, franchising is governed under a blend of commercial statutes: The Indian Contract Act (1872), The Trademarks Act (1999), The Competition Act (2002), The Consumer Protection Act (2019), and FEMA regulations for cross-border royalties. Registering your trademark and creating clear territorial covenants is vital for brand safety.';
-  }
-
-  return `Welcome to the Dealbranzo AI Assistant! I can help you evaluate franchise readiness, understand FDD disclosures and SOP documentation, navigate our interactive cost estimator, explore our multi-city expansion roadmaps, or collaborate inside our secure digital deal rooms. What specific topic would you like to explore?`;
-}
