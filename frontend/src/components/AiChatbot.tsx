@@ -123,7 +123,7 @@ export default function AiChatbot() {
     try {
       const res = await fetch(API_BASE_URL + '/ai/chat', {
         method: 'POST',
-        credentials: 'omit',
+        credentials: 'same-origin',
         cache: 'no-store',
         signal: ctrl.signal,
         headers: { 'Content-Type': 'application/json' },
