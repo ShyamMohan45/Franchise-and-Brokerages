@@ -1,3 +1,6 @@
+import { startLive } from './services/live';
+import { connectLiveRedis, reminderDispatch } from './services/liveRedis';
+import { startWhatsApp } from './services/whatsApp';
 import { BrokerCompensationService } from './services/brokerCompensationService';
 import { app } from './app';
 import { env } from './config/env';
@@ -31,6 +34,8 @@ async function startServer() {
       }
     };
 
+    const redis = process.env.LIVE_REDIS_ENABLED === 'true' ? connectLiveRedis() : undefined;
+    const closeLive = process.env.REALTIME_ENABLED === 'true' ? startLive(server, redis) : undefined;
     void connectWithRetry();
 
     let recovering = false;
@@ -42,11 +47,14 @@ async function startServer() {
       finally { recovering = false; }
     }, 60000);
     postingTimer.unref();
+    const whatsappTimer = startWhatsApp();
 
+    let jobs: ReturnType<typeof reminderDispatch> | undefined;
     let reminderTimer: NodeJS.Timeout | null = null;
     if (env.MEETING_REMINDERS_ENABLED && env.ENABLE_REMINDER_POLL) {
+      jobs = reminderDispatch(redis, () => runMeetingReminderSweep({ now: new Date() }));
       reminderTimer = setInterval(() => {
-        void runMeetingReminderSweep({ now: new Date() }).catch((err) => {
+        void jobs?.tick().catch((err) => {
           console.error('[MeetingReminderPoll] Sweep error:', err?.message || err);
         });
       }, env.REMINDER_POLL_INTERVAL_MS);
@@ -90,6 +98,7 @@ async function startServer() {
     const shutdown = async (signal: string) => {
       console.log(`\n[Server] Received ${signal}. Shutting down gracefully...`);
       clearInterval(postingTimer);
+      if (whatsappTimer) clearInterval(whatsappTimer);
       if (reminderTimer) {
         clearInterval(reminderTimer);
         reminderTimer = null;
@@ -102,6 +111,9 @@ async function startServer() {
         clearInterval(invoiceReminderTimer);
         invoiceReminderTimer = null;
       }
+      await Promise.allSettled([closeLive?.(), jobs?.close()]);
+      redis?.disconnect();
+      if (!server.listening) return process.exit(0);
       server.close(() => {
         console.log('[Server] HTTP server closed.');
         process.exit(0);

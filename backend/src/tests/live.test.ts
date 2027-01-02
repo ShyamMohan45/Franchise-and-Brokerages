@@ -1,0 +1,96 @@
+import { it, expect, vi } from 'vitest';
+import mongoose, { Types } from 'mongoose';
+import { once } from 'node:events';
+import { io, Socket } from 'socket.io-client';
+import { app } from '../app';
+import { generateToken } from '../utils/jwt';
+import { startLive } from '../services/live';
+import { connectLiveRedis, marketCount, reminderDispatch, scope } from '../services/liveRedis';
+import { User } from '../models/User';
+import { DealRoom } from '../models/DealRoom';
+import { DealMessage } from '../models/DealMessage';
+import { Notification } from '../models/Notification';
+
+// Explicitly isolated integration suite. Never write fixtures to an operator's configured Atlas DB.
+it.skipIf(!process.env.LIVE_LOCAL_TEST)('isolates sockets, relays across nodes and degrades without Redis', async () => {
+  const uri = process.env.MONGODB_URI!;
+  expect(uri).toMatch(/^mongodb:\/\/127\.0\.0\.1:\d+\/dealbranzo_isolated_test\?replicaSet=rs0$/);
+  expect(process.env.REDIS_URL).toMatch(/^redis:\/\/127\.0\.0\.1:\d+$/);
+  vi.stubEnv('REALTIME_ENABLED','true');
+  vi.stubEnv('REDIS_REMINDERS_ENABLED','true');
+  await mongoose.connect(uri);
+  const clients: Socket[] = [];
+  const servers = [app.listen(0,'127.0.0.1'),app.listen(0,'127.0.0.1')];
+  const redis = connectLiveRedis()!;
+  const stop = servers.map(server => startLive(server,redis));
+  const sweep = vi.fn(async () => {});
+  const jobs = reminderDispatch(redis,sweep);
+  const users = ['investor','business_owner','broker','investor','admin'].map(role =>
+    ({ _id:new Types.ObjectId(), email:new Types.ObjectId()+'@example.org', role, status:'active' as const, tokenVersion:0 }));
+  const room = new Types.ObjectId();
+  try {
+    await User.collection.insertMany(users as never[]);
+    await DealRoom.collection.insertOne({ _id:room, investor:users[0]._id, franchisor:users[1]._id, assignedBroker:users[2]._id } as never);
+    const connect = async (index:number, origin='http://localhost:3000', invalid=false) => {
+      const server = servers[index%2];
+      const url = 'http://127.0.0.1:' + (server.address() as {port:number}).port;
+      const { _id, email, role } = users[index];
+      const token = generateToken({userId:String(_id),email,role:role as 'broker'});
+      const res = await fetch(url+'/api/v1/live/ticket',{method:'POST', headers:{cookie:'fb_token='+token}});
+      expect(res.status).toBe(200);
+      const ticket = (await res.json()).data.token;
+      const socket = io(url,{transports:['websocket'],extraHeaders:{Origin:origin},auth:{token:invalid?'bad':ticket},reconnection:false});
+      clients.push(socket);
+      await once(socket, invalid || origin !== 'http://localhost:3000' ? 'connect_error':'connect');
+      return socket;
+    };
+    expect((await connect(0,'https://invalid.example')).connected).toBe(false);
+    expect((await connect(0,undefined,true)).connected).toBe(false);
+    const [investor, owner, broker, outsider, admin] = await Promise.all(users.map((_,i)=>connect(i)));
+    for (const s of [investor,owner,broker]) expect(await s.timeout(1500).emitWithAck('watch',String(room))).toBe(true);
+    await expect(outsider.timeout(350).emitWithAck('watch',String(room))).rejects.toThrow();
+    const activity = vi.fn(), leak = vi.fn(), notify = vi.fn(), pipeline = vi.fn();
+    investor.on('messages',leak).on('notifications',leak);
+    owner.on('activity',activity).on('notifications',notify);
+    outsider.onAny(leak);
+    admin.on('pipeline',pipeline);
+    investor.emit('activity','typing');
+    await vi.waitFor(()=>expect(activity).toHaveBeenCalledOnce(),{timeout:2000});
+    const internal = vi.fn();
+    broker.on('messages',internal);
+    await DealMessage.collection.insertOne({dealRoom:room,isInternal:true,sender:users[2]._id,text:'private'} as never);
+    await Notification.collection.insertOne({recipient:users[1]._id} as never);
+    await mongoose.connection.collection('brokeragedeals').insertOne({assignedBroker:users[2]._id});
+    await vi.waitFor(()=>{expect(internal).toHaveBeenCalledOnce();expect(notify).toHaveBeenCalledOnce();expect(pipeline).toHaveBeenCalledOnce();},{timeout:3000});
+    expect(leak).not.toHaveBeenCalled();
+    const msg = await DealMessage.collection.insertOne({dealRoom:room,isInternal:false,sender:users[1]._id,text:'public'} as never);
+    await vi.waitFor(()=>expect(leak).toHaveBeenCalledExactlyOnceWith(String(room)));
+    investor.emit('activity','seen',String(msg.insertedId));
+    await vi.waitFor(()=>expect(activity).toHaveBeenCalledTimes(2));
+    await User.updateOne({_id:users[0]._id},{$inc:{tokenVersion:1}});
+    investor.emit('activity','online');
+    await vi.waitFor(()=>expect(investor.connected).toBe(false));
+    const load = vi.fn(async()=>8);
+    const filter = {room};
+    await marketCount(filter,load);
+    await marketCount(filter,load);
+    expect(load).toHaveBeenCalledOnce();
+    await jobs.tick();
+    await vi.waitFor(()=>expect(sweep).toHaveBeenCalledOnce(),{timeout:3000});
+    await vi.waitFor(async()=>expect(await redis.zcard('bull:' + scope + '-meeting-sweep:completed')).toBeGreaterThan(0));
+    redis.disconnect();
+    await vi.waitFor(()=>expect(redis.status).not.toBe('ready'));
+    await marketCount(filter,load);
+    await jobs.tick();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(sweep).toHaveBeenCalledTimes(2);
+  } finally {
+    clients.forEach(s=>s.close());
+    await Promise.all(stop.map(fn=>fn()));
+    servers.forEach(s=>s.close());
+    await jobs.close();
+    redis.disconnect();
+    await mongoose.disconnect();
+    vi.unstubAllEnvs();
+  }
+});

@@ -1,3 +1,5 @@
+import { requireAuth } from '../middleware/auth';
+import { ticket } from '../services/live';
 import { Router } from 'express';
 import authRoutes from './authRoutes';
 import businessRoutes from './businessRoutes';
@@ -25,6 +27,7 @@ import paymentRoutes from './paymentRoutes';
 import internalJobRoutes from './internalJobRoutes';
 
 const router = Router();
+router.post('/live/ticket', requireAuth, ticket);
 
 router.use('/auth', authRoutes);
 router.use('/businesses', businessRoutes);

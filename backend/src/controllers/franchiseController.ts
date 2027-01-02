@@ -1,3 +1,4 @@
+import { marketCount } from '../services/liveRedis';
 import { Request, Response } from 'express';
 import { FranchiseListing } from '../models/FranchiseListing';
 import { BusinessProfile } from '../models/BusinessProfile';
@@ -90,7 +91,8 @@ export async function getFranchises(req: Request, res: Response): Promise<any> {
     });
   }
 
-  const total = await FranchiseListing.countDocuments(filter);
+  const count = () => FranchiseListing.countDocuments(filter).exec();
+  const total = req.query.featured === "true" ? await count() : await marketCount(filter, count);
   const listings = await FranchiseListing.find(filter)
     .populate('business', 'businessName logoUrl headquarters numberOfOutlets legalBusinessName')
     .sort(sortOption)

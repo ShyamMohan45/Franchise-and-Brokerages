@@ -3,6 +3,7 @@
 import React, { useState, useEffect, use } from 'react';
 import Link from 'next/link';
 import { api, ApiRequestError } from '@/lib/api';
+import { useRoomLive } from '@/providers/LiveProvider';
 import { useAuth } from '@/providers/AuthProvider';
 import { EmailVerificationBanner } from '@/components/auth/EmailVerificationBanner';
 import DealRoomMeetingsSection from '@/components/meetings/DealRoomMeetingsSection';
@@ -98,7 +99,7 @@ interface DiligenceItem {
 
 interface Message {
   _id?: string;
-  sender: { fullName?: string; email?: string; role?: string } | string;
+  sender: { _id?: string; fullName?: string; email?: string; role?: string } | string;
   senderRole?: string;
   text: string;
   isInternal?: boolean;
@@ -237,6 +238,14 @@ interface DealRoomDetail {
   };
 }
 
+function useMessageRevision() {
+  const revision = React.useRef(0);
+  return React.useCallback(() => {
+    const stamp = ++revision.current;
+    return () => stamp === revision.current;
+  }, []);
+}
+
 export default function DealRoomDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
   const roomId = resolvedParams.id;
@@ -343,6 +352,26 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
   const [updatingItem, setUpdatingItem] = useState(false);
   const [diligenceSaveError, setDiligenceSaveError] = useState('');
 
+  const nextRevision = useMessageRevision();
+  const [sending, setSending] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const refreshMessages = async (target = room?._id || roomId) => {
+    const current = nextRevision();
+    const result = await api.get<Message[]>(`/deal-rooms/${target}/messages`);
+    if (current() && result.success && result.data) setMessages(result.data);
+  };
+  const viewer = user?.id || user?._id;
+  const latest = [...messages].reverse().find(m => !m.isInternal);
+  const latestSender = typeof latest?.sender === 'object' ? latest.sender?._id : latest?.sender;
+  const live = useRoomLive(room?._id || roomId, activeTab === 'chat' && !!room && !!viewer, refreshMessages,
+    latestSender && latestSender !== viewer ? latest?._id : undefined);
+  useEffect(() => {
+    setMessages([]);
+    setChatInput('');
+    setIsInternalNote(false);
+    return () => { nextRevision(); };
+  }, [roomId,viewer,nextRevision]);
+
   const fetchRoomData = async () => {
     try {
       // 1. Fetch Room Details
@@ -378,10 +407,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
       }
 
       // 4. Fetch Messages
-      const msgData = await api.get<Message[]>(`/deal-rooms/${roomId}/messages`);
-      if (msgData.success && msgData.data) {
-        setMessages(msgData.data);
-      }
+      await refreshMessages(roomData.data?._id || roomId);
 
       // 5. Fetch Meetings
       const meetData = await api.get<DealMeeting[]>(`/deal-rooms/${roomId}/meetings`);
@@ -401,20 +427,26 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!chatInput.trim()) return;
+    if (!chatInput.trim() || sending) return;
+    setSending(true);
+    setChatError('');
 
     try {
-      const data = await api.post<Message>(`/deal-rooms/${roomId}/messages`, {
+      const data = await api.post<Message>(`/deal-rooms/${room?._id || roomId}/messages`, {
         text: chatInput,
         isInternal: isInternalNote,
       });
       if (data.success && data.data) {
-        setMessages((prev) => [...prev, data.data!]);
+        nextRevision();
+        setMessages(prev => prev.some(m => m._id === data.data!._id) ? prev : [...prev, data.data!]);
+        void refreshMessages().catch(() => {});
         setChatInput('');
         setIsInternalNote(false);
       }
-    } catch (err) {
-      console.error(err);
+    } catch {
+      setChatError('Could not confirm delivery. Check the conversation before retrying.');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -1585,11 +1617,11 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                   Secure Multi-Party Channel & Internal Notes
                 </h3>
                 <p className="text-[11px] text-[#64748B]">
-                  Encrypted negotiation history. Internal notes marked by brokers are strictly hidden from investors
+                  Private negotiation history. Internal notes marked by brokers are strictly hidden from investors
                   and brand owners.
                 </p>
               </div>
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span role="status" className="text-xs font-medium text-emerald-700">{live.label}</span>
             </div>
 
             {/* Scrollable Chat Area */}
@@ -1611,7 +1643,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
 
                   return (
                     <div
-                      key={msg._id || idx}
+                      data-live-message={msg._id} key={msg._id || idx}
                       className={`p-3.5 rounded-xl text-xs space-y-1.5 ${
                         msg.isInternal
                           ? 'bg-amber-50 border border-amber-300 text-amber-900'
@@ -1638,12 +1670,15 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                         </span>
                       </div>
                       <p className="text-[#14243A] leading-relaxed">{msg.text}</p>
+                      {!msg.isInternal && live.receipt === msg._id && msg._id &&
+                        <span className="text-[10px] text-emerald-700">Seen by another participant</span>}
                     </div>
                   );
                 })
               )}
             </div>
 
+            {chatError && <p role="alert" className="text-xs text-red-700">{chatError}</p>}
             {/* Message Input */}
             <form onSubmit={handleSendMessage} className="pt-3 border-t border-[#E7ECF2] space-y-2">
               {room.isInternalPrivileged && (
@@ -1651,7 +1686,7 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                   <input
                     type="checkbox"
                     id="internalToggle"
-                    checked={isInternalNote}
+                    disabled={sending} checked={isInternalNote}
                     onChange={(e) => setIsInternalNote(e.target.checked)}
                     className="rounded border-[#E7ECF2] text-[#315EFB] focus:ring-0"
                   />
@@ -1670,14 +1705,18 @@ export default function DealRoomDetailPage({ params }: { params: Promise<{ id: s
                       : 'Type secure message to all deal participants...'
                   }
                   value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
+                  disabled={sending}
+                  onChange={(e) => {
+                    setChatInput(e.target.value);
+                    if (!isInternalNote && e.target.value.trim()) live.typing();
+                  }}
                   className={`flex-1 px-3.5 py-2 text-xs rounded-xl border focus:outline-none ${
                     isInternalNote
                       ? 'border-amber-300 focus:border-amber-500 bg-amber-50 text-amber-900'
                       : 'border-[#E7ECF2] focus:border-[#315EFB] text-[#14243A]'
                   }`}
                 />
-                <button type="submit" className="btn-primary py-2 px-5 text-xs font-semibold">
+                <button type="submit" disabled={sending || !chatInput.trim()} className="btn-primary py-2 px-5 text-xs font-semibold">
                   <Send className="w-3.5 h-3.5 mr-1" />
                   Send
                 </button>

@@ -1,3 +1,4 @@
+import { whatsApp } from './services/whatsApp';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -171,6 +172,8 @@ app.use(
 );
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(cookieParser(env.COOKIE_SECRET));
+app.use('/api/v1/notifications/whatsapp', whatsApp);
+app.use('/api/notifications/whatsapp', whatsApp);
 
 if (env.NODE_ENV !== 'test') {
   app.use(morgan('dev'));
