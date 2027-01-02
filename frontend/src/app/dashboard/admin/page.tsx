@@ -29,6 +29,7 @@ import {
   Star,
   Eye,
 } from "lucide-react";
+import { usePipeline } from "@/providers/LiveProvider";
 import { useAuth } from "@/providers/AuthProvider";
 import { EmailVerificationBanner } from "@/components/auth/EmailVerificationBanner";
 import { api, API_V1_URL } from "@/lib/api";
@@ -39,6 +40,7 @@ import { DashboardTabs } from "@/components/ui/DashboardTabs";
 
 export default function AdminDashboardPage() {
   const { user, isLoading } = useAuth();
+
   const router = useRouter();
 
   const [activeTab, setActiveTab] = useState<
@@ -132,6 +134,18 @@ export default function AdminDashboardPage() {
     budgetMax: 15000000,
     internalNotes: "",
   });
+
+  usePipeline(async () => {
+    if (!user || !['admin','super_admin'].includes(user.role)) return;
+    const [items, summary, revenue] = await Promise.all([
+      api.get<any>('/admin/deals'), api.get<any>('/admin/dashboard'),
+      activeTab === 'revenue' ? api.get<any>('/admin/revenue/dashboard') : null
+    ]);
+    if (revenue?.success && revenue.data) setRevenueMetrics(revenue.data);
+    if (items.success && items.data) setDeals(Array.isArray(items.data) ? items.data : items.data.deals || []);
+    if (summary.success && summary.data) setMetrics(summary.data);
+  });
+
 
   useEffect(() => {
     if (!isLoading) {

@@ -17,6 +17,7 @@ createRoot(document.querySelector('main')).render(location.hash==='#broker'?<Bro
       resolveDir: process.cwd(),
     },
     bundle: true,
+    define: { "process.env.NEXT_PUBLIC_REALTIME_ENABLED": "undefined" },
     write: false,
     plugins: [
       {
@@ -25,6 +26,7 @@ createRoot(document.querySelector('main')).render(location.hash==='#broker'?<Bro
           b.onResolve({ filter: /^@\/lib\/api$/ }, () => ({ path: 'api', namespace: 'test' }));
           b.onLoad({ filter: /.*/, namespace: 'test' }, () => ({
             contents: `
+export const API_HOST_URL = "http://localhost:5000", STAGING_API_CONFIG_ERROR = null;
 let status="REQUESTED";
 window.posts=[];
 export const api={get:async path=>({success:true,data:path.endsWith("summary")?{wallet:{availableBalanceINR:4500}}:path.includes("payouts")?{payouts:[{_id:"a",broker:{fullName:"Demo Broker"},payoutNumber:"DEMO",requestedAmountINR:3000,status}]}:{policies:[],entries:[]}}),

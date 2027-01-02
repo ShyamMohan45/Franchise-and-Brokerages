@@ -3,6 +3,7 @@ import "./globals.css";
 import { QueryProvider } from "@/providers/QueryProvider";
 import { AuthProvider } from "@/providers/AuthProvider";
 import { ThemeProvider } from "@/providers/ThemeProvider";
+import { LiveProvider } from "@/providers/LiveProvider";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
 import AiChatbot from "@/components/AiChatbot";
@@ -61,10 +62,12 @@ export default function RootLayout({
         <QueryProvider>
           <ThemeProvider>
             <AuthProvider>
+              <LiveProvider>
               <Navbar />
               <main className="flex-1">{children}</main>
               <Footer />
               <AiChatbot />
+              </LiveProvider>
             </AuthProvider>
           </ThemeProvider>
         </QueryProvider>

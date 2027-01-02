@@ -40,6 +40,7 @@ import {
   Bell,
   Check,
 } from "lucide-react";
+import { usePipeline } from "@/providers/LiveProvider";
 import { useAuth } from "@/providers/AuthProvider";
 import { EmailVerificationBanner } from "@/components/auth/EmailVerificationBanner";
 import { api, API_V1_URL } from "@/lib/api";
@@ -74,6 +75,7 @@ const STAGES = [
 export default function BrokerageDashboardPage() {
   const router = useRouter();
   const { user, isLoading } = useAuth();
+
   const [activeTab, setActiveTab] = useState<"leads" | "pipeline" | "tasks" | "meetings" | "analytics" | "commissions" | "earnings" | "reminders">("leads");
 
   // Core Data States
@@ -191,6 +193,18 @@ export default function BrokerageDashboardPage() {
     setFeedback({ type, text });
     setTimeout(() => setFeedback(null), 5000);
   };
+
+  usePipeline(async () => {
+    if (!user || !['admin','super_admin','broker'].includes(user.role)) return;
+    const [items, summary, agreements] = await Promise.all([
+      api.get<any>('/crm/pipeline'), api.get<any>('/crm/metrics'),
+      activeTab === 'commissions' ? api.get<any>('/commissions/agreements') : null
+    ]);
+    if (agreements?.success && agreements.data) setAgreements(Array.isArray(agreements.data) ? agreements.data : agreements.data.data || []);
+    if (items.success && items.data) setPipelineDeals(Array.isArray(items.data) ? items.data : items.data.deals || []);
+    if (summary.success && summary.data) setMetrics(summary.data);
+  });
+
 
   async function loadData() {
     try {

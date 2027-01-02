@@ -1,5 +1,6 @@
 "use client";
 
+import { usePipeline } from "@/providers/LiveProvider";
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 const formatCurrency = (value: number) => "₹" + Number(value ?? 0).toLocaleString("en-IN", {maximumFractionDigits: 2});
@@ -83,6 +84,7 @@ export function BrokerEarningsSection({ onFeedback }: BrokerEarningsSectionProps
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+  usePipeline(loadAll);
 
   const handleRequestPayout = async (e: React.FormEvent) => {
     e.preventDefault();
